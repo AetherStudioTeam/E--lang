@@ -1,18 +1,20 @@
 # Native projects
 
-`SelfHost/RunNativeCompiler` is only a convenience launcher; the actual native CLI is `SelfHost/bin/linux/KrtProject`. `SelfHost/project.krt` uses the C KrtC `Configure(Project p)` project format and can be built by the native project driver with `build/selfhost/stage2/program build SelfHost/project.krt`. Its Kairote driver
-implements source loading, diagnostics, project configuration, caching, atomic
-output publication and linker invocation. Build Stage 2 with
-`python3 Test/SelfHost/Bootstrap.py` before using the default compiler.
-Python is used by test and bootstrap harnesses only; project commands also work
-by calling `build/selfhost/stage2/program` directly.
+Run `python3 Test/SelfHost/Bootstrap.py --work build/selfhost --low-memory` from the
+repository root to build the native compiler. `SelfHost/RunNativeCompiler`
+launches `build/selfhost/stage2/program`. The native driver handles source loading,
+diagnostics, project configuration, caching, output publication and linking.
+To build a separate executable from the project's own configuration, run
+`./SelfHost/RunNativeCompiler build SelfHost/project.krt -o build/selfhost/KrtProject`.
+See the [native compiler guide](NativeCompiler.md) for compatibility, runtime
+upgrades, and Windows cross-compilation.
 
 ```sh
-./SelfHost/bin/linux/KrtProject new console /tmp/hello-kairote
-./SelfHost/bin/linux/KrtProject build /tmp/hello-kairote
-/tmp/hello-kairote/bin/release/hello-kairote
-./SelfHost/bin/linux/KrtProject check /tmp/hello-kairote
-./SelfHost/bin/linux/KrtProject clean /tmp/hello-kairote
+./SelfHost/RunNativeCompiler new console build/hello-kairote
+./SelfHost/RunNativeCompiler build build/hello-kairote
+build/hello-kairote/bin/release/hello-kairote
+./SelfHost/RunNativeCompiler check build/hello-kairote
+./SelfHost/RunNativeCompiler clean build/hello-kairote
 ```
 
 `build`, `check`, and `clean` accept a project directory, an explicit project
@@ -42,7 +44,15 @@ function Configure(Project p) {
 ```
 
 The receiverless `function Configure() { Name("Example"); Sources("main.krt"); }`
-form also works. `CompileTogether(true)` asks the C KrtC project builder to concatenate the selected source files and compile them as one translation unit; this is useful when files share declarations without per-file imports. The default remains independent source/object compilation. The SelfHost project enables this mode because its compiler modules are one shared compilation unit. `string`, `var`, and `let` configuration variables, string
+form also works. There are three project compilation paths.
+
+| Setting | Output and compilation |
+| --- | --- |
+| `CompileTogether(true)` | One combined module. Sources may share declarations. SelfHost uses this setting to avoid compiling each compiler file again in isolation. |
+| `CompileTogether(false)` | Workers receive shared declarations and compile individual units. The linker consumes those units. This path requires an executable project. |
+| Omitted | The combined module produces the final output. Workers also emit standalone objects for files with sufficient context. |
+
+`string`, `var`, and `let` configuration variables, string
 concatenation, `if`/`else`, equality and boolean conditions are supported.
 `${config}`, `${os}`, `${platform}`, `${variable}` and `${env:VARIABLE}` expand
 inside strings. The default configuration is `release`, or `KRT_CONFIG` when
@@ -81,7 +91,7 @@ source-file boundaries.
 
 Successful builds retain an artifact and manifest under `.krtcache`. The key
 includes all explicit and imported source bytes, object bytes, expanded project
-configuration, output path, include paths, native compiler and linker hashes.
+configuration, output path, include paths, target platform, `--compat-rekrtc` mode, source identities, native compiler and linker hashes.
 A changed dependency or tool rebuilds; `--rebuild` forces a build.
 Missing or modified output is restored from the matching cached artifact.
 
@@ -91,18 +101,16 @@ generation without linking or publishing an output. `clean` removes the recorded
 build output only when its bytes still match the successful artifact, and then
 removes this project's cache. It preserves a file the user has replaced.
 
-Executable `console`, `exe`, and `system` projects compile their combined source
-module and link an ELF executable. Each independently compilable source also
-gets a native `obj/<source-path>.kro`; imports are included in that source's
-object. Unit compilation runs concurrently in native fork workers, without
-external compiler processes or a host-language scheduler. Worker results are
-collected in source order. These objects and the final output are cached,
-restored, and cleaned. A worker signal, filesystem failure, or scheduling error
-fails the build and preserves the previous final artifact and manifest.
-A source that requires declarations from the combined project context is
-reported as `object deferred`. Semantic dependency failures are distinguished
-from filesystem and worker failures. The combined build must still succeed; deferred objects are
-never substituted into its link.
+With the default settings, each independently compilable source gets an
+`obj/<source-path>.kro` file. The native driver schedules workers and publishes
+the results in source order. These objects and the final output are cached,
+restored and cleaned. Worker signals, filesystem failures and scheduling errors
+fail the build and preserve the previous final artifact and manifest.
+
+An optional object missing a declaration from the combined project is
+reported as `object deferred`. The combined build must still succeed.
+In `CompileTogether(false)` mode each worker has a project interface and its
+object is required for the link. Errors in those units are fatal.
 
 `target ir`, `target asm`, and `target kro` publish native IR, assembly, and
 KRO object artifacts respectively. `--keep-temp` retains the combined KRO
@@ -115,7 +123,7 @@ Scalar function libraries export stable `_KRT1$` names containing namespace, dec
 type, parameter types, `ref` markers, and return type. Concrete struct signatures
 use `_KRT2$` plus an exact ABI2 manifest. Named class/interface/enum types,
 constructors, object references, and direct wide value/ref/callback boundaries
-use ABI3. Overloads can live in separate objects. KRO files carry public type and
+use ABI3 or the extended ABI4 contracts. Overloads can live in separate objects. KRO files carry public type and
 member declarations and open generic templates, so a consumer can compile from
 the object without the producer's original source. Data-only and template-only
 units also emit valid module objects. See [ModuleAbi.md](ModuleAbi.md) for the
@@ -214,11 +222,32 @@ generic arguments; declaration order and module-local IDs do not participate.
 Mutable global variables and static fields use stable native data symbols.
 Dynamic initializers run under shared guards, retry after exceptions, and also
 run before an explicit `extern static` access. Closed generic static state is
-shared for each exact type argument list. Native KRO is a relocatable static
-module format; dynamic shared-library publication is not provided by these
-project commands. These objects use the native compiler's calling convention;
-they are not compatible with C/foreign-function ABIs or Re.KrtC object symbols. Package downloads and arbitrary shell build hooks are not part of this
-configuration language.
+shared for each exact type argument list. Native KRO is a relocatable object
+format. Use `--shared` for a shared image and explicit `extern "C"` signatures
+at C boundaries. Rebuild managed objects from older runtime protocols before
+linking with protocol 9.
+
+## Source packages
+
+The `pkg` commands accept a directory containing `package.json`. For a local
+registry, store an archive under `NAME/VERSION.krpkg`. Run the following from
+the repository root with a package named `math` at version `1.0.0` and an
+application declaring it as a dependency.
+
+```sh
+mkdir -p build/registry/math
+./SelfHost/RunNativeCompiler pkg pack path/to/math -o build/registry/math/1.0.0.krpkg
+./SelfHost/RunNativeCompiler pkg restore path/to/application --registry "$PWD/build/registry"
+./SelfHost/RunNativeCompiler pkg list path/to/application
+./SelfHost/RunNativeCompiler pkg restore path/to/application --registry "$PWD/build/registry" --locked
+```
+
+A registry may also use HTTPS. Restore resolves version constraints, verifies
+archives, and writes `kairote.lock` and a generation under `.krtpackages`.
+Commit the lock file to reproduce the selected versions. The cache may be
+regenerated. Locked restore rejects different archive contents for the
+selected version. Tests cover local and HTTPS registries, offline reuse, and
+repair of damaged cache generations in [test_packages.py](../../Test/SelfHost/test_packages.py).
 
 ## Verification
 
@@ -226,11 +255,11 @@ configuration language.
 python3 -m unittest Test.SelfHost.test_project Test.SelfHost.test_driver \
   Test.SelfHost.test_native_driver Test.SelfHost.test_native_linking \
   Test.SelfHost.test_module_abi Test.SelfHost.test_generator_modules
-python3 Test/SelfHost/RunStandardLibrary.py --compiler build/selfhost/stage2/program
+python3 Test/SelfHost/RunStandardLibrary.py --compiler build/selfhost/stage2/program --levels 0,1,2,3
 ```
 
 The standard-library runner executes the existing Re.KrtC library contract tests
-through the native SelfHost CLI at `-O0`, records compiler, launcher and source hashes, and
+through the native SelfHost CLI at the requested levels, records compiler, launcher and source hashes, and
 exits with failure if any contract fails. Its `report.json` and `tests.log` keep
 unsupported language features and diagnostic or artifact-format differences
 visible.

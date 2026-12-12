@@ -389,6 +389,22 @@ static int link_kro_executable(KrtConfig* config, KrtPlatform* platform, const c
     return result;
 }
 
+static int compiler_output_name(const char* input, const char* suffix, char* output, size_t capacity) {
+    char filename[KRT_MAX_PATH];
+    if (KrtPathGetFilename(input, filename, sizeof(filename)) != 0 ||
+        KrtPathRemoveExtension(filename, output, capacity) != 0) {
+        return -1;
+    }
+    size_t length = strlen(output);
+    size_t extra = strlen(suffix);
+    if (extra >= capacity - length) {
+        KrtError("Output name is too long: %s", input);
+        return -1;
+    }
+    memcpy(output + length, suffix, extra + 1);
+    return 0;
+}
+
 static int compile_single_file(const char* input_file, const char* output_file, KrtCommandTargetType target_type,
                                int show_ir, int keep_temp, int optimization_level) {
     if (!input_file) {
@@ -461,48 +477,14 @@ static int compile_single_file(const char* input_file, const char* output_file, 
 
     const char* compile_output = output_file;
     char temp_kro[KRT_MAX_PATH];
-    if (target_type == KRT_TARGET_CMD_EXE || target_type == KRT_TARGET_CMD_BUILD) {
-        char file_base[KRT_MAX_PATH];
-        if (KrtPathGetFilename(input_file, file_base, sizeof(file_base)) != 0) {
+    if (target_type == KRT_TARGET_CMD_EXE || target_type == KRT_TARGET_CMD_BUILD ||
+        target_type == KRT_TARGET_CMD_KRO || target_type == KRT_TARGET_CMD_ARM64) {
+        if (compiler_output_name(input_file, ".kro", temp_kro, sizeof(temp_kro)) != 0) {
             KrtCompilePipelineDestroy(pipeline);
             KrtPlatformDestroy(platform);
             KrtConfigDestroy(config);
             return 1;
         }
-        KrtPathRemoveExtension(file_base, file_base, sizeof(file_base));
-        char file_base_truncated[KRT_MAX_PATH];
-        strncpy(file_base_truncated, file_base, sizeof(file_base_truncated) - 1);
-        file_base_truncated[sizeof(file_base_truncated) - 1] = '\0';
-        snprintf(temp_kro, sizeof(temp_kro), "%s.kro", file_base_truncated);
-        compile_output = temp_kro;
-    } else if (target_type == KRT_TARGET_CMD_KRO) {
-
-        char file_base[KRT_MAX_PATH];
-        if (KrtPathGetFilename(input_file, file_base, sizeof(file_base)) != 0) {
-            KrtCompilePipelineDestroy(pipeline);
-            KrtPlatformDestroy(platform);
-            KrtConfigDestroy(config);
-            return 1;
-        }
-        KrtPathRemoveExtension(file_base, file_base, sizeof(file_base));
-        char file_base_truncated[KRT_MAX_PATH];
-        strncpy(file_base_truncated, file_base, sizeof(file_base_truncated) - 1);
-        file_base_truncated[sizeof(file_base_truncated) - 1] = '\0';
-        snprintf(temp_kro, sizeof(temp_kro), "%s.kro", file_base_truncated);
-        compile_output = temp_kro;
-    } else if (target_type == KRT_TARGET_CMD_ARM64) {
-        char file_base[KRT_MAX_PATH];
-        if (KrtPathGetFilename(input_file, file_base, sizeof(file_base)) != 0) {
-            KrtCompilePipelineDestroy(pipeline);
-            KrtPlatformDestroy(platform);
-            KrtConfigDestroy(config);
-            return 1;
-        }
-        KrtPathRemoveExtension(file_base, file_base, sizeof(file_base));
-        char file_base_truncated[KRT_MAX_PATH];
-        strncpy(file_base_truncated, file_base, sizeof(file_base_truncated) - 1);
-        file_base_truncated[sizeof(file_base_truncated) - 1] = '\0';
-        snprintf(temp_kro, sizeof(temp_kro), "%s.kro", file_base_truncated);
         compile_output = temp_kro;
     }
 
@@ -1438,7 +1420,8 @@ static int run_clean(const char* path) {
                 length = 1;
             }
             if (length >= sizeof(root)) {
-                length = sizeof(root) - 1;
+                KrtError("清理目录路径过长");
+                return 1;
             }
             memcpy(root, path, length);
             root[length] = '\0';
@@ -1451,8 +1434,11 @@ static int run_clean(const char* path) {
 
     char obj_dir[KRT_MAX_PATH];
     char bin_dir[KRT_MAX_PATH];
-    snprintf(obj_dir, sizeof(obj_dir), "%s%cobj", root, KRT_PATH_SEPARATOR);
-    snprintf(bin_dir, sizeof(bin_dir), "%s%cbin", root, KRT_PATH_SEPARATOR);
+    if (KrtPathJoin(obj_dir, sizeof(obj_dir), root, "obj") != 0 ||
+        KrtPathJoin(bin_dir, sizeof(bin_dir), root, "bin") != 0) {
+        KrtError("清理目录路径过长");
+        return 1;
+    }
 
     int result = 0;
     if (KrtPathExists(obj_dir) && remove_directory_recursive(obj_dir) != 0) {
@@ -1504,56 +1490,26 @@ static int run_compiler(const char** input_files, int input_count, const char* o
 
     memset(default_output, 0, sizeof(default_output));
     if (is_project) {
-        char project_name[KRT_MAX_PATH];
-        if (KrtPathGetFilename(input_files[0], project_name, sizeof(project_name)) != 0) {
-            return 1;
-        }
-        KrtPathRemoveExtension(project_name, project_name, sizeof(project_name));
-#ifdef _WIN32
-        char project_name_truncated[KRT_MAX_PATH];
-        strncpy(project_name_truncated, project_name, sizeof(project_name_truncated) - 1);
-        project_name_truncated[sizeof(project_name_truncated) - 1] = '\0';
-        snprintf(default_output, sizeof(default_output), "%s.exe", project_name_truncated);
-#else
-        snprintf(default_output, sizeof(default_output), "%s", project_name);
-#endif
-    } else {
+        // Let Configure() select bin/<platform>/<output> unless -o was supplied.
+        return build_project(input_files[0], output_file, keep_temp, optimization_level, max_threads);
+    }
+    if (!output_file) {
         switch (target_type) {
-        case KRT_TARGET_CMD_EXE: {
-            char file_base[KRT_MAX_PATH];
-            if (KrtPathGetFilename(input_files[0], file_base, sizeof(file_base)) != 0) {
+        case KRT_TARGET_CMD_EXE:
+        case KRT_TARGET_CMD_BUILD: {
+#ifdef _WIN32
+            const char* suffix = ".exe";
+#else
+            const char* suffix = "";
+#endif
+            if (compiler_output_name(input_files[0], suffix, default_output, sizeof(default_output)) != 0) {
                 return 1;
             }
-            KrtPathRemoveExtension(file_base, file_base, sizeof(file_base));
-#ifdef _WIN32
-            char file_base_truncated[KRT_MAX_PATH];
-            strncpy(file_base_truncated, file_base, sizeof(file_base_truncated) - 1);
-            file_base_truncated[sizeof(file_base_truncated) - 1] = '\0';
-            snprintf(default_output, sizeof(default_output), "%s.exe", file_base_truncated);
-#else
-            snprintf(default_output, sizeof(default_output), "%s", file_base);
-#endif
             break;
         }
         case KRT_TARGET_CMD_IR:
             strncpy(default_output, "output.ir", sizeof(default_output) - 1);
             break;
-        case KRT_TARGET_CMD_BUILD: {
-            char file_base[KRT_MAX_PATH];
-            if (KrtPathGetFilename(input_files[0], file_base, sizeof(file_base)) != 0) {
-                return 1;
-            }
-            KrtPathRemoveExtension(file_base, file_base, sizeof(file_base));
-#ifdef _WIN32
-            char file_base_truncated[KRT_MAX_PATH];
-            strncpy(file_base_truncated, file_base, sizeof(file_base_truncated) - 1);
-            file_base_truncated[sizeof(file_base_truncated) - 1] = '\0';
-            snprintf(default_output, sizeof(default_output), "%s.exe", file_base_truncated);
-#else
-            snprintf(default_output, sizeof(default_output), "%s", file_base);
-#endif
-            break;
-        }
         case KRT_TARGET_CMD_KRO:
             strncpy(default_output, "output.exe", sizeof(default_output) - 1);
             break;
@@ -1566,9 +1522,7 @@ static int run_compiler(const char** input_files, int input_count, const char* o
         }
     }
 
-    if (is_project) {
-        return build_project(input_files[0], final_output, keep_temp, optimization_level, max_threads);
-    } else if (input_count > 1) {
+    if (input_count > 1) {
 
         return compile_multiple_files(input_files, input_count, final_output, target_type, show_ir, keep_temp,
                                       optimization_level);

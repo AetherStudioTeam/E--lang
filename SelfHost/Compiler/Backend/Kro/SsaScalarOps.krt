@@ -1,0 +1,52 @@
+// Ordinary immediates preserve complete SSA words. Dedicated helpers fuse
+// proved 32-bit observations; other conversions retain their original widths.
+bool KrtKroSsaImmediate(KrtSsaModule ssa,int32 value) {
+    return value>=0&&value<ssa.count&&ssa.ops[value]==1&&ssa.args[value]>=-2147483648&&ssa.args[value]<=2147483647;
+}
+
+bool KrtKroSsaComparisonFlags(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtKroObject output,ref int32 pc,int32 value,ref bool emitted) {
+    emitted=false;
+    if(!KrtKroSsaComparison32(ssa,allocation,output,ref pc,value,ref emitted)){return false;}
+    if(emitted){return true;}
+    if(value<0||value>=ssa.count||ssa.ops[value]!=16||ssa.operand_counts[value]!=2){return true;}
+    int32 start=ssa.operand_starts[value];int32 left=ssa.operands[start];int32 right=ssa.operands[start+1];
+    if(!KrtSsaPureScalar(ssa,left)||!KrtKroSsaImmediate(ssa,right)){return true;}
+    emitted=true;return KrtKroSsaRead(ssa,allocation,output,ref pc,left)&&KrtKroNativeCode(output,ref pc,0x3d48,2)&&
+        KrtKroNativeU32(output,ref pc,(int32)ssa.args[right]);
+}
+
+bool KrtKroSsaImmediateScalar(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtKroObject output,ref int32 pc,int32 value,ref bool emitted) {
+    emitted=false;if(value<0||value>=ssa.count||!KrtSsaPureScalar(ssa,value)){return true;}
+    if(!KrtKroSsaNarrowArithmetic(ssa,allocation,output,ref pc,value,ref emitted)){return false;}
+    if(emitted){return true;}
+    if(!KrtKroSsaComparison32(ssa,allocation,output,ref pc,value,ref emitted)){return false;}
+    if(emitted){
+        return KrtKroNativeByte(output,ref pc,15)&&KrtKroNativeByte(output,ref pc,KrtKroSsaComparisonCondition(ssa,value))&&
+            KrtKroNativeByte(output,ref pc,192)&&KrtKroNativeCode(output,ref pc,0xc0b60f,3)&&
+            KrtKroSsaStore(ssa,allocation,output,ref pc,value);
+    }
+    int32 op=ssa.ops[value];int32 start=ssa.operand_starts[value];int32 count=ssa.operand_counts[value];
+    if(op==28&&count==1){
+        int32 source=ssa.operands[start];int32 budget=64;
+        if(!KrtSsaIntegerNormalized(ssa,source,ssa.args[value],0,ref budget)){return true;}
+        emitted=true;
+        if(ssa.uses[value]==0||(!KrtKroSsaReturnProduced(ssa,value)&&ssa.ops[source]!=1&&KrtKroSsaSameLocation(allocation,source,value))){return true;}
+        return KrtKroSsaRead(ssa,allocation,output,ref pc,source)&&KrtKroSsaStore(ssa,allocation,output,ref pc,value);
+    }
+    if(count!=2||!(op==4||op==5||op==6||op==9||op==10||op==11||op==12||op==13||op==16)){return true;}
+    int32 left=ssa.operands[start];int32 right=ssa.operands[start+1];
+    if(!KrtSsaPureScalar(ssa,left)||ssa.ops[right]!=1||
+        ((op!=12&&op!=13)&&!KrtKroSsaImmediate(ssa,right))){return true;}
+    emitted=true;if(!KrtKroSsaRead(ssa,allocation,output,ref pc,left)){return false;}
+    if(op==12||op==13){
+        if(!KrtKroNativeScalarShiftImmediate(output,ref pc,64,op==13,ssa.extra[value]!=0,ssa.args[right])){return false;}
+    }else{
+        if(op==6){if(!KrtKroNativeCode(output,ref pc,0xc06948,3)){return false;}}
+        else{int32 code=op==4?5:op==5?45:op==9?37:op==10?13:op==11?53:61;
+            if(!KrtKroNativeByte(output,ref pc,72)||!KrtKroNativeByte(output,ref pc,code)){return false;}}
+        if(!KrtKroNativeU32(output,ref pc,(int32)ssa.args[right])){return false;}
+        if(op==16&&(!KrtKroNativeByte(output,ref pc,15)||!KrtKroNativeByte(output,ref pc,KrtKroSsaComparisonCondition(ssa,value))||
+            !KrtKroNativeByte(output,ref pc,192)||!KrtKroNativeCode(output,ref pc,0xc0b60f,3))){return false;}
+    }
+    return KrtKroSsaStore(ssa,allocation,output,ref pc,value);
+}

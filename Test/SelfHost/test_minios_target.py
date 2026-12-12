@@ -6,6 +6,11 @@ import subprocess
 import tempfile
 import unittest
 
+if __package__:
+    from .MiniOSPaths import guest_source_path
+else:
+    from MiniOSPaths import guest_source_path
+
 ROOT = Path(__file__).resolve().parents[2]
 
 class MiniOSTargetTests(unittest.TestCase):
@@ -57,6 +62,45 @@ class MiniOSTargetTests(unittest.TestCase):
         binary.chmod(0o755)
         result = subprocess.run([str(binary)], timeout=10)
         self.assertEqual(result.returncode, 42)
+
+    def test_command_block_and_argv_entry_points(self):
+        for name in ("answer", "argv"):
+            source = (ROOT / "Test/SelfHost/minios" / (name + ".krt")).read_text()
+            for level in range(4):
+                with self.subTest(name=name, level=level):
+                    binary = self.compile(source, optimization=level)
+                    assembly = subprocess.check_output(["objdump", "-d", str(binary)], text=True)
+                    self.assertNotRegex(assembly, r"\bsyscall\b")
+                    self.assertRegex(assembly, r"int\s+\$0x80")
+
+    def test_command_block_signature_is_minios_only(self):
+        with tempfile.TemporaryDirectory(prefix="krt-minios-entry-") as folder:
+            work = Path(folder)
+            source = work / "program.krt"
+            obj = work / "program.kro"
+            obj.write_bytes(b"previous")
+            for platform, parameters in (
+                ("linux-x64", "int64 a, int64 b"),
+                ("windows-x64", "int64 a, int64 b"),
+                ("minios-x64", "int32 a, int64 b"),
+                ("minios-x64", "int64 a, uint64 b"),
+                ("minios-x64", "ref int64 a, int64 b"),
+            ):
+                with self.subTest(platform=platform, parameters=parameters):
+                    source.write_text("int32 main(" + parameters + "){return 0;}")
+                    result = subprocess.run([self.compiler, "--platform", platform, "-c", source, "-o", obj],
+                                            cwd=work, capture_output=True, text=True, timeout=30)
+                    self.assertGreater(result.returncode, 0)
+                    self.assertIn("E_ENTRY_SIGNATURE", result.stderr)
+                    self.assertEqual(obj.read_bytes(), b"previous")
+
+    def test_source_mapping_obeys_guest_path_limits(self):
+        for source in (ROOT / "SelfHost").rglob("*.krt"):
+            guest_source_path(Path("/home/krt") / source.relative_to(ROOT))
+        for path in ("relative/file", "/home/../bin/override", "/src/file", "/home/bad name",
+                     "/home/" + "字" * 11, "/home/krt/a/b/c/d/e/f/g"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                guest_source_path(path)
 
     def test_minios_intrinsic_is_compile_time_boolean(self):
         binary = self.compile("int32 main(){return __krt_target_minios()?42:1;}")

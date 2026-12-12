@@ -80,6 +80,9 @@ static bool pointer_assignable(SemanticAnalyzer* analyzer, ASTNode* node, KrtSou
         if (target_string != value_string && !null_to_string) {
             return pointer_error(analyzer, node, "Cannot convert between string and non-string values implicitly");
         }
+        bool generic_mismatch = target.type_name && value.type_name &&
+                                (strchr(target.type_name, '<') || strchr(value.type_name, '<')) &&
+                                strcmp(target.type_name, value.type_name);
         if ((target.token == TOKEN_IDENTIFIER || value.token == TOKEN_IDENTIFIER) && !null_to_class &&
             (target.token != value.token ||
              (target.type_name && value.type_name && strcmp(target.type_name, value.type_name)))) {
@@ -94,13 +97,13 @@ static bool pointer_assignable(SemanticAnalyzer* analyzer, ASTNode* node, KrtSou
                 semantic_class_derives_from(analyzer, value.type_name, target.type_name)) {
                 return true;
             }
-            return pointer_error(analyzer, node, "Incompatible value types");
+            return pointer_error(analyzer, node, generic_mismatch ? "Incompatible generic instance types"
+                                                                 : "Incompatible value types");
         }
         if (target.token == TOKEN_VOID || value.token == TOKEN_VOID) {
             return target.token == value.token || pointer_error(analyzer, node, "Incompatible void value type");
         }
-        if (target.type_name && value.type_name && (strchr(target.type_name, '<') || strchr(value.type_name, '<')) &&
-            strcmp(target.type_name, value.type_name)) {
+        if (generic_mismatch) {
             return pointer_error(analyzer, node, "Incompatible generic instance types");
         }
         /* Assigning a floating-point value to an integer variable would
@@ -240,8 +243,8 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
             return false;
         }
         if (operand->type != AST_IDENTIFIER && operand->type != AST_POINTER_DEREFERENCE &&
-            operand->type != AST_ARRAY_ACCESS) {
-            return pointer_error(analyzer, expr, "Address operand must be a variable, element, or function");
+            operand->type != AST_ARRAY_ACCESS && operand->type != AST_MEMBER_ACCESS) {
+            return pointer_error(analyzer, expr, "Address operand must be a variable, element, field, or function");
         }
         expr->resolved_type = operand->resolved_type;
         bool function_symbol = false;

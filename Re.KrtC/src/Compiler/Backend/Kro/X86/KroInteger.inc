@@ -171,11 +171,9 @@ static void emit_load_for_type(KROCodegenContext* ctx, KrtIRValue* value, KrtTok
         emit_load_high(ctx, value, low, high);
         emit_integer_float_cast(ctx, low, high, KrtTokenIsUnsigned(value->value_type), type == TOKEN_FLOAT32 ? 4 : 8);
     } else if (source_float && KrtTokenIntegerBits(type) > 64) {
-        if (value->value_type != TOKEN_FLOAT64) {
-            KrtError("KRO cast: widening from a non-double float is unsupported");
-        } else {
-            emit_float_wide_cast(ctx, low, high);
-        }
+        /* Float32 storage is decoded by emit_load_value_to_reg. Both
+         * expression forms now carry an exact binary64 representation. */
+        emit_float_wide_cast(ctx, low, high);
         return;
     } else if (source_float && KrtTokenIntegerBits(type)) {
         emit_byte(ctx, 0x66);

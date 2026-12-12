@@ -13,7 +13,7 @@ public static class Console {
         }
         int64 written = 0;
         while (written < length) {
-            int64 count = Sys.Syscall(1, (int64)descriptor, data + written, length - written, 0, 0, 0);
+            int64 count = Sys.Write((int64)descriptor, data + written, length - written);
             if (count == -4) {
                 continue;
             }

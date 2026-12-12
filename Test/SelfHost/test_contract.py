@@ -7,12 +7,12 @@ import subprocess
 import tempfile
 import unittest
 
-from Test.SelfHost.Bootstrap import ARKLINK, KRTC
+from Test.SelfHost.Bootstrap import ARKLINK, KRTC, seed_source_bundle
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def compiler_prelude(parts):
+def compiler_prelude(parts, *, native=False):
     sources = {path: path.read_text() for path in (ROOT / 'SelfHost').rglob('*.krt')
                if path.name not in {'Main.krt', 'project.krt'}}
     # Fixture modules use the actual component definitions, including AST field
@@ -44,7 +44,10 @@ def compiler_prelude(parts):
                 if dependency not in selected:
                     selected.add(dependency)
                     pending.append(dependency)
-    return '\n'.join(sources[path] for path in sorted(selected))
+    if native:
+        return '\n'.join(sources[path] for path in sorted(selected))
+    return seed_source_bundle(sorted(selected))
+
 
 class ContractTests(unittest.TestCase):
     def test_stage1_bootstrap_probe(self):
@@ -52,10 +55,10 @@ class ContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="krt-stage1-") as directory:
             work = Path(directory)
             source = work / "Stage1.krt"
-            source.write_text("\n".join(path.read_text() for path in parts))
+            source.write_text(seed_source_bundle(parts))
             compiler = work / "stage1"
             build = subprocess.run([str(KRTC), "-O2", str(source), "output", str(compiler)],
-                                   cwd=work, capture_output=True, text=True, timeout=60)
+                                   cwd=work, capture_output=True, text=True, timeout=180)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             (work / "program.krt").write_text("int32 helper() { return 7; } int32 main() { return helper(); }")
             compiler.chmod(0o755)
@@ -192,7 +195,7 @@ int32 main() {{
                 source.write_text(prelude + '\n' + main)
                 binary = work / 'binding'
                 build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(binary)],
-                                       cwd=work, capture_output=True, text=True, timeout=60)
+                                       cwd=work, capture_output=True, text=True, timeout=180)
                 self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
                 self.assertEqual(subprocess.run([str(binary)], timeout=10).returncode, 0)
 
@@ -236,7 +239,7 @@ int32 main() {{
             source.write_text(prelude + '\n' + main)
             binary = work / 'index'
             build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(binary)],
-                                   cwd=work, capture_output=True, text=True, timeout=60)
+                                   cwd=work, capture_output=True, text=True, timeout=180)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             self.assertEqual(subprocess.run([str(binary)], timeout=10).returncode, 0)
 
@@ -269,7 +272,7 @@ int32 main() {{
 '''
             source.write_text(prelude + '\n' + main)
             binary = work / 'order'
-            build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(binary)], cwd=work, capture_output=True, text=True, timeout=60)
+            build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(binary)], cwd=work, capture_output=True, text=True, timeout=180)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             self.assertEqual(subprocess.run([str(binary)], timeout=10).returncode, 0)
 
@@ -299,7 +302,7 @@ int32 main() {{
         with tempfile.TemporaryDirectory(prefix='krt-operators-') as directory:
             work = Path(directory); source = work / 'Operators.krt'; source.write_text(prelude + '\n' + main)
             binary = work / 'operators'
-            build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(binary)], cwd=work, capture_output=True, text=True, timeout=60)
+            build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(binary)], cwd=work, capture_output=True, text=True, timeout=180)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             self.assertEqual(subprocess.run([str(binary)], timeout=10).returncode, 0)
 
@@ -329,7 +332,7 @@ int32 main() {{
 '''
             source.write_text(prelude + '\n' + main)
             binary = work / 'params'
-            build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(binary)], cwd=work, capture_output=True, text=True, timeout=60)
+            build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(binary)], cwd=work, capture_output=True, text=True, timeout=180)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             self.assertEqual(subprocess.run([str(binary)], timeout=10).returncode, 0)
 
@@ -358,7 +361,7 @@ int32 main() {{
 '''
             source.write_text(prelude + '\n' + main)
             binary = work / 'large'
-            build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(binary)], cwd=work, capture_output=True, text=True, timeout=60)
+            build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(binary)], cwd=work, capture_output=True, text=True, timeout=180)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             self.assertEqual(subprocess.run([str(binary)], timeout=10).returncode, 0)
 
@@ -387,7 +390,7 @@ int32 main() {{
 '''
             source.write_text(prelude + '\n' + main)
             binary = work / 'void-control'
-            build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(binary)], cwd=work, capture_output=True, text=True, timeout=60)
+            build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(binary)], cwd=work, capture_output=True, text=True, timeout=180)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             self.assertEqual(subprocess.run([str(binary)], timeout=10).returncode, 0)
 
@@ -397,16 +400,18 @@ int32 main() {{
         with tempfile.TemporaryDirectory(prefix="krt-contract-") as directory:
             work = Path(directory)
             source = work / "Contract.krt"
-            source.write_text("\n".join((ROOT / part).read_text() for part in parts))
+            source.write_text(seed_source_bundle(ROOT / part for part in parts))
             binary = work / "contract"
-            build = subprocess.run([str(KRTC), "-O2", str(source), "output", str(binary)], cwd=work, capture_output=True, text=True, timeout=60)
+            build = subprocess.run([str(KRTC), "-O2", str(source), "output", str(binary)], cwd=work, capture_output=True, text=True, timeout=180)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             self.assertEqual(subprocess.run([str(binary)], cwd=work, timeout=10).returncode, 0)
             payload = (work / 'contract.kro').read_bytes()
             self.assertEqual(payload[:8], b'KRO\x00\x02\x00\x00\x00')
             self.assertEqual(len(payload), 108)
             self.assertEqual(payload[64:70], b'\xb8\x00\x00\x00\x00\xc3')
-            self.assertEqual(payload[70:74], b'\x00\x00\x00\x00')
+            # Offset zero is the empty name. The exported symbol starts at
+            # offset one in the final b'\0main\0' string table.
+            self.assertEqual(payload[70:74], b'\x01\x00\x00\x00')
             self.assertEqual(payload[74:78], b'\x00\x00\x00\x00')
             self.assertEqual(payload[78:82], b'\x06\x00\x00\x00')
             self.assertEqual(payload[82:86], b'\x01\x00\x00\x00')

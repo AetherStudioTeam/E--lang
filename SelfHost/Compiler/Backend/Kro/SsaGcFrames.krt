@@ -1,0 +1,96 @@
+// A collecting thread scans its callers' complete native frames. Only a
+// function which can reach collection (or an unknown reentrant call) needs
+// its unused spill, outgoing-argument and aggregate scratch slots cleared.
+// Managed allocation and resource operations have already become ordinary
+// direct calls before SSA construction; their effects follow the same graph.
+class KrtSsaGcFrameInfo { public bool[] functions; }
+
+void KrtSsaGcFramesDispose(KrtSsaGcFrameInfo info) {
+    if (info != null) { delete info.functions; delete info; }
+}
+
+bool KrtSsaGcGlobalInitializerCall(KrtSsaModule ssa,int32 value) {
+    KrtNativeModule module = ssa.source;
+    if (module == null || module.global_entries == null) { return false; }
+    int64 slot = ssa.args[value];
+    if (slot < 0 || slot >= module.global_count) { return false; }
+    KrtNativeGlobalEntry entry = module.global_entries[(int32)slot];
+    return entry != null && !entry.module_guard && entry.declaration != null &&
+        slot == entry.declaration.native_global-1 && (entry.declaration.syntax_modifiers & 1024) != 0;
+}
+
+KrtSsaGcFrameInfo KrtSsaFindGcFrames(KrtSsaModule ssa) {
+    if (ssa == null || ssa.function_count <= 0 || ssa.count <= 0 ||
+        ssa.count > 16777216 || ssa.function_count > ssa.count ||
+        ssa.starts == null || ssa.ends == null || ssa.ops == null || ssa.args == null ||
+        ssa.function_capacity < ssa.function_count || ssa.value_capacity < ssa.count) { return null; }
+
+    // Check all ranges and count only known direct edges before allocating.
+    // A recursive component without a seed stays clear; a seeded component
+    // is reached by the work queue without recursion or repeated graph scans.
+    int32 calls = 0; int32 function_index = 0; int32 previous_end = 0;
+    while (function_index < ssa.function_count) {
+        int32 first = ssa.starts[function_index]; int32 last = ssa.ends[function_index];
+        if (first < previous_end || first < 0 || first >= last || last > ssa.count) { return null; }
+        int32 value = first;
+        while (value < last) {
+            if (ssa.ops[value] == 19 && ssa.args[value] >= 0) {
+                if (ssa.args[value] >= ssa.function_count) { return null; }
+                calls++;
+            }
+            value++;
+        }
+        previous_end = last; function_index++;
+    }
+
+    KrtSsaGcFrameInfo info = new KrtSsaGcFrameInfo();
+    info.functions = new bool[ssa.function_count];
+    int32[] heads = new int32[ssa.function_count];
+    int32[] queue = new int32[ssa.function_count];
+    int32[] callers = new int32[calls]; int32[] next = new int32[calls];
+    function_index = 0;
+    while (function_index < ssa.function_count) { heads[function_index] = -1; function_index++; }
+    int32 edge = 0; int32 queued = 0; function_index = 0;
+    KrtAstNode declaration = ssa.source == null ? null : ssa.source.function_ast;
+    while (function_index < ssa.function_count) {
+        // A C export has implicit entry/error calls outside its SSA body.
+        // Replacing its previous owned error can invoke a registered finalizer
+        // and reenter collection, even when the body only throws a scalar.
+        bool collecting = declaration != null && declaration.syntax_foreign_c;
+        int32 value = ssa.starts[function_index];
+        while (value < ssa.ends[function_index]) {
+            int32 op = ssa.ops[value];
+            if (op == 85 || op == 46) { collecting = true; }
+            // A source-level extern global has an implicit initialization
+            // alias call in native address emission. Ordinary imported
+            // metadata alone does not imply that call; match its exact ABI.
+            if (op == 44 && KrtSsaGcGlobalInitializerCall(ssa,value)) { collecting = true; }
+            if (op == 19) {
+                int64 target = ssa.args[value];
+                if (target < 0) { collecting = true; }
+                else {
+                    int32 callee = (int32)target;
+                    callers[edge] = function_index; next[edge] = heads[callee]; heads[callee] = edge; edge++;
+                }
+            }
+            value++;
+        }
+        info.functions[function_index] = collecting;
+        if (collecting) { queue[queued] = function_index; queued++; }
+        function_index++;
+        if (declaration != null) { declaration = declaration.next; }
+    }
+    int32 cursor = 0;
+    while (cursor < queued) {
+        edge = heads[queue[cursor]];
+        while (edge >= 0) {
+            int32 caller = callers[edge];
+            if (!info.functions[caller]) {
+                info.functions[caller] = true; queue[queued] = caller; queued++;
+            }
+            edge = next[edge];
+        }
+        cursor++;
+    }
+    delete heads; delete queue; delete callers; delete next; return info;
+}

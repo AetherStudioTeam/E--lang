@@ -1,0 +1,45 @@
+bool KrtNativeForeignCreateIntrinsic(KrtAstNode node,KrtNativeBinding binding){
+    if(node.parameter_count!=1||node.right==null||node.right.next!=null||node.right.native_function_pointer==null||!KrtNativeRejectNamedArguments(node.right,binding)){return KrtNativeBindingError(binding,node);}
+    KrtAstNode signature=node.right.native_function_pointer;
+    if(!KrtNativePrepareFunctionShape(signature,binding.module,binding.source)){return KrtNativeBindingError(binding,node);}
+    KrtAstNode parameter=signature.declarations;
+    while(parameter!=null){KrtForeignShape parameter_shape=KrtForeignShapeFromType(parameter,0);if(!parameter_shape.ok){binding.module.native_error=13;return KrtNativeBindingError(binding,parameter);}parameter=parameter.next;}
+    if(!signature.native_readonly){KrtForeignShape result_shape=KrtForeignShapeFromType(signature.native_type,0);if(!result_shape.ok){binding.module.native_error=13;return KrtNativeBindingError(binding,node);}}
+    node.op=254;node.native_width=8;node.native_base_width=8;node.native_bits=64;node.native_storage_size=8;node.native_alignment=8;return true;
+}
+
+bool KrtNativeForeignRuntimeIntrinsic(KrtAstNode node,KrtNativeBinding binding,string helper){
+    if(node.parameter_count!=1||node.right==null||node.right.next!=null||node.right.native_float!=0||KrtNativeInlineValue(node.right)||node.right.native_function_pointer!=null||!KrtNativeRejectNamedArguments(node.right,binding)){return KrtNativeBindingError(binding,node);}
+    KrtAstNode target=binding.module.left;
+    while(target!=null&&!KrtNativeSpanWord(binding.source,target.name_start,target.name_length,helper)){target=target.next;}
+    if(target==null||!target.native_runtime_builtin){return KrtNativeBindingError(binding,node);}
+    node.native_target=target;node.value=target.value;return KrtNativeSignatureType(node,target,-1,binding.module,binding.source);
+}
+
+bool KrtNativeForeignRuntimeZeroIntrinsic(KrtAstNode node,KrtNativeBinding binding,string helper){
+    if(node.parameter_count!=0||node.right!=null){return KrtNativeBindingError(binding,node);}
+    KrtAstNode target=binding.module.left;
+    while(target!=null&&!KrtNativeSpanWord(binding.source,target.name_start,target.name_length,helper)){target=target.next;}
+    if(target==null||!target.native_runtime_builtin||target.parameter_count!=0){return KrtNativeBindingError(binding,node);}
+    node.native_target=target;node.value=target.value;return KrtNativeSignatureType(node,target,-1,binding.module,binding.source);
+}
+
+bool KrtNativePlatformIntrinsic(KrtAstNode node,KrtNativeBinding binding,string helper,int32 arity){
+    if(node.parameter_count!=arity||!KrtNativeRejectNamedArguments(node.right,binding)){return KrtNativeBindingError(binding,node);}
+    KrtAstNode target=binding.module.left;
+    while(target!=null&&!KrtNativeSpanWord(binding.source,target.name_start,target.name_length,helper)){target=target.next;}
+    if(target==null||!target.native_runtime_builtin||target.parameter_count!=arity){return KrtNativeBindingError(binding,node);}
+    KrtAstNode argument=node.right;int32 index=0;
+    while(argument!=null){if(argument.native_float!=0||KrtNativeInlineValue(argument)||argument.native_function_pointer!=null){return KrtNativeBindingError(binding,argument);}argument.native_argument_index=index;index++;argument=argument.next;}
+    if(index!=arity){return KrtNativeBindingError(binding,node);}node.native_target=target;node.value=target.value;return KrtNativeSignatureType(node,target,-1,binding.module,binding.source);
+}
+
+bool KrtNativeForeignSignatureSupported(KrtAstNode declaration,KrtAstNode ast,int64 source){
+    if(declaration.native_generic_parameters!=null||(declaration.native_owner!=null&&!declaration.native_static)){return false;}
+    int32 index=-1;
+    while(index<declaration.parameter_count){KrtAstNode type=KrtAstMake(KrtAstKind.Type,declaration.start,0);
+        if(!KrtNativeSignatureType(type,declaration,index,ast,source)){return false;}
+        if(index>=0){type.native_ref=declaration.parameter_refs[index];}
+        KrtForeignShape shape=KrtForeignShapeFromType(type,0);if(!shape.ok||(index>=0&&shape.kind==0)){return false;}index++;
+    }return true;
+}

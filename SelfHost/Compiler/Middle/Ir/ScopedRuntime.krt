@@ -1,0 +1,61 @@
+bool KrtNativeLowerScopedRuntime(KrtAstNode statement,KrtAstNode ast,KrtAstNode unit,KrtNativeModule module,int64 source,KrtNativeControlSlots breaks,KrtNativeControlSlots continues,ref int32 depth,bool pinning) {
+    KrtAstNode saved = statement.native_target;
+    if (saved == null || saved.local_slot < 0) { return false; }
+    KrtNativeGeneratorPin pin = module.generator == null || !module.generator.asynchronous ? null : module.generator.pins;
+    while (pin != null && pin.pointer_slot != saved.local_slot) { pin = pin.next; }
+    if (statement.op == 2) {
+        bool released = (pin == null || (KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) >= 0 &&
+            KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,pin.active_slot,0) >= 0)) &&
+            KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,saved.local_slot,0) >= 0;
+        if (!released) { return false; }
+        if (pin != null) { return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,module.generator.receiver_slot,0) >= 0 &&
+            KrtNativeEmit(module,(int32)KrtNativeOp.OwnerUnpin,0,0) >= 0; }
+        return KrtNativeEmit(module,pinning ? (int32)KrtNativeOp.Unpin : (int32)KrtNativeOp.MonitorExit,0,0) >= 0;
+    }
+    if (statement.op != 0 || statement.alternate == null) { return false; }
+    bool addressed = pinning && KrtNativeInlineValue(statement.left) ? KrtNativeLowerLValue(statement.left,ast,module,source) :
+        KrtNativeLowerExpression(statement.left,ast,module,source);
+    if (!addressed || KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,saved.local_slot,0) < 0) { return false; }
+    KrtAstNode variable = statement.declarations;
+    if (pinning && variable != null &&
+        (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,saved.local_slot,0) < 0 ||
+         KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,variable.local_slot,0) < 0)) { return false; }
+    if (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,saved.local_slot,0) < 0) { return false; }
+    if (pin != null) {
+        if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,module.generator.receiver_slot,0) < 0 ||
+            KrtNativeEmit(module,(int32)KrtNativeOp.OwnerPin,0,0) < 0) { return false; }
+    } else if (KrtNativeEmit(module,pinning ? (int32)KrtNativeOp.Pin : (int32)KrtNativeOp.MonitorEnter,0,0) < 0) { return false; }
+    if (pin != null && (KrtNativeEmit(module,(int32)KrtNativeOp.Const,1,0) < 0 ||
+        KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,pin.active_slot,0) < 0)) { return false; }
+    return KrtNativeLowerTry(statement.alternate,ast,unit,module,source,breaks,continues,ref depth);
+}
+
+// Compiler-owned pin registrations are bounded cleanup, independent of any
+// user finally that could await an unavailable external completion source.
+bool KrtNativeLowerAsyncReleasePins(KrtNativeGeneratorPlan plan,KrtNativeModule module,int32 receiver) {
+    KrtNativeGeneratorPin pin = plan.pins;
+    while (pin != null) {
+        int32 active = KrtNativeGeneratorSlotOffset(plan,pin.active_slot);
+        int32 pointer = KrtNativeGeneratorSlotOffset(plan,pin.pointer_slot);
+        if (active < 0 || pointer < 0 || !KrtNativeAsyncRawField(module,receiver,active)) { return false; }
+        int32 branch = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,-1); if (branch < 0) { return false; }
+        module.args[branch] = module.count;
+        if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,receiver,0) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,active) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,8) < 0 ||
+            !KrtNativeAsyncRawField(module,receiver,pointer) ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,receiver,0) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.OwnerUnpin,0,0) < 0) { return false; }
+        module.extra[branch] = module.count; pin = pin.next;
+    }
+    return true;
+}
+
+bool KrtNativeLowerFixed(KrtAstNode statement,KrtAstNode ast,KrtAstNode unit,KrtNativeModule module,int64 source,KrtNativeControlSlots breaks,KrtNativeControlSlots continues,ref int32 depth) {
+    return KrtNativeLowerScopedRuntime(statement,ast,unit,module,source,breaks,continues,ref depth,true);
+}
+
+bool KrtNativeLowerLock(KrtAstNode statement,KrtAstNode ast,KrtAstNode unit,KrtNativeModule module,int64 source,KrtNativeControlSlots breaks,KrtNativeControlSlots continues,ref int32 depth) {
+    return KrtNativeLowerScopedRuntime(statement,ast,unit,module,source,breaks,continues,ref depth,false);
+}

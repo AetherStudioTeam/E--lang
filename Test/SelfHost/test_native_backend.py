@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from Test.SelfHost.Bootstrap import ARKLINK, KRTC
+from Test.SelfHost.Bootstrap import ARKLINK, KRTC, seed_support
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -26,6 +26,8 @@ class NativeBackendTest(unittest.TestCase):
             "ref_mutation": ([I("Const", 5), I("StoreLocal", 0), I("Ref", 0), I("Call", 1, 1), I("Drop"), I("LoadLocal", 0), I("Return", 0, 1), I("LoadLocal", 0), I("Const", 7), I("Store", 0, 8), I("Const", 0), I("Return", 0, 1)], [0, 7], [1, 1], [0, 1], 7),
             "dynamic_syscall": ([I("Const", 7), I("Const", 39), I("Syscall", 0, 1), I("Drop"), I("Return", 0, 1)], [0], [0], [0], 7),
             "stackalloc_operand": ([I("Const", 7), I("Const", 3), I("StackAllocate"), I("Drop"), I("Return", 0, 1)], [0], [0], [0], 7),
+            "stackalloc_negative_bytes": ([I("Const", -1), I("StackAllocate"), I("Drop"), I("Return")], [0], [0], [0], 70),
+            "stackalloc_scaled_overflow": ([I("Const", 4611686018427387904), I("StackAllocate", 4), I("Drop"), I("Return")], [0], [0], [0], 70),
             "postincrement": ([I("Const", 5), I("StoreLocal", 0), I("Ref", 0), I("PostIncrement", 1, 8), I("LoadLocal", 0), I("Add"), I("Return", 0, 1)], [0], [1], [0], 11),
             "signed_cast": ([I("Const", 4294967289), I("Cast", 4), I("Const", -7), I("Compare", 61), I("Return", 0, 1)], [0], [0], [0], 1),
             "signed_byte_cast": ([I("Const", 249), I("Cast", -1), I("Const", -7), I("Compare", 61), I("Return", 0, 1)], [0], [0], [0], 1),
@@ -94,6 +96,9 @@ class NativeBackendTest(unittest.TestCase):
         cases["loop_stackalloc"] = loop, [0], [1], [0], 5
 
         invalid = {
+            "stackalloc_bad_stride": ([I("Const", 3), I("StackAllocate", -1), I("Drop"), I("Return")], [0], [0], [0]),
+            "stackalloc_bad_mode": ([I("Const", 3), I("StackAllocate", 1, 2), I("Drop"), I("Return")], [0], [0], [0]),
+            "stackalloc_zero_wide_stride": ([I("Const", 3), I("StackAllocate", 0, 1), I("Drop"), I("Return")], [0], [0], [0]),
             "underflow": ([I("Drop"), I("Return")], [0], [0], [0]),
             "bad_branch": ([I("Jump", -1)], [0], [0], [0]),
             "cross_function_branch": ([I("Jump", 1), I("Const", 7), I("Return", 0, 1)], [0, 1], [0, 0], [0, 0]),
@@ -186,6 +191,8 @@ class NativeBackendTest(unittest.TestCase):
                 "return 0;", "}",
             ]
             source = work / "emitter.krt"
+            if not os.environ.get("SELFHOST_COMPILER"):
+                parts.extend(path.read_text() for path in seed_support())
             source.write_text("\n".join(parts + body))
             emitter = work / "emitter"
             compiler=os.environ.get("SELFHOST_COMPILER")

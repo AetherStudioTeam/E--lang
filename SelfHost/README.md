@@ -1,6 +1,8 @@
 # SelfHost 编译器
 
-Kairote 编写的 Linux x86-64 编译器直接生成 KRO，再由 ArkLink 链接。`Main.krt` 与 `Compiler/**/*.krt` 完整源码参与自编译；`project.krt` 是项目元数据，不会拼进源码集合：Stage 0 生成 Stage 1，随后生成 Stage 2、Stage 3 和用于固定点检查的 Stage 4。验证要求 Stage 2、3、4 的 KRO 逐字节相同，并在生成的编译器上执行程序、比较输出和错误诊断。
+Kairote 编写的原生编译器直接生成 KRO，再由 ArkLink 链接。目标包括 Linux、Windows 和 MiniOS 的 x86-64 平台。详见[使用指南](../Docs/SelfHost/NativeCompiler.md)，包括旧代码兼容模式、内存限制、模块升级和隔离的 Wine 测试。
+
+`Main.krt` 与 `Compiler/**/*.krt` 完整源码参与自编译；`project.krt` 是项目元数据，不会拼进源码集合：Stage 0 生成 Stage 1，随后生成 Stage 2、Stage 3 和用于固定点检查的 Stage 4。验证要求 Stage 2、3、4 的 KRO 逐字节相同，并在生成的编译器上执行程序、比较输出和错误诊断。
 
 这说明已实现的编译器能够完整自举。与 Re.KrtC 的语言、优化和独立链接能力是否一致，需要分别验收，不能由自举成功推导。
 
@@ -13,12 +15,14 @@ Kairote 编写的 Linux x86-64 编译器直接生成 KRO，再由 ArkLink 链接
 在仓库根目录执行：
 
 ```sh
-cmake -S . -B build
-cmake --build build --target KrtC ArkLink -j4
-python3 Test/SelfHost/Bootstrap.py
+mkdir -p build/tmp build/cache
+export TMPDIR="$PWD/build/tmp" XDG_CACHE_HOME="$PWD/build/cache"
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target KrtC ArkLink -j2
+python3 Test/SelfHost/Bootstrap.py --work build/selfhost --low-memory
 ```
 
-脚本优先使用上述构建产物，也支持 `KRTC`、`ARKLINK` 环境变量。只有生成 Stage 1 时拼接种子输入并调用 C 编写的 Stage 0；Stage 2、3、4 由生成的 Kairote 编译器通过原生 CLI 直接读取完整原始 `.krt` 文件列表，链接运行 ArkLink。后续子进程使用空 PATH。Python 只运行测试、调用工具和记录证据。
+`--low-memory` 为 Linux 自编译阶段启用可回收的文件映射。若临时盘空间不足，可省略此选项。脚本优先使用上述构建产物，也支持 `KRTC`、`ARKLINK` 环境变量。只有生成 Stage 1 时拼接种子输入并调用 C 编写的 Stage 0；Stage 2、3、4 由生成的 Kairote 编译器通过原生 CLI 直接读取完整原始 `.krt` 文件列表，链接运行 ArkLink。后续子进程使用空 PATH。Python 只运行测试、调用工具和记录证据。
 
 `build/selfhost/report.json` 保存命令、逐文件源码与工具哈希、各代 KRO 哈希、程序运行、诊断及原生 CLI 测试结果；`Compiler.krt` 是 Stage 0 使用的种子输入快照。各代编译器位于 `stage2/program`、`stage3/program`、`stage4-check/program`。只有全部检查通过且源码哈希保持一致，报告才标记 `complete: true`。判断报告是否仍适用，还需核对报告中的文件哈希与当前 `SelfHost/**/*.krt`。`--probes-only` 用于开发检查，不会标记完整自举完成。
 
@@ -26,24 +30,18 @@ python3 Test/SelfHost/Bootstrap.py
 
 ## 日常编译
 
-完成自举后，先用项目配置生成 `KrtProject`：
+完成自举后可以直接调用原生 Stage 2。以下命令使用启动脚本定位它，命令行选项由编译器解析。
 
 ```sh
-build/selfhost/stage2/program build SelfHost/project.krt
+./SelfHost/RunNativeCompiler -I libs Test/SelfHost/examples/daily.krt -o build/daily
+./build/daily
+./SelfHost/RunNativeCompiler --check program.krt
+./SelfHost/RunNativeCompiler helper.krt main.krt -o build/combined
+./SelfHost/RunNativeCompiler program.krt -c -o build/program.kro
+./SelfHost/RunNativeCompiler --compat-rekrtc Test/SyntaxAudit/cases/C75_refparam.krt -o build/ref-demo
 ```
 
-然后直接使用生成的原生程序：
-
-```sh
-./SelfHost/bin/linux/KrtProject program.krt -o program
-./program
-./SelfHost/bin/linux/KrtProject helper.krt main.krt -o combined
-./SelfHost/bin/linux/KrtProject program.krt -c -o program.kro
-./SelfHost/bin/linux/KrtProject --check program.krt
-./SelfHost/bin/linux/KrtProject -I libs Test/SelfHost/examples/daily.krt -o build/daily
-```
-
-`SelfHost/RunNativeCompiler` 是启动 Stage 2 的辅助脚本；需要 Stage 2 已经存在。SelfHost 自身通过 [project.krt](project.krt) 声明项目；运行 `build/selfhost/stage2/program build SelfHost/project.krt` 会生成真正的 `SelfHost/bin/linux/KrtProject` 编译器程序，日常命令直接调用该二进制。省略 `-o` 时，在当前目录生成首个输入的文件名主干；`-c` 默认增加 `.kro` 后缀。兼容 `output 路径`，支持带空格的路径。日常编译、工程命令和链接均不依赖 Python。
+如需独立的 `KrtProject`，使用 `./SelfHost/RunNativeCompiler build SelfHost/project.krt -o build/selfhost/KrtProject`。项目配置显式选择 `CompileTogether(true)`，驱动只构建合并单元。指定输出目录可以保留仓库已有的二进制。省略 `-o` 时，在当前目录生成首个输入的文件名主干；`-c` 默认增加 `.kro` 后缀。兼容 `output 路径`，支持带空格的路径。日常编译、工程命令和链接均不依赖 Python。
 
 `-I` 添加模块搜索目录，默认包含仓库 `libs`。加载器支持文件级 `using System.Console;`、`using System;`、`using System.*;`、using 别名和 `import "helper.krt";`。依赖按确定顺序加载，同一文件只加载一次；循环依赖共享声明，缺失依赖会报错。每个文件的 namespace 和 using 作用域单独保存。
 
@@ -56,24 +54,24 @@ Kairote 原生驱动负责命令行参数、依赖加载、源码位置映射、
 ## 工程与标准库
 
 ```sh
-./SelfHost/bin/linux/KrtProject new console /tmp/kairote-example
-./SelfHost/bin/linux/KrtProject build /tmp/kairote-example
-./SelfHost/bin/linux/KrtProject build /tmp/kairote-example -j4
-./SelfHost/bin/linux/KrtProject check /tmp/kairote-example
-./SelfHost/bin/linux/KrtProject clean /tmp/kairote-example
+./SelfHost/RunNativeCompiler new console build/kairote-example
+./SelfHost/RunNativeCompiler build build/kairote-example
+./SelfHost/RunNativeCompiler build build/kairote-example -j4
+./SelfHost/RunNativeCompiler check build/kairote-example
+./SelfHost/RunNativeCompiler clean build/kairote-example
 ```
 
 仓库中也提供了组合使用新语言能力的 [LanguageDemo 工程](../Test/SelfHost/examples/language-project/project.krt)：
 
 ```sh
-./SelfHost/bin/linux/KrtProject build Test/SelfHost/examples/language-project
+./SelfHost/RunNativeCompiler build Test/SelfHost/examples/language-project
 ./Test/SelfHost/examples/language-project/bin/release/LanguageDemo
 ```
 
 [DispatchDemo 工程](../Test/SelfHost/examples/dispatch-project/project.krt) 演示抽象基类、虚方法、接口继承、接口泛型约束、接口数组及接口异常捕获：
 
 ```sh
-./SelfHost/bin/linux/KrtProject build Test/SelfHost/examples/dispatch-project
+./SelfHost/RunNativeCompiler build Test/SelfHost/examples/dispatch-project
 ./Test/SelfHost/examples/dispatch-project/bin/release/DispatchDemo
 ```
 
@@ -84,7 +82,7 @@ Kairote 原生驱动负责命令行参数、依赖加载、源码位置映射、
 标准库从仓库 `libs` 加载，经过同一原生编译路径；没有在 Python 中替代 Console、Math、Memory、Array、String、Convert 或 StringBuilder 的实现。`System.Exception` 提供普通对象形式的异常载荷，包含 Message、Code 和 ToString。完整库契约的覆盖情况以运行结果为准：
 
 ```sh
-python3 Test/SelfHost/RunStandardLibrary.py --compiler build/selfhost/stage2/program
+python3 Test/SelfHost/RunStandardLibrary.py --compiler build/selfhost/stage2/program --levels 0,1,2,3
 ```
 
 该命令使用原有 `Test/StandardLibrary` 契约测试，保存编译器与库源码哈希、每项结果及日志。成功加载某个模块不等于其全部契约已经通过。
@@ -93,13 +91,15 @@ python3 Test/SelfHost/RunStandardLibrary.py --compiler build/selfhost/stage2/pro
 
 | 范围 | 实现 |
 | --- | --- |
-| 对象与调用 | 类字段、静态/实例方法、隐式 this、重载、命名参数、构造函数、字段初始化、默认初始化、递归及 ref 写回；单类继承、限定/泛型基类、基类构造链、base 成员访问及向上转换；virtual/override/abstract、接口实现及接口继承。 |
-| 集合与循环 | 类型化数组、`[...]` 和初始化表达式中的 `{...}`、类型推断、空数组、数组返回值、对象/字符串元素；foreach 支持数组、字符串和通用迭代器，集合只求值一次，退出时执行 Dispose；yield 生成可独立恢复的惰性游标。 |
+| 对象与调用 | 类字段、静态/实例方法、隐式 this、重载、命名参数、构造函数、字段初始化、默认初始化、递归及 ref 写回；多基类继承、限定/泛型基类、基类构造链、base 成员访问及向上转换；virtual/override/abstract、接口实现及接口继承。 |
+| 集合与循环 | 类型化数组、锯齿数组、元组值、`[...]` 和初始化表达式中的 `{...}`、类型推断、空数组、数组返回值、对象/字符串元素；foreach 支持数组、字符串和通用迭代器，集合只求值一次，退出时执行 Dispose；yield 生成可独立恢复的惰性游标。 |
 | 名称与泛型 | 文件级、块级、嵌套 namespace，限定类型/函数名称、using 和别名；泛型类、函数、方法，显式类型参数和已有推断规则，嵌套实例、泛型构造函数、ref、数组和静态调用。泛型通过生成具体实例执行；支持 where 约束与每个具体类型独立的静态字段。 |
 | 数值 | 2–128 偶数位宽有符号与无符号整数（含 int30、int66 等），转换与存储按声明精度截断和符号扩展；float32/float64 字面量、算术、比较和转换，含数组、字段、参数及返回值。 |
 | 异常 | throw、类型捕获、多个 catch、catch-all、rethrow、finally；支持跨函数展开以及 return、break、continue 时执行 finally。类异常按对象实际类型匹配本类和基类，即使通过基类变量抛出或重抛也保留派生类型；标量异常按类型精确匹配。 |
-| 程序状态与回调 | 可变全局量、类静态字段及按声明顺序执行的初始化；`fn(...) -> ...` 回调、自由函数/静态方法取址、lambda、词法共享捕获与逃逸环境、带 ref 的间接调用及手动释放。 |
-| 字符串与内存 | 内容相等比较、双字符串拼接、只读 Length、对象/数组分配、栈分配、类型化指针步长、动态系统调用，以及实际释放对象和数组的 delete。 |
+| 程序状态与回调 | 可变全局量、类静态字段及按声明顺序执行的初始化；`delegate`、`fn(...) -> ...` 回调、方法组、自由函数/静态方法取址、lambda、词法共享捕获与逃逸环境、带 ref 的间接调用及手动释放。 |
+| 字符串与内存 | 内容相等比较、字符串插值、拼接、只读 Length 和 Length()、对象/数组分配、栈分配、类型化指针步长、动态系统调用，以及实际释放对象和数组的 delete。 |
+| 异步和资源 | `async`、`await`、异步生成器、`await foreach`、异步清理、`fixed`、`lock`，以及托管 GC、终结器和显式释放。 |
+| 工程和链接 | 独立编译、包还原与锁文件、外部 C 函数、回调和共享库。Linux ELF、Windows PE 和 MiniOS 使用各自的平台适配层。 |
 | 指针类型 | 完整指针空值层、源码顺序类型后缀、直接/间接调用的统一参数规则、精确 ref、非空类型模式与规范元素布局。规则和示例见 [指针类型](../Docs/SelfHost/Pointers.md)。 |
 | 恢复的语句 | 命名数组声明、auto/var/let 推断、只读局部量、point 块、前置/后置自增与自减；is 根据实际类身份判断并在成功分支绑定变量；print 输出字符串、字符、布尔、整数和浮点值。 |
 
@@ -111,7 +111,7 @@ python3 Test/SelfHost/RunStandardLibrary.py --compiler build/selfhost/stage2/pro
 
 虚方法和接口调用根据对象实际类型选择实现；接收者只求值一次，`base.Method()` 直接调用基类实现。非虚方法隐藏仍按静态接收者类型选择。接口支持多个父接口、泛型接口、继承的实现、重载和 ref 参数；签名必须匹配，缺失实现及冲突契约会报错。继承的接口映射随虚方法 override 更新，普通同名方法隐藏不替换它；派生类重新声明实现该接口时建立新映射。接口引用保持原对象指针，可用于数组、delete、throw 和 catch。虚方法或接口调用的空接收者以状态 126 退出。
 
-派发读取对象的运行时类型描述符，以完整方法身份查询实现；独立 KRO 中的类、接口和装箱结构体可使用同一派发机制。泛型类中的普通虚方法可实例化，但方法自身的泛型虚派发、接口默认方法和显式接口实现尚未支持。
+派发读取对象的运行时类型描述符，以完整方法身份查询实现；独立 KRO 中的类、接口和装箱结构体可使用同一派发机制。泛型虚方法、接口默认方法和显式接口实现参与派发。存在多条继承路径时，同一个共享基类只构造一次，无法确定唯一实现的成员需要消除歧义。
 
 命名参数按静态签名的形参名匹配，转换和求值保持源码顺序，每个实际参数只求值一次，再按形参顺序传入。普通、泛型、扩展、虚方法、接口、构造与基类构造调用使用同一路径；重名或未知标签报告 `E_ARGUMENT_NAME`。已知函数取址保留名称契约，匿名 `fn(...)` 类型和 `syscall` 不接受标签。
 
@@ -127,7 +127,7 @@ python3 Test/SelfHost/RunStandardLibrary.py --compiler build/selfhost/stage2/pro
 
 绑定器检查完整函数体，包含不可达语句中的名称、类型及 break/continue 目标；IR 按控制流出口停止生成不可达语句，保留 switch 贯穿和 finally 清理。合法的早返回后可以保留其他语句，不会因为存在第二个 return 被直接拒绝。
 
-Parser 用独立游标构造类型 AST 前瞻，错误后按语句、声明及 case 边界恢复，并保留后续合法 AST。编译器收集带阶段、代码、消息和位置的诊断，最多报告 64 条；继承循环包含实际类型路径。using frame 按父作用域继承，导入的模块只暴露其实际加载文件中的声明；别名和块级 using 使用同一管理路径。泛型注册表按完整类型形状缓存具体实例并扩容，名称修饰包含命名空间、泛型 owner/参数、指针层级和字符身份。详见 [Parser](../Docs/SelfHost/Parser.md) 与 [泛型](../Docs/SelfHost/Generics.md)。
+Parser 用独立游标构造类型 AST 前瞻，错误后按语句、声明及 case 边界恢复，并保留后续合法 AST。解析器最多保留 64 条语法诊断。驱动通过 `--diagnostic-limit` 控制报告预算，默认值为 256；继承循环包含实际类型路径。using frame 按父作用域继承，导入的模块只暴露其实际加载文件中的声明；别名和块级 using 使用同一管理路径。泛型注册表按完整类型形状缓存具体实例并扩容，名称修饰包含命名空间、泛型 owner/参数、指针层级和字符身份。详见 [Parser](../Docs/SelfHost/Parser.md) 与 [泛型](../Docs/SelfHost/Generics.md)。
 
 `-O1` 执行整数常量折叠、转换折叠和常量分支简化；`-O2` 进一步消除死 SSA 值，并把安全的直接自身尾调用改为循环，保留需要栈地址或异常帧的函数；`-O3` 还内联符合大小和调用条件的小函数。`-O0` 关闭这些优化。
 
@@ -137,7 +137,7 @@ Parser 用独立游标构造类型 AST 前瞻，错误后按语句、声明及 c
 
 `function`、`func` 和 `fn` lambda 支持表达式体、块体、明确返回类型及上下文参数推断。捕获按词法声明共享 heap cell，保留完整数值与结构体布局；嵌套及逃逸闭包可在创建函数退出后调用。循环、模式及 catch 变量使用相应作用域，所有退出路径释放作用域 owner。
 
-保存的捕获闭包需要 `delete`；回调副本共享描述符，删除后全部别名失效。直接立即调用的捕获 lambda 自动清理临时描述符。已知栈地址、外层 ref 参数及结构体 this 捕获会报告 `E_CAPTURE_BORROW`；unsafe 外部指针的生命周期仍由调用方保证。原生隐藏环境通过 `r10` 传递，不占 128 个源码参数；独立 KRO 使用 `fn2` 回调契约，具有直接宽整数边界的回调使用 `fn3`。完整语义、所有权及验收命令见 [闭包与回调](../Docs/SelfHost/Closures.md)。
+保存的捕获闭包可用 `delete` 主动释放；回调副本共享描述符，删除后全部别名失效。直接立即调用的捕获 lambda 自动清理临时描述符。已知栈地址、外层 ref 参数及结构体 this 捕获会报告 `E_CAPTURE_BORROW`；unsafe 外部指针的生命周期仍由调用方保证。原生隐藏环境通过 `r10` 传递，不占用源码参数槽位；独立 KRO 使用 `fn2` 回调契约，具有直接宽整数边界的回调使用 `fn3`。完整语义、所有权及验收命令见 [闭包与回调](../Docs/SelfHost/Closures.md)。
 
 ## 空值运算与循环变量
 
@@ -151,7 +151,7 @@ foreach 与普通局部声明共用 `var`、`auto`、`let` 类型推断规则，
 
 专项回归位于 `test_nullable_operators.py`、`test_foreach_bindings.py` 和 `test_void_values.py`；HTTP 回归使用真实 TCP 请求验证可选配置的默认值与响应结构体副本。
 
-## 验证与限制
+## 历史性能对照
 
 2026-10-02 的编译性能对照使用提交 `2000175` 中冻结的 89 个原始源文件。新编译器本身包含 91 个源文件。两个工具均以原生 CLI、空 PATH、`-O2` 编译同一批原始文件，独立链接；原生编译子进程的资源用 `wait4` 记录。
 
@@ -161,6 +161,8 @@ foreach 与普通局部声明共用 `var`、`auto`、`let` 类型推断规则，
 | 峰值 RSS | 4,221,428 KiB | 3,143,400 KiB |
 
 生成的 KRO 和 ELF 均逐字节相同。该输入上的耗时减少约 6.5%，峰值 RSS 减少约 25.5%；这不是所有工程的性能保证。完整源文件、工具和产物哈希，以及命令与资源数据见 `build/selfhost-performance/baseline/report.json`、`build/selfhost-performance/after2/same-baseline89/report.json` 与 `build/selfhost-performance/after2/performance-comparison.json`。新回归额外检查缓存后的访问诊断、私有类型布局、深层空值标记、前向及嵌套泛型继承，以及字段推断参与 `new T()` 时的分配大小。
+
+## 验证与限制
 
 ```sh
 SELFHOST_COMPILER="$PWD/build/selfhost/stage2/program" \
@@ -172,6 +174,6 @@ SELFHOST_COMPILER="$PWD/build/selfhost/stage2/program" python3 -m unittest \
 
 专项测试覆盖构造与初始化顺序、集合求值顺序、循环作用域、泛型实例隔离、类型/引用不匹配、跨调用异常展开、finally 的多种出口，以及实际机器码运行。具体测试数量、源码版本和通过情况应读取相应报告，不使用文档中的固定数量代替验收。语法边界见 [SyntaxParity.md](../Docs/SelfHost/SyntaxParity.md)，实际对照结果见 [日常使用对比](../Docs/SelfHost/DailyUseComparison.md)。
 
-通用迭代器、惰性生成器、结构体接口和装箱的语义及所有权见 [迭代器](../Docs/SelfHost/Iterators.md) 与 [装箱](../Docs/SelfHost/Boxing.md)。原生 extern 函数通过 KRO 未定义符号和重定位链接；公有具体结构体使用 ABI2 布局契约，命名类型、二进制泛型模板和静态存储使用 ABI3。链接前校验完整类型身份和布局，具体边界见 [模块 ABI](../Docs/SelfHost/ModuleAbi.md)。类和接口的显式转换检查实际运行时类型，失败抛出可捕获的错误。当前未捕获异常以状态 70 退出。全部类型推断规则、通用外部 ABI、多个类基类、锯齿数组、数组边界检查和 GC 尚未实现。
+通用迭代器、惰性生成器、结构体接口和装箱的语义见[迭代器](../Docs/SelfHost/Iterators.md)与[装箱](../Docs/SelfHost/Boxing.md)。原生模块按类型和调用契约使用 ABI2、ABI3 或 ABI4。托管运行时协议为 **9**，升级时需重新编译旧的托管对象和依赖。跨模块布局、混合链接和诊断见[模块 ABI](../Docs/SelfHost/ModuleAbi.md)。
 
-所有输入源码及导入合计上限为 16 MiB；参数最多 128 个（实例接收者计入），具体函数最多 16384 个；泛型注册表动态扩容，仍受容量上限约束。指令与 SSA 值采用受预算约束的动态容量。堆对象分别使用匿名映射，小对象开销较高；拼接字符串的临时分配仍需考虑长期内存占用。宽整数运算的临时存储随函数帧释放，用户拥有的装箱对象、保存的闭包和生成器需遵守各自释放契约。旧紧凑对象 API 仍用于既有二进制契约测试。
+驱动通过 `--source-limit BYTES` 控制源码预算，默认值为 2147483646。函数和回调的参数表可以扩展到 128 个以上，实际容量仍受内存、IR 索引和目标平台约束。托管数组和已知长度的固定数组会检查索引。外部缓冲区转为数组时无法推断真实容量，原始地址的生命周期和访问范围由调用方保证。详见[内存与跨模块约定](../Docs/SelfHost/NativeCompiler.md#内存与跨模块约定)。

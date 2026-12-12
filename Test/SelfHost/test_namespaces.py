@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
+from Test.SelfHost.Bootstrap import compiler_sources, seed_source_bundle
+
 ROOT = Path(__file__).resolve().parents[2]
 SEED = Path(os.environ.get('KRTC', ROOT / 'build/Re.KrtC/KrtC')).resolve()
 LINKER = Path(os.environ.get('ARKLINK', ROOT / 'build/ArkLink/ArkLink')).resolve()
@@ -21,7 +23,7 @@ class NamespaceTests(unittest.TestCase):
                 raise AssertionError(f'SELFHOST_COMPILER not found: {cls.compiler}')
             return
         source = cls.work / 'compiler.krt'
-        source.write_text('\n'.join(p.read_text() for p in sorted(p for p in (ROOT / 'SelfHost').rglob('*.krt') if p.name != 'project.krt')))
+        source.write_text(seed_source_bundle(compiler_sources()))
         cls.compiler = cls.work / 'compiler'
         result = subprocess.run([str(SEED), '-O2', str(source), 'output', str(cls.compiler)], cwd=cls.work, capture_output=True, text=True, timeout=120)
         if result.returncode:

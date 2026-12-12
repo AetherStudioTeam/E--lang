@@ -15,9 +15,14 @@ LINKER = Path(os.environ.get('ARKLINK', ROOT / 'build/ArkLink/ArkLink')).resolve
 @unittest.skipUnless(COMPILER.is_file() and LINKER.is_file(), 'build the native compiler and ArkLink first')
 class AccessControlTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix='krt-access-')
-        self.addCleanup(self.directory.cleanup)
-        self.work = Path(self.directory.name)
+        artifacts = os.environ.get('SELFHOST_TEST_ARTIFACT_DIR')
+        if artifacts:
+            self.work = Path(artifacts).resolve() / self.id()
+            self.work.mkdir(parents=True, exist_ok=True)
+        else:
+            directory = tempfile.TemporaryDirectory(prefix='krt-access-')
+            self.addCleanup(directory.cleanup)
+            self.work = Path(directory.name)
         self.env = dict(os.environ, PATH='')
         self.counter = 0
 

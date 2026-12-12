@@ -1,0 +1,127 @@
+// Debug records contain source identities and frame/type facts. ArkLink turns
+// them into non-allocated DWARF sections after final code addresses are known.
+class KrtDebugType {
+    public int32 id;public int32 kind;public int32 size;public int32 encoding;
+    public int32 element;public int32 count;public KrtLinkName key;public int64 name;
+    public KrtAstNode shape;public KrtDebugField fields;public KrtDebugType next;
+}
+
+class KrtDebugField {
+    public int64 name;public int32 offset;public int32 type;public KrtDebugField next;
+}
+
+class KrtDebugVariable {
+    public int64 name;public int32 displacement;public int32 type;public bool parameter;public KrtDebugVariable next;
+}
+
+class KrtDebugFunction {
+    public KrtAstNode ast;public int32 index;public int32 result;public KrtDebugVariable variables;public KrtDebugFunction next;
+}
+
+class KrtDebugState {
+    public KrtNativeModule module;public KrtDebugType types;public KrtDebugType type_tail;
+    public int32 type_count;public KrtDebugFunction functions;public KrtDebugFunction function_tail;
+    public KrtDriverPath files;public bool ok;
+    public KrtSourceLineMap fallback_lines;
+}
+
+int64 KrtDebugSpanName(KrtDebugState state,int64 start,int64 length){
+    if(length<=0){return(int64)"<anonymous>";}return KrtDriverCopyString(state.module.source+start,length);
+}
+
+int32 KrtDebugRegisterType(KrtDebugState state,KrtAstNode shape,int32 depth){
+    if(shape==null||KrtNativeVoidValue(shape)){return 0;}if(depth>128){state.ok=false;return 0;}
+    KrtLinkName key=KrtLinkNameNew();KrtLinkType(key,shape,state.module.source,0);if(!key.valid){state.ok=false;return 0;}
+    KrtDebugType item=state.types;while(item!=null){if(KrtLinkNamesEqual(item.key,key)){return item.id;}item=item.next;}
+    item=new KrtDebugType();state.type_count=state.type_count+1;item.id=state.type_count;item.shape=shape;item.key=key;
+    item.size=shape.native_storage_size>0?shape.native_storage_size:shape.native_width;
+    item.name=shape.type_length>0?KrtDebugSpanName(state,shape.type_start,shape.type_length):(int64)"value";
+    if(state.type_tail==null){state.types=item;}else{state.type_tail.next=item;}state.type_tail=item;
+    if(shape.native_fixed_length>0&&!shape.native_ref){item.kind=4;item.element=KrtDebugRegisterType(state,KrtNativeArrayElement(shape),depth+1);item.count=shape.native_fixed_length;return item.id;}
+    bool pointer=shape.native_ref||shape.native_pointer_depth>0||(shape.native_stride>0&&shape.native_fixed_length==0)||shape.native_void_pointer||shape.native_function_pointer!=null||shape.native_string||shape.native_array;
+    if(pointer){item.kind=2;item.size=8;
+        if(shape.native_ref){KrtAstNode value=KrtAstMake(KrtAstKind.Type,shape.start,0);KrtNativeCopyType(value,shape);value.native_ref=false;item.element=KrtDebugRegisterType(state,value,depth+1);}
+        else if(shape.native_pointer_depth>0||shape.native_stride>0||shape.native_array){item.element=KrtDebugRegisterType(state,KrtNativeArrayElement(shape),depth+1);}return item.id;}
+    if(shape.native_type!=null&&(shape.native_type.value==1||shape.native_type.value==3||shape.native_type.value==5)){item.kind=2;item.size=8;return item.id;}
+    if(shape.native_type!=null&&shape.native_type.value==2){
+        KrtAstNode type=shape.native_type;item.kind=3;item.size=type.native_storage_size;item.name=KrtDebugSpanName(state,type.name_start,type.name_length);
+        KrtAstNode field=type.body;KrtDebugField tail=null;
+        while(field!=null){if(!field.native_static){KrtDebugField record=new KrtDebugField();record.name=KrtDebugSpanName(state,field.name_start,field.name_length);record.offset=field.native_offset;
+            record.type=KrtDebugRegisterType(state,field,depth+1);if(tail==null){item.fields=record;}else{tail.next=record;}tail=record;
+        }field=field.next;}return item.id;
+    }
+    item.kind=1;item.encoding=shape.native_float!=0?4:(shape.native_boolean?2:(shape.native_unsigned?7:5));return item.id;
+}
+
+void KrtDebugAddVariable(KrtDebugState state,KrtDebugFunction function_record,KrtAstNode declaration,bool parameter){
+    if(declaration==null||declaration.name_length==0||(!parameter&&declaration.local_slot<0)){return;}
+    KrtDebugVariable variable=new KrtDebugVariable();variable.name=KrtDebugSpanName(state,declaration.name_start,declaration.name_length);
+    variable.type=KrtDebugRegisterType(state,declaration,0);variable.parameter=parameter;
+    int32 slot=parameter&&declaration.local_slot<=-2?-declaration.local_slot-2:declaration.local_slot;
+    variable.displacement=KrtNativeInlineValue(declaration)&&!declaration.native_ref?declaration.native_frame_offset-state.module.function_frame_sizes[function_record.index]:-8*(slot+1);
+    variable.next=function_record.variables;function_record.variables=variable;
+}
+
+void KrtDebugCollectVariables(KrtDebugState state,KrtDebugFunction record,KrtAstNode node,int32 depth){
+    if(node==null||depth>256){return;}if(node.kind==KrtAstKind.Lambda){return;}
+    if(node.kind==KrtAstKind.Block){KrtAstNode statement=node.left;while(statement!=null){KrtDebugCollectVariables(state,record,statement,depth+1);statement=statement.next;}return;}
+    if(node.kind==KrtAstKind.Variable&&!node.native_static){KrtDebugAddVariable(state,record,node,false);}
+    KrtDebugCollectVariables(state,record,node.left,depth+1);KrtDebugCollectVariables(state,record,node.right,depth+1);
+    KrtDebugCollectVariables(state,record,node.alternate,depth+1);KrtDebugCollectVariables(state,record,node.body,depth+1);
+    KrtAstNode child=node.declarations;while(child!=null){KrtDebugCollectVariables(state,record,child,depth+1);child=child.next;}
+}
+
+int32 KrtDebugFileIndex(KrtDebugState state,int64 position,ref int32 line,ref int32 column){
+    KrtSourceFile file=KrtSourcesOriginFile(position);int64 path=file!=null?file.path:(int64)"<source>";
+    int32 index=0;KrtDriverPath entry=state.files;while(entry!=null&&!KrtDriverStringEqual(entry.value,path)){entry=entry.next;index++;}
+    if(entry==null){state.files=KrtDriverAppend(state.files,path);}
+    if(file!=null){KrtSourcesOriginalLocation(file,position-file.start,ref line,ref column);}
+    else{if(state.fallback_lines==null){state.fallback_lines=KrtSourceLineMapNew(state.module.source,KrtDriverStringLength(state.module.source));}KrtSourceLineMapPosition(state.fallback_lines,position,ref line,ref column);}
+    return index;
+}
+
+void KrtDebugText(KrtAbiBytes bytes,int64 text){
+    int32 length=(int32)KrtDriverStringLength(text);KrtAbiWord(bytes,length);
+    unsafe(using krt.mem;){byte* data=(byte*)text;int32 index=0;while(index<length){KrtAbiByte(bytes,data[index++]);}}
+}
+
+bool KrtKroDebugManifest(KrtNativeModule module,KrtKroObject output){
+    if(!KrtDriverDebug){return true;}if(module==null||module.function_offsets==null||module.function_sizes==null){return false;}
+    KrtDebugState state=new KrtDebugState();state.module=module;state.ok=true;KrtAstNode function_ast=module.function_ast;int32 index=0;int32 function_count=0;
+    while(function_ast!=null&&index<module.function_count){
+        if(function_ast.native_runtime_builtin){function_ast=function_ast.next;index++;continue;}
+        KrtDebugFunction record=new KrtDebugFunction();record.ast=function_ast;record.index=index;
+        KrtAstNode result=KrtAstMake(KrtAstKind.Type,function_ast.start,0);
+        if(!KrtNativeSignatureType(result,function_ast,-1,module.ast,module.source)){state.ok=false;break;}record.result=KrtDebugRegisterType(state,result,0);
+        KrtAstNode parameter=function_ast.declarations;while(parameter!=null){KrtDebugAddVariable(state,record,parameter,true);parameter=parameter.next;}
+        KrtDebugCollectVariables(state,record,function_ast.left,0);
+        if(state.function_tail==null){state.functions=record;}else{state.function_tail.next=record;}state.function_tail=record;
+        int32 line=0;int32 column=0;KrtDebugFileIndex(state,function_ast.start,ref line,ref column);function_ast=function_ast.next;index++;function_count++;
+    }
+    int32 line_count=0;int32 instruction=0;
+    if(module.instruction_offsets!=null&&module.instruction_positions!=null){while(instruction<module.count){
+        if(module.instruction_offsets[instruction]>=0&&module.instruction_positions[instruction]>=0&&(KrtDriverActiveBundle==null||KrtSourcesOriginFile(module.instruction_positions[instruction])!=null)){int32 line=0;int32 column=0;KrtDebugFileIndex(state,module.instruction_positions[instruction],ref line,ref column);line_count++;}instruction++;
+    }}
+    if(!state.ok){return false;}
+    KrtAbiBytes bytes=KrtAbiNew();KrtAbiLong(bytes,0x003347424454524b);KrtAbiWord(bytes,3);KrtAbiWord(bytes,0);KrtAbiWord(bytes,state.type_count);KrtAbiWord(bytes,function_count);KrtAbiWord(bytes,line_count);KrtAbiWord(bytes,0);
+    int32 files=0;KrtDriverPath file=state.files;while(file!=null){KrtDebugText(bytes,file.value);files++;file=file.next;}KrtKroLibraryWord(bytes.data,12,files);
+    KrtDebugType type=state.types;
+    while(type!=null){KrtAbiWord(bytes,type.id);KrtAbiWord(bytes,type.kind);KrtAbiWord(bytes,type.size);KrtAbiWord(bytes,type.encoding);KrtAbiWord(bytes,type.element);KrtAbiWord(bytes,type.count);KrtDebugText(bytes,type.name);
+        KrtDebugField field=type.fields;int32 fields=0;while(field!=null){fields++;field=field.next;}KrtAbiWord(bytes,fields);field=type.fields;
+        while(field!=null){KrtDebugText(bytes,field.name);KrtAbiWord(bytes,field.offset);KrtAbiWord(bytes,field.type);field=field.next;}type=type.next;
+    }
+    KrtDebugFunction record=state.functions;
+    while(record!=null){function_ast=record.ast;int32 line=0;int32 column=0;int32 file_index=KrtDebugFileIndex(state,function_ast.start,ref line,ref column);
+        KrtAbiWord(bytes,module.function_offsets[record.index]);KrtAbiWord(bytes,module.function_sizes[record.index]);KrtAbiWord(bytes,file_index);KrtAbiWord(bytes,line);KrtAbiWord(bytes,column);KrtAbiWord(bytes,record.result);
+        KrtDebugText(bytes,KrtDebugSpanName(state,function_ast.name_start,function_ast.name_length));
+        int32 parameters=0;int32 variables=0;KrtDebugVariable variable=record.variables;while(variable!=null){if(variable.parameter){parameters++;}else{variables++;}variable=variable.next;}
+        KrtAbiWord(bytes,parameters);KrtAbiWord(bytes,variables);variable=record.variables;
+        while(variable!=null){KrtAbiWord(bytes,variable.parameter?1:0);KrtAbiWord(bytes,variable.displacement);KrtAbiWord(bytes,variable.type);KrtDebugText(bytes,variable.name);variable=variable.next;}record=record.next;
+    }
+    instruction=0;if(module.instruction_offsets!=null&&module.instruction_positions!=null){while(instruction<module.count){
+        if(module.instruction_offsets[instruction]>=0&&module.instruction_positions[instruction]>=0&&(KrtDriverActiveBundle==null||KrtSourcesOriginFile(module.instruction_positions[instruction])!=null)){int32 line=0;int32 column=0;int32 file_index=KrtDebugFileIndex(state,module.instruction_positions[instruction],ref line,ref column);
+            KrtAbiWord(bytes,module.instruction_offsets[instruction]);KrtAbiWord(bytes,file_index);KrtAbiWord(bytes,line);KrtAbiWord(bytes,column);
+        }instruction++;
+    }}
+    KrtKroLibraryWord(bytes.data,28,bytes.count);return KrtKroAppendLocalBlob(output,bytes,"_KRT_DEBUG3_MANIFEST");
+}

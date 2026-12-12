@@ -10,6 +10,7 @@ class KrtNativeName {
 }
 
 class KrtNativeBinding {
+    public int32 unsafe_depth;
     public KrtNativeGeneratorPlan generator;
     public KrtNativeBinding parent;
     public KrtAstNode lexical_block;
@@ -95,6 +96,7 @@ bool KrtNativeAnnotateTypeCore(KrtAstNode node, KrtAstNode module, int64 source,
         }
 
     }
+    if (base_length == 0) { return KrtNativeAnnotateTuple(node,module,source,start,length); }
     if (KrtNativeSpanWord(source, start, base_length, "fn")) { return KrtNativeAnnotateFunctionType(node, module, source, start, length); }
     if (KrtNativeSpanWord(source, start, base_length, "object")) { return KrtNativeAnnotateObjectType(node,module,source,start,length); }
     node.native_boolean = KrtNativeSpanWord(source, start, base_length, "bool");
@@ -126,6 +128,9 @@ bool KrtNativeAnnotateTypeCore(KrtAstNode node, KrtAstNode module, int64 source,
     node.native_base_width = width;
     if (node.native_bits == 0 && node.native_float == 0 && !node.native_string && node.native_type == null) { node.native_bits = width * 8; }
     node.native_void_pointer = KrtNativeSpanWord(source,start,base_length,"void");
+    // The complete builtin word has no suffix graph to parse or publish.
+    // Composite spellings still use the ordinary type grammar below.
+    if (base_length == length) { return true; }
     KrtAstNode syntax = KrtNativeTypeSyntax(source,start,length);
     return syntax != null && KrtNativeApplySourceTypeSuffix(node,syntax);
 }
@@ -136,15 +141,15 @@ bool KrtNativeAnnotateType(KrtAstNode node, KrtAstNode module, int64 source, int
 }
 
 bool KrtNativeFinishTypeAnnotation(KrtAstNode node, KrtAstNode module, int64 source) {
+    if ((node.kind == KrtAstKind.Variable || node.kind == KrtAstKind.New || node.kind == KrtAstKind.StackAlloc) &&
+        KrtNativeVoidValue(node)) { return false; }
     if (!KrtNativeAggregateKind(node)) {
         node.native_storage_size = KrtNativeValueStorage(node); node.native_alignment = KrtNativeValueAlignment(node);
     }
-    KrtNativeBinding context = new KrtNativeBinding();
-    context.module = module; context.source = source; context.error_start = -1;
-    context.unit = KrtAstMake(KrtAstKind.Function,node.start,0);
-    context.unit.native_owner = KrtNativeAccessOwner(node);
-    if (!KrtNativeAccessTypeAllowed(node,context)) { module.native_error = 10; return false; }
-    return true;
+    // Access checking visits only nominal declarations and child descriptors.
+    // A shape without any of them needs no private caller query wrappers.
+    if (node.native_type == null && node.native_element_type == null && node.native_function_pointer == null) { return true; }
+    return KrtNativeCheckAnnotatedTypeAccess(node,module,source);
 }
 
 bool KrtNativeCheckValueAccess(KrtAstNode node, KrtNativeBinding binding) {
@@ -166,7 +171,11 @@ bool KrtNativeAddName(KrtNativeBinding binding, KrtAstNode declaration, int32 sl
     if (declaration.native_lexical_block == null) { declaration.native_lexical_block = binding.lexical_block; }
     KrtNativeName previous = binding.names;
     while (previous != null) {
-        if ((previous.depth == binding.depth || (previous.slot < 0 && previous.declaration.native_capture_index < 0)) && KrtSemanticSameName(binding.source, declaration.name_start, declaration.name_length, previous.start, previous.length)) {
+        // Parameters share the outer function body's scope. A nested block
+        // can shadow a parameter and restores it when the block is popped.
+        bool parameter = previous.slot < 0 && previous.declaration.native_capture_index < 0;
+        if ((previous.depth == binding.depth || (parameter && binding.depth == previous.depth + 1)) &&
+            KrtSemanticSameName(binding.source, declaration.name_start, declaration.name_length, previous.start, previous.length)) {
             return KrtNativeBindingError(binding, declaration);
         }
         previous = previous.next;
@@ -203,17 +212,42 @@ bool KrtNativeBindConstant(KrtAstNode node, KrtAstNode declaration, KrtNativeBin
     binding.constant_depth = binding.constant_depth + 1;
     bool valid = KrtNativeBindExpression(declaration.left, binding);
     binding.constant_depth = binding.constant_depth - 1;
-    if (!valid || !KrtNativeAnnotateType(node, binding.module, binding.source, declaration.type_start, declaration.type_length)) { return KrtNativeBindingError(binding, node); }
+    if (!valid) { return KrtNativeBindingError(binding, node); }
+    // Resolve a declaration's type in its own lexical and generic context.
+    // The use site keeps its scope and permissions, including initializer
+    // validation nodes that have no expression context of their own.
+    KrtAstNode type = KrtAstMake(KrtAstKind.Type, declaration.start, 0);
+    if (type == null) { return KrtNativeBindingError(binding, node); }
+    try {
+        type.native_scope = declaration.native_scope;
+        type.native_context = declaration.native_context;
+        type.native_using_scope = declaration.native_using_scope;
+        type.native_owner = KrtNativeAccessOwner(declaration);
+        type.native_generic_origin = declaration.native_generic_origin;
+        if (!KrtNativeAnnotateType(type, binding.module, binding.source, declaration.type_start, declaration.type_length)) {
+            return KrtNativeBindingError(binding, node);
+        }
+        KrtNativeCopyType(node, type);
+    } finally { delete type; }
+    if (KrtNativeIsInferredType(declaration,binding.source)) { KrtNativeCopyType(node,declaration.left); }
+    if (!KrtNativeCompatibleValue(node,declaration.left)) { return KrtNativeBindingError(binding,node); }
     if (declaration.left.kind == KrtAstKind.String && node.native_string) {
         node.kind = KrtAstKind.String; node.start = declaration.left.start; node.length = declaration.left.length;
-    } else if (KrtNativeFloatKind(node) != 0 || KrtNativeWideKind(node)) {
-        node.kind = KrtAstKind.Cast; node.left = declaration.left; node.type_start = declaration.type_start; node.type_length = declaration.type_length; node.native_readonly = true; return true;
+        node.left = null;
     } else {
-        int64 value = 0;
-        if (!KrtIrTryEvaluateConstant(declaration.left, ref value)) { return KrtNativeBindingError(binding, node); }
-        node.kind = KrtAstKind.Integer; node.value = value;
+        KrtNativeConstantValue result = new KrtNativeConstantValue();
+        try {
+            if (!KrtNativeEvaluateConstant(declaration.left,binding.source,0,result) ||
+                !KrtNativeConstantConvert(result,node,result)) { return KrtNativeBindingError(binding,node); }
+            if (KrtNativeFloatKind(node) != 0 || KrtNativeWideKind(node)) {
+                // Keep typed, pure arithmetic for the ordinary lowering path.
+                // Validation above prevents repeated reads from invoking code.
+                node.kind = KrtAstKind.Cast; node.left = declaration.left;
+                node.type_start = declaration.type_start; node.type_length = declaration.type_length;
+            } else { node.kind = KrtAstKind.Integer; node.value = (int64)result.integer; node.left = null; }
+        } finally { delete result; }
     }
-    node.left = null; node.native_readonly = true; return true;
+    node.native_readonly = true; node.native_bound = true; return true;
 }
 
 // Separate conversion categories from their int32 inheritance distance. A
@@ -298,40 +332,32 @@ bool KrtNativeNullableError(KrtNativeBinding binding, KrtAstNode node) {
     binding.module.native_error = 5; return KrtNativeBindingError(binding,node);
 }
 
-int64 KrtNativeArgumentScore(KrtAstNode argument, KrtAstNode function_node, int32 index, KrtNativeBinding binding) {
-    bool reference = argument.kind == KrtAstKind.Unary && argument.op == 200;
-    if (function_node.parameter_refs[index] != reference) { binding.candidate_error = 3; return -1; }
-    KrtAstNode expected = KrtAstMake(KrtAstKind.Type, argument.start, argument.length);
-    int32 previous_error = binding.module.native_error;
-    if (!KrtNativeSignatureType(expected,function_node,index,binding.module,binding.source)) {
-        if (binding.module.native_error == 10) { binding.candidate_error = 10; }
-        binding.module.native_error = previous_error; return -1;
-    }
-    if (!KrtNativeAccessTypeAllowed(expected,binding)) { binding.candidate_error = 10; return -1; }
-    if (!reference && KrtNativeClosureNeedsContext(argument)) {
-        if (KrtNativeObjectValue(expected)) { return KrtNativeBoxContextArgumentScore(argument,expected,binding); }
-        return KrtNativeClosureArgumentScore(argument,expected,binding);
-    }
-    if (!reference && KrtNativeBoxContextNeedsType(argument)) { return KrtNativeBoxContextArgumentScore(argument,expected,binding); }
-    return KrtNativeArgumentTypeScore(argument,expected,reference,binding);
+int64 KrtNativeArgumentScore(KrtAstNode argument,KrtAstNode function_node,int32 index,KrtNativeBinding binding) {
+    bool eligible=true;int32 worst=0;int32 converted=0;int64 distance=0;
+    return KrtNativeArgumentScoreRanked(argument,function_node,index,binding,ref eligible,ref worst,ref converted,ref distance);
 }
 
 int64 KrtNativeArgumentTypeScore(KrtAstNode argument,KrtAstNode expected,bool reference,KrtNativeBinding binding) {
     KrtAstNode actual = argument;
-    if (reference) { actual = argument.left; }
+    if (reference && argument.kind == KrtAstKind.Unary && argument.op == 200) { actual = argument.left; }
     if (KrtNativeVoidValue(actual) || KrtNativeVoidValue(expected)) { return -1; }
     if (actual.kind == KrtAstKind.Null) {
         if (!reference && KrtNativeNullableArgumentType(expected)) { return KrtNativeRankingUnit; }
         binding.candidate_error = 5; return -1;
     }
     if (!KrtNativeNullableValueCompatible(expected,actual,reference)) { binding.candidate_error = 5; return -1; }
+    if (!reference && actual.kind == KrtAstKind.Tuple && KrtNativeAggregateKind(expected) &&
+        expected.native_type.kind == KrtAstKind.TupleType && actual.native_type != expected.native_type) {
+        if (!actual.native_bound) { return KrtNativeBoxContextArgumentScore(actual,expected,binding); }
+        return KrtNativeTupleArgumentScore(actual,expected,binding);
+    }
     // A literal acquires its container type from the selected parameter. Match
     // its values before comparing the provisional recursive element descriptor.
     // Existing arrays and writable refs still require the complete stored shape.
     if (!reference && actual.kind == KrtAstKind.ArrayLiteral && expected.native_array && expected.native_fixed_length == 0) {
         KrtAstNode item = KrtNativeArrayElement(expected); KrtAstNode child = actual.left;
         while (child != null) {
-            if (!KrtNativeCompatibleValue(item,child)) { return -1; }
+            if (!KrtNativeContextualArrayCompatible(item,child,binding)) { return -1; }
             child = child.next;
         }
         bool exact = KrtNativeArrayLiteralHasTypedElement(actual) &&
@@ -350,7 +376,7 @@ int64 KrtNativeArgumentTypeScore(KrtAstNode argument,KrtAstNode expected,bool re
     int32 width = actual.kind == KrtAstKind.Member ? actual.element_width : actual.native_width;
     int32 stride = KrtNativeSemanticStride(actual); int32 expected_stride = KrtNativeSemanticStride(expected);
     if (reference) {
-        if (expected.native_character != actual.native_character || expected.native_element_character != actual.native_element_character) { return -1; }
+        if (expected.native_boolean != actual.native_boolean || expected.native_character != actual.native_character || expected.native_element_character != actual.native_element_character) { return -1; }
         if (expected.native_pointer_depth != actual.native_pointer_depth || expected.native_bits != actual.native_bits || expected.native_wide != actual.native_wide || expected.native_float != actual.native_float || expected.native_width != width || expected_stride != stride || expected.native_type != actual.native_type || expected.native_unsigned != actual.native_unsigned || expected.native_string != actual.native_string || expected.native_array != actual.native_array) { return -1; }
         return 20 * KrtNativeRankingUnit;
     }
@@ -359,19 +385,43 @@ int64 KrtNativeArgumentTypeScore(KrtAstNode argument,KrtAstNode expected,bool re
     if (expected.native_pointer_depth != actual.native_pointer_depth || expected.native_string != actual.native_string || expected.native_type != actual.native_type || expected_stride != stride || expected.native_array != actual.native_array) { return -1; }
     if (stride > 0 && (expected.native_bits != actual.native_bits || expected.native_float != actual.native_float || expected.native_wide != actual.native_wide || expected.native_element_unsigned != actual.native_element_unsigned || expected.native_element_boolean != actual.native_element_boolean || expected.native_element_string != actual.native_element_string)) { return -1; }
     if (stride > 0 && expected.native_element_character != actual.native_element_character) { return -1; }
+    if(KrtNativePlainIntegerValue(expected)&&KrtNativePlainIntegerValue(actual)) {
+        int32 conversion=KrtNativeIntegerConversion(expected,actual);
+        int32 delta=expected.native_bits-actual.native_bits;if(delta<0){delta=-delta;}
+        return (conversion==0?50:conversion==1?40:20)*KrtNativeRankingUnit-delta;
+    }
+    // Reference and complete stored-shape checks above remain exact. Ordinary
+    // primitive values use the existing IR conversion at every call boundary.
+    // The complete overload tuple independently ranks these conversions.
+    bool primitive_value = KrtNativePlainPrimitiveValue(expected) && KrtNativePlainPrimitiveValue(actual);
     bool same_numeric_domain = (KrtNativeFloatKind(expected) == 0) == (KrtNativeFloatKind(actual) == 0);
-    if (stride == 0 && expected.native_type == null && actual.native_type == null && same_numeric_domain && expected.native_width < width && !KrtNativeLiteralArgument(actual)) { return -1; }
+    if (stride == 0 && expected.native_type == null && actual.native_type == null && same_numeric_domain && expected.native_width < width && !KrtNativeLiteralArgument(actual) && !primitive_value) { return -1; }
     int32 score = 4;
     if (KrtNativeWideKind(expected) == KrtNativeWideKind(actual)) { score = score + 16; }
-    else if (!KrtNativeWideKind(expected) && KrtNativeWideKind(actual) && KrtNativeFloatKind(expected) == 0) { return -1; }
+    else if (!KrtNativeWideKind(expected) && KrtNativeWideKind(actual) && KrtNativeFloatKind(expected) == 0 && !primitive_value) { return -1; }
     if (KrtNativeFloatKind(expected) == KrtNativeFloatKind(actual)) { score = score + 16; }
-    else if (KrtNativeFloatKind(expected) == 0 && KrtNativeFloatKind(actual) != 0) { return -1; }
+    else if (KrtNativeFloatKind(expected) == 0 && KrtNativeFloatKind(actual) != 0 && !primitive_value) { return -1; }
     if (expected.native_width == width) { score = score + 4; }
     if (expected.native_bits == actual.native_bits) { score = score + 2; }
     if (expected.native_unsigned == actual.native_unsigned) { score = score + 2; }
     if (expected.native_boolean == actual.native_boolean) { score = score + 2; }
     if (expected.native_character == actual.native_character) { score = score + 4; }
     return score * KrtNativeRankingUnit;
+}
+
+// Both x.Length and x.Length() are read-only. The receiver has already
+// been bound, so a call such as ReadNext().Length() runs ReadNext once.
+bool KrtNativeBindLength(KrtAstNode node) {
+    node.native_readonly = true;
+    if (node.left.native_fixed_length > 0) {
+        node.op = 241;
+        node.value = node.left.native_fixed_length;
+        node.native_width = 4; node.element_width = 4; node.native_bits = 32;
+    } else {
+        node.native_offset = -16;
+        node.native_width = 8; node.element_width = 8;
+    }
+    return true;
 }
 
 bool KrtNativeBindCall(KrtAstNode node, KrtNativeBinding binding) {
@@ -385,6 +435,11 @@ bool KrtNativeBindCall(KrtAstNode node, KrtNativeBinding binding) {
     if (indirect) {
         if (!KrtNativeBindExpression(node.left, binding)) { return false; }
         return KrtNativeBindIndirectCall(node, binding);
+    }
+    if (node.left.kind == KrtAstKind.Identifier &&
+        KrtNativeSpanWord(binding.source,node.left.start,node.left.length,"nameof") &&
+        KrtNativeFunctionCandidates(binding.module,binding.source,node.left.start,node.left.length) == null) {
+        return KrtBindNameOf(node,binding);
     }
     int64 name_start = 0; int64 name_length = 0;
     KrtAstNode owner = null; bool explicit_member = node.left.kind == KrtAstKind.Member; bool static_receiver = false;
@@ -400,8 +455,23 @@ bool KrtNativeBindCall(KrtAstNode node, KrtNativeBinding binding) {
         if (!static_receiver) {
             if (!KrtNativeBindExpression(receiver, binding)) { return false; }
             if (KrtNativePointerValue(receiver) && receiver.native_nullable) { return KrtNativeNullableError(binding,receiver); }
+            if ((receiver.native_array || receiver.native_string) &&
+                KrtNativeSpanWord(binding.source,name_start,name_length,"Length")) {
+                if (node.parameter_count != 0 || node.left.native_type_arguments != null) {
+                    return KrtNativeBindingError(binding,node);
+                }
+                node.kind = KrtAstKind.Member;
+                node.name_start = name_start; node.name_length = name_length;
+                node.left = receiver;
+                return KrtNativeBindLength(node);
+            }
             owner = receiver.native_type;
             if (owner == null) { return KrtNativeBindingError(binding, node); }
+            if (owner.kind == KrtAstKind.TupleType && KrtNativeAggregateKind(receiver)) {
+                if (!KrtNativeBindTupleItem(node.left,owner,binding)) { return false; }
+                if (node.left.native_function_pointer == null) { return KrtNativeBindingError(binding,node); }
+                return KrtNativeBindIndirectCall(node,binding);
+            }
         }
     } else { return KrtNativeBindingError(binding, node); }
     if (explicit_member && owner != null) {
@@ -416,28 +486,114 @@ bool KrtNativeBindCall(KrtAstNode node, KrtNativeBinding binding) {
             field = field.next;
         }
     }
-    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_target_minios")) {
-        if (node.parameter_count != 0) { return KrtNativeBindingError(binding,node); }
-        node.kind = KrtAstKind.Boolean; node.value = KrtDriverPlatformTarget == 2 ? 1 : 0;
-        node.left = null; node.right = null;
-        node.native_width = 1; node.native_bits = 8; node.native_boolean = true; node.native_unsigned = true;
-        return true;
+    KrtAstNode runtime_context=null;
+    if(!explicit_member&&KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_register_finalizer")){
+        runtime_context=KrtNativeRuntimeFunction(binding,"__KrtManagedRegisterFinalizer");
+        if(runtime_context==null||node.parameter_count!=runtime_context.parameter_count){return KrtNativeBindingError(binding,node);}
     }
-    KrtAstNode argument = node.right;
+    KrtAstNode argument = node.right; int32 context_index=0;
     while (argument != null) {
-        if (!KrtNativeBindCallArgument(argument, binding)) { return false; }
+        if(runtime_context!=null){
+            if(!KrtNativeBindRuntimeArgument(argument,runtime_context,context_index,binding)){return false;}
+        }else if (!KrtNativeBindCallArgument(argument, binding)) { return false; }
+        context_index=context_index+1;
         argument = argument.next;
     }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_ffi_create_callback")) {
+        return KrtNativeForeignCreateIntrinsic(node,binding);
+    }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_ffi_release_callback")) { return KrtNativeForeignRuntimeIntrinsic(node,binding,"__KrtForeignRelease"); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_ffi_callback_error")) { return KrtNativeForeignRuntimeIntrinsic(node,binding,"__KrtForeignError"); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_ffi_callback_error_type")) { return KrtNativeForeignRuntimeIntrinsic(node,binding,"__KrtForeignErrorType"); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_ffi_clear_callback_error")) { return KrtNativeForeignRuntimeIntrinsic(node,binding,"__KrtForeignClearError"); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_ffi_export_error")) { return KrtNativeForeignRuntimeZeroIntrinsic(node,binding,"__KrtForeignExportError"); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_ffi_export_error_type")) { return KrtNativeForeignRuntimeZeroIntrinsic(node,binding,"__KrtForeignExportErrorType"); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_ffi_clear_export_error")) { return KrtNativeForeignRuntimeZeroIntrinsic(node,binding,"__KrtForeignExportClearError"); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_platform_write")) { return KrtNativePlatformIntrinsic(node,binding,"__KrtPlatformWrite",3); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_platform_map")) { return KrtNativePlatformIntrinsic(node,binding,"__KrtPlatformMap",1); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_platform_unmap")) { return KrtNativePlatformIntrinsic(node,binding,"__KrtPlatformTryUnmap",2); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_platform_exit")) { return KrtNativePlatformIntrinsic(node,binding,"__KrtPlatformExit",1); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_platform_thread_id")) { return KrtNativePlatformIntrinsic(node,binding,"__KrtPlatformThreadId",0); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_platform_wait")) { return KrtNativePlatformIntrinsic(node,binding,"__KrtPlatformWait",2); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_platform_wake")) { return KrtNativePlatformIntrinsic(node,binding,"__KrtPlatformWake",1); }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_target_windows")) {
+        if(node.parameter_count!=0){return KrtNativeBindingError(binding,node);}
+        node.op=303;node.native_width=1;node.native_bits=8;node.native_boolean=true;node.value=(KrtDriverPlatformTarget==1?1:0);return true;
+    }
+    if (!explicit_member && KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_target_minios")) {
+        if(node.parameter_count!=0){return KrtNativeBindingError(binding,node);}
+        node.op=303;node.native_width=1;node.native_bits=8;node.native_boolean=true;node.value=(KrtDriverPlatformTarget==2?1:0);return true;
+    }
+    if (!explicit_member && binding.unit.native_runtime_builtin &&
+        (KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_caller_stack") ||
+         KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_saved_registers") ||
+         KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_saved_register_bytes") ||
+         KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_is_native_runtime") ||
+         KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_target_windows"))) {
+        if (node.parameter_count != 0) { return KrtNativeBindingError(binding,node); }
+        node.native_width = 8; node.native_bits = 64; node.op = 302;
+        if (KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_caller_stack")) { node.value = 85; }
+        else if (KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_saved_registers")) { node.value = 89; }
+        else if (KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_saved_register_bytes")) { node.value = 90; }
+        else { node.op = 303; node.native_width = 1; node.native_bits = 8; node.native_boolean = true;
+            node.value = KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_target_windows") ? (KrtDriverPlatformTarget == 1 ? 1 : 0) : (1); }
+        return true;
+    }
+    if (!explicit_member && (KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_collect") ||
+        KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_stat") || KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_enable"))) {
+        string helper_name = KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_collect") ? "__KrtManagedCollect" :
+            (KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_stat") ? "__KrtManagedGcStat" : "__KrtManagedGcEnable");
+        int32 expected = helper_name == "__KrtManagedCollect" ? 0 : 1;
+        if (node.parameter_count != expected || !KrtNativeRejectNamedArguments(node.right,binding)) { return KrtNativeBindingError(binding,node); }
+        if (expected == 1 && (KrtNativePointerValue(node.right) || node.right.native_type != null || node.right.native_array ||
+            KrtNativeWideKind(node.right) || KrtNativeFloatKind(node.right) != 0 || KrtNativeVoidValue(node.right))) { return KrtNativeBindingError(binding,node.right); }
+        KrtAstNode helper_node = KrtNativeRuntimeFunction(binding,helper_name);
+        if (helper_node == null) { return KrtNativeBindingError(binding,node); }
+        node.native_target = helper_node; node.value = helper_node.value;
+        return KrtNativeSignatureType(node,helper_node,-1,binding.module,binding.source);
+    }
+    if (!explicit_member && binding.unit.native_runtime_builtin &&
+        KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_atomic_compare_exchange")) {
+        if (node.parameter_count != 3 || !KrtNativeRejectNamedArguments(node.right,binding)) { return KrtNativeBindingError(binding,node); }
+        argument = node.right;
+        while (argument != null) {
+            if (KrtNativeVoidValue(argument) || KrtNativeFloatKind(argument) != 0 || KrtNativeWideKind(argument) ||
+                argument.native_type != null || argument.native_array || argument.native_function_pointer != null) { return KrtNativeBindingError(binding,argument); }
+            argument = argument.next;
+        }
+        node.op = 300; node.native_width = 8; node.native_bits = 64; return true;
+    }
+    if(!explicit_member&&KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_register_finalizer")){
+        if(node.parameter_count!=2||!KrtNativeRejectNamedArguments(node.right,binding)){return KrtNativeBindingError(binding,node);}
+        KrtAstNode pointer=node.right;KrtAstNode callback=pointer.next;KrtAstNode shape=callback.native_function_pointer;
+        if(shape!=null&&!KrtNativePrepareFunctionShape(shape,binding.module,binding.source)){return KrtNativeBindingError(binding,callback);}
+        KrtAstNode parameter=KrtAstMake(KrtAstKind.Type,callback.start,0);
+        if(shape!=null&&!KrtNativeSignatureType(parameter,shape,0,binding.module,binding.source)){return KrtNativeBindingError(binding,callback);}
+        if(KrtNativeVoidValue(pointer)||pointer.native_type!=null||pointer.native_array||pointer.native_function_pointer!=null||KrtNativeWideKind(pointer)||KrtNativeFloatKind(pointer)!=0||
+           shape==null||shape.parameter_count!=1||!shape.native_readonly||shape.declarations==null||shape.declarations.native_ref||
+           parameter.native_type!=null||parameter.native_array||parameter.native_function_pointer!=null||
+           parameter.native_bits!=64||parameter.native_unsigned||KrtNativeFloatKind(parameter)!=0){return KrtNativeBindingError(binding,node);}
+        node.op=301;node.native_void_pointer=true;node.native_width=8;return true;
+    }
+    int32 foreign_variadic=KrtNativeBindForeignVariadic(node,binding,name_start,name_length);
+    if(foreign_variadic!=0){return foreign_variadic>0;}
     KrtNativeFunctionEntry entry = KrtNativeFunctionCandidates(binding.module,binding.source,name_start,name_length);
     if (binding.module.native_function_index == null || !binding.module.native_function_index.ok) { binding.module.native_error = 0; return KrtNativeBindingError(binding,node); }
-    KrtAstNode selected = null;
+    KrtAstNode selected = null;KrtAstNode ranked_selected=null;
+    KrtAstNode reference_selected=null;KrtAstNode reference_first=null;
+    bool group_eligible=true;bool ranked_ambiguous=false;bool reference_group=true;
+    int32 best_worst=0;int32 best_converted=0;int64 best_distance=0;
     int64 best = -1; int64 best_scope = -1; int32 best_file = -1; bool ambiguous = false; bool found_name = false; bool found_arity = false; int32 failure_kind = 0;
     KrtAstNode invalid_name = null; bool found_mapping = false; bool inaccessible = false;
     while (entry != null) {
         KrtAstNode candidate = entry.declaration;
         if (candidate.native_generic_origin == null && KrtSemanticSameName(binding.source, name_start, name_length, candidate.name_start, candidate.name_length) &&
-            (candidate.native_owner == owner || KrtNativeDerivesFrom(owner, candidate.native_owner) || (!static_receiver && candidate.native_owner == null)) &&
+            (candidate.native_owner == owner || KrtNativeDerivesFrom(owner, candidate.native_owner) ||
+             (!explicit_member && candidate.native_static && KrtNativeLexicalContains(candidate.native_owner,owner)) || (!static_receiver && candidate.native_owner == null)) &&
             !(owner != null && owner.value == 1 && candidate.native_owner != null && candidate.native_owner.value == 3)) {
+            if (KrtNativeGraphMethodHidden(candidate,owner,binding)) {
+                entry = KrtNativeFunctionCandidateNext(entry,binding.module,binding.source); continue;
+            }
             found_name = true;
             bool instance = candidate.native_owner != null && !candidate.native_static;
             bool extension = explicit_member && !static_receiver && candidate.native_owner == null;
@@ -457,38 +613,70 @@ bool KrtNativeBindCall(KrtAstNode node, KrtNativeBinding binding) {
                 else { invalid_name = invalid; }
                 if (specialized == null && binding.module.native_error == 10) { binding.candidate_error = 10; }
                 int64 scope_score = KrtNativeFunctionScopeScore(candidate, node.left, binding);
-                if (candidate.native_owner != null && owner != null) { scope_score = scope_score - KrtNativeInheritanceDistance(owner, candidate.native_owner); }
+                if (candidate.native_owner != null && owner != null && owner.native_class_bases == null) {
+                    if (!explicit_member && KrtNativeLexicalContains(candidate.native_owner,owner)) { scope_score = scope_score - KrtNativeLexicalDistance(owner,candidate.native_owner); }
+                    else { scope_score = scope_score - KrtNativeInheritanceDistance(owner,candidate.native_owner); }
+                }
                 int32 file_score = KrtNativeNameFilePriority(candidate,binding.unit.start);
+                if (owner != null && owner.native_class_bases != null && candidate.native_owner != null) { file_score = 0; }
                 int64 score = scope_score >= 0 ? 0 : -1;
+                bool eligible=true;bool primitive=true;int32 worst=0;int32 converted=0;int64 distance=0;
                 if (specialized == null) { score = -1; if (binding.candidate_error != 0) { failure_kind = binding.candidate_error; } }
                 if (extension && score >= 0) {
                     binding.candidate_error = 0;
                     KrtAstNode receiver_argument=KrtNativeExtensionReceiverArgument(node.left.left,specialized);
-                    int64 receiver_score = receiver_argument==null?-1:KrtNativeArgumentScore(receiver_argument,specialized,0,binding);
+                    int64 receiver_score = receiver_argument==null?-1:KrtNativeArgumentScoreRanked(receiver_argument,specialized,0,binding,ref eligible,ref worst,ref converted,ref distance);
                     if (receiver_score < 0) { score = -1; if (binding.candidate_error != 0) { failure_kind = binding.candidate_error; } }
                     else { score = score + receiver_score; }
                 }
                 int32 index = extra; argument = node.right;
                 while (argument != null && score >= 0) {
                     binding.candidate_error = 0;
-                    int64 argument_score = KrtNativeArgumentScore(argument, specialized, argument.native_argument_index, binding);
+                    int64 argument_score = KrtNativeArgumentScoreClassRanked(argument,specialized,argument.native_argument_index,binding,ref eligible,ref worst,ref converted,ref distance,ref primitive);
                     if (argument_score < 0) { score = -1; if (binding.candidate_error != 0) { failure_kind = binding.candidate_error; } } else { score = score + argument_score; }
                     index = index + 1; argument = argument.next;
                 }
-                if (score >= 0 && (scope_score > best_scope || (scope_score == best_scope && (file_score > best_file || (file_score == best_file && score > best))))) {
-                    selected = specialized; best = score; best_scope = scope_score; best_file = file_score; ambiguous = false;
+                if(score>=0 && (scope_score>best_scope || (scope_score==best_scope && file_score>best_file))){
+                    best_scope=scope_score;best_file=file_score;best=-1;selected=null;ambiguous=false;
+                    ranked_selected=null;ranked_ambiguous=false;group_eligible=true;
+                    reference_selected=null;reference_first=null;reference_group=true;
                 }
-                else if (score >= 0 && scope_score == best_scope && file_score == best_file && score == best) {
-                    bool equivalent = selected != null && selected.native_owner != null && candidate.native_owner != null && selected.native_owner.value == 3 && candidate.native_owner.value == 3 && KrtNativeMethodSignatureEqual(selected, candidate, binding.module, binding.source, true);
-                    if (!equivalent) { ambiguous = true; }
+                if(score>=0 && scope_score==best_scope && file_score==best_file){
+                    if(!KrtNativeClassPrimitiveCandidate(specialized,owner,reference_first,node.parameter_count,primitive)){
+                        reference_group=false;
+                    }
+                    if(reference_first==null){reference_first=specialized;}
+                    if(score>best){selected=specialized;best=score;ambiguous=false;}
+                    else if(score==best){
+                        bool equivalent=selected!=null&&selected.native_owner!=null&&candidate.native_owner!=null&&selected.native_owner.value==3&&candidate.native_owner.value==3&&KrtNativeMethodSignatureEqual(selected,candidate,binding.module,binding.source,true);
+                        if(!equivalent){ambiguous=true;}
+                    }
+                    if(!eligible){group_eligible=false;}
+                    else if(ranked_selected==null||KrtNativeOverloadRankBetter(worst,converted,distance,best_worst,best_converted,best_distance)){
+                        ranked_selected=specialized;reference_selected=specialized;
+                        best_worst=worst;best_converted=converted;best_distance=distance;ranked_ambiguous=false;
+                    }else if(KrtNativeOverloadRankEqual(worst,converted,distance,best_worst,best_converted,best_distance)){
+                        bool equivalent=ranked_selected.native_owner!=null&&candidate.native_owner!=null&&ranked_selected.native_owner.value==3&&candidate.native_owner.value==3&&KrtNativeMethodSignatureEqual(ranked_selected,candidate,binding.module,binding.source,true);
+                        if(!equivalent){ranked_ambiguous=true;}
+                        if(reference_group && KrtNativeClassPrimitiveSignatureCollision(specialized,binding)){reference_group=false;}
+                        reference_selected=specialized;
+                    }
                 }
             }
         }
         entry = KrtNativeFunctionCandidateNext(entry,binding.module,binding.source);
     }
     if (binding.module.native_function_index == null || !binding.module.native_function_index.ok) { binding.module.native_error = 0; return KrtNativeBindingError(binding,node); }
+    // Select one comparison rule for the entire highest-priority candidate
+    // group. Pairwise fallback would make overload resolution nontransitive.
+    if(group_eligible && ranked_selected!=null){
+        selected=reference_group?reference_selected:ranked_selected;
+        ambiguous=reference_group?false:ranked_ambiguous;
+    }
     if (selected == null) {
         if (!explicit_member && KrtNativeSpanWord(binding.source, name_start, name_length, "syscall") && node.parameter_count >= 1 && node.parameter_count <= 7) {
+            node.native_width = 8;
+            node.native_bits = 64;
             argument = node.right;
             while (argument != null) {
                 if (argument.kind == KrtAstKind.ArrayLiteral && !KrtNativeArrayLiteralHasTypedElement(argument)) { return KrtNativeBindingError(binding,argument); }
@@ -502,49 +690,7 @@ bool KrtNativeBindCall(KrtAstNode node, KrtNativeBinding binding) {
         return KrtNativeBindingError(binding, node);
     }
     if (ambiguous) { return KrtNativeBindingError(binding, node); }
-    if (selected.native_owner != null && selected.native_owner.value == 3 && explicit_member &&
-        KrtNativeAggregateKind(node.left.left)) {
-        KrtAstNode implementation = KrtNativeFindInterfaceImplementation(node.left.left.native_type,selected,binding.module,binding.source);
-        if (implementation == null || implementation.native_abstract) { return KrtNativeBindingError(binding,node); }
-        selected = implementation;
-    }
-    node.native_target = selected;
-    if (explicit_member && !static_receiver && selected.native_owner == null) {
-        KrtAstNode receiver_argument=KrtNativeExtensionReceiverArgument(node.left.left,selected);
-        if(receiver_argument==null){return KrtNativeBindingError(binding,node.left.left);}
-        node.left.left=receiver_argument;
-        if(!selected.parameter_refs[0]){
-            KrtAstNode receiver_type=KrtAstMake(KrtAstKind.Type,receiver_argument.start,0);
-            if(!KrtNativeSignatureType(receiver_type,selected,0,binding.module,binding.source)){return KrtNativeBindingError(binding,node);}
-            if(KrtNativeInlineValue(receiver_type)){
-                receiver_argument.native_argument_frame_offset=KrtNativeReserveFrame(binding,receiver_type);
-                if(receiver_argument.native_argument_frame_offset<0){return KrtNativeBindingError(binding,receiver_argument);}
-            }
-        }
-    }
-    int32 argument_index = selected.parameter_count - node.parameter_count;
-    if (!KrtNativeCommitArguments(node.right, selected, argument_index, binding)) { return false; }
-    if (!KrtNativeContextArguments(node.right, selected, argument_index, binding)) { return false; }
-    KrtAstNode result_type = KrtAstMake(KrtAstKind.Type, node.start, node.length);
-    if (!KrtNativeSignatureType(result_type,selected,-1,binding.module,binding.source)) { return KrtNativeBindingError(binding, node); }
-    KrtNativeCopyType(node, result_type);
-    if (!KrtNativeCheckValueAccess(node,binding)) { return false; }
-    if (!KrtNativeBindAggregateFrame(node,binding)) { return false; }
-    if (explicit_member) { node.left.native_static = static_receiver || (selected.native_owner != null && selected.native_static); }
-    else if (selected.native_owner != null && !selected.native_static) {
-        KrtAstNode callee = KrtAstMake(KrtAstKind.Member, node.left.start, node.left.length);
-        callee.name_start = name_start; callee.name_length = name_length; callee.left = KrtNativeThis(binding, node.start);
-        if (callee.left == null) { return false; }
-        node.left = callee;
-    }
-    if (selected.native_owner != null && selected.native_owner.value == 2 && !selected.native_static && node.left.kind == KrtAstKind.Member) {
-        KrtAstNode receiver = node.left.left;
-        if (!KrtNativeIsLvalue(receiver)) {
-            node.native_receiver_frame_offset = KrtNativeReserveFrame(binding,receiver);
-            if (node.native_receiver_frame_offset < 0) { return KrtNativeBindingError(binding,node); }
-        }
-    }
-    return KrtNativeBindDispatchCall(node, binding);
+    return KrtNativeFinishSelectedCall(node,selected,binding,explicit_member,static_receiver,name_start,name_length);
 }
 
 void KrtNativePromoteNumber(KrtAstNode result, KrtAstNode left, KrtAstNode right, bool shift) {
@@ -564,6 +710,23 @@ void KrtNativePromoteNumber(KrtAstNode result, KrtAstNode left, KrtAstNode right
         result.native_bits = precision; result.native_wide = true; result.native_width = 16;
         result.native_storage_size=16;result.native_alignment=16;
         result.native_unsigned = unsigned_value; result.native_boolean = false; return;
+    }
+    // Re.KrtC keeps the larger declared integer precision. At equal widths
+    // either unsigned operand makes the result unsigned. The default mode
+    // retains the native promotions of byte and other narrow integers.
+    if (KrtDriverCompatReKrtC && KrtNativePlainIntegerValue(left) && KrtNativePlainIntegerValue(right)) {
+        int32 precision = left.native_bits;
+        bool unsigned_value = left.native_unsigned;
+        if (!shift && right.native_bits > precision) {
+            precision = right.native_bits; unsigned_value = right.native_unsigned;
+        } else if (!shift && right.native_bits == precision) {
+            unsigned_value = unsigned_value || right.native_unsigned;
+        }
+        int32 bytes = precision <= 8 ? 1 : (precision <= 16 ? 2 : (precision <= 32 ? 4 : 8));
+        result.native_bits = precision; result.native_unsigned = unsigned_value;
+        result.native_width = bytes; result.native_base_width = bytes;
+        result.native_storage_size = bytes; result.native_alignment = bytes;
+        return;
     }
     int32 width = result.native_width; bool unsigned_value = result.native_unsigned;
     if (width < 4) { width = 4; unsigned_value = false; }
@@ -585,8 +748,18 @@ void KrtNativePromoteNumber(KrtAstNode result, KrtAstNode left, KrtAstNode right
 }
 
 bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
+    if(node!=null&&node.kind==KrtAstKind.Identifier&&node.op==322){return KrtNativeBindMethodReceiverCapture(node,binding);}
+    if(node!=null&&node.kind==KrtAstKind.Call&&node.op==321){return KrtNativeBindSelectedMethodInvocation(node,binding);}
+    if(node!=null&&node.kind==KrtAstKind.Call&&node.op==320){return node.native_bound;}
     if (node != null && node.kind == KrtAstKind.Identifier && node.op == 247) { return true; }
     if (node == null) { return true; }
+    if (node.native_bound && node.native_readonly &&
+        (node.kind == KrtAstKind.Integer || node.kind == KrtAstKind.String || node.kind == KrtAstKind.Cast)) { return true; }
+    if (node.kind == KrtAstKind.Cast && node.op == 249) {
+        return KrtNativeBindExpression(node.left,binding) && KrtNativeBindBoxCast(node,binding);
+    }
+    if (node.kind == KrtAstKind.Await) { return KrtNativeBindAwait(node,binding); }
+    if (node.kind == KrtAstKind.Tuple) { return KrtNativeBindTuple(node,null,binding); }
     if (node.kind == KrtAstKind.Call && node.op == 252) { return KrtNativeBindParenthesizedCast(node,binding); }
     if (node.kind == KrtAstKind.Lambda) { return KrtNativeBindLambda(node,null,binding); }
     if (node.kind == KrtAstKind.NullConditional) { return KrtNativeBindNullConditional(node,binding); }
@@ -629,6 +802,7 @@ bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
             if (node.op == 211) { node.local_slot = -2; node.native_type = binding.unit.native_owner; return true; }
             return KrtNativeBindingError(binding, node);
         }
+        if ((name.declaration.syntax_modifiers & 32) != 0) { return KrtNativeBindConstant(node,name.declaration,binding); }
         node.local_slot = name.slot; node.native_ref = name.by_ref;
         node.native_variable = name.declaration;
         node.native_frame_offset = name.declaration.native_frame_offset;
@@ -637,8 +811,21 @@ bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
     }
     if (node.kind == KrtAstKind.Floating) { if (node.native_float == 0) { node.native_float = 8; } node.native_width = node.native_float; return true; }
     if (node.kind == KrtAstKind.Boolean) { node.native_bits = 8; node.native_boolean = true; node.native_unsigned = true; node.native_width = 1; return true; }
-    if (node.kind == KrtAstKind.Integer) { if (node.native_character) { node.native_width = 1; node.native_bits = 8; node.native_unsigned = true; return true; } if (node.native_wide) { node.native_width = 16; node.native_bits = 128; return true; } if (node.value >= 0 && node.value <= 2147483647) { node.native_width = 4; } node.native_bits = node.native_width * 8; return true; }
+    if (node.kind == KrtAstKind.Integer) { if (node.native_readonly && node.native_bits > 0) { return KrtNativeCheckValueAccess(node,binding); } if (node.native_character) { node.native_width = 1; node.native_bits = 8; node.native_unsigned = true; return true; } if (node.native_wide) { node.native_width = 16; node.native_bits = 128; return true; } if (node.value >= 0 && node.value <= 2147483647) { node.native_width = 4; } node.native_bits = node.native_width * 8; return true; }
     if (node.kind == KrtAstKind.Null) { return true; }
+    if (node.kind == KrtAstKind.InterpolatedString) {
+        KrtAstNode part = node.left;
+        while (part != null) {
+            if (part.kind != KrtAstKind.StringPart) {
+                if (!KrtNativeBindExpression(part,binding)) { return false; }
+                if (KrtNativeVoidValue(part)) { return KrtNativeBindingError(binding,part); }
+            }
+            part = part.next;
+        }
+        node.native_width = 8; node.native_stride = 1;
+        node.native_string = true; node.native_element_unsigned = true;
+        return true;
+    }
     if (node.kind == KrtAstKind.String) { node.native_width = 8; node.native_stride = 1; node.native_string = true; node.native_element_unsigned = true; return true; }
     if (node.kind == KrtAstKind.Member) {
         KrtAstNode global = KrtNativeFindGlobalExpression(node, binding);
@@ -650,12 +837,12 @@ bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
             if (!KrtNativeBindExpression(node.left, binding)) { return false; }
             if (KrtNativePointerValue(node.left) && node.left.native_nullable) { return KrtNativeNullableError(binding,node.left); }
             type = node.left.native_type;
-            if (KrtNativeSpanWord(binding.source, node.name_start, node.name_length, "Length")) {
-                if (node.left.native_array || node.left.native_string) {
-                    if (node.left.native_fixed_length > 0) { node.op = 241; node.value = node.left.native_fixed_length; node.native_width = 4; node.element_width = 4; node.native_bits = 32; node.native_readonly = true; return true; }
-                    node.native_offset = -16; node.native_width = 8; node.element_width = 8;
-                    node.native_readonly = true; return true;
-                }
+            if (type != null && type.kind == KrtAstKind.TupleType && KrtNativeAggregateKind(node.left)) {
+                return KrtNativeBindTupleItem(node,type,binding);
+            }
+            if ((node.left.native_array || node.left.native_string) &&
+                KrtNativeSpanWord(binding.source,node.name_start,node.name_length,"Length")) {
+                return KrtNativeBindLength(node);
             }
         }
         if (type == null) { return KrtNativeBindingError(binding, node); }
@@ -700,13 +887,25 @@ bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
     if (node.kind == KrtAstKind.Call) { if (node.op == 222) { return KrtNativeBindBaseConstructor(node, binding); } return KrtNativeBindCall(node, binding); }
     if (node.kind == KrtAstKind.ArrayLiteral) { return KrtNativeBindArrayLiteral(node, null, binding); }
     if (node.kind == KrtAstKind.New || node.kind == KrtAstKind.StackAlloc) {
+        if (node.kind == KrtAstKind.StackAlloc && !KrtNativeCheckRawMemory(binding,node)) { return false; }
         if (!KrtNativeAnnotateType(node, binding.module, binding.source, node.type_start, node.type_length)) { return KrtNativeBindingError(binding, node); }
         if (node.kind == KrtAstKind.StackAlloc) { node.native_stack_borrow = true; }
+        if (node.kind == KrtAstKind.New && node.left != null) {
+            int32 rank = 0;
+            while (rank < node.syntax_array_rank) {
+                if (!KrtNativeApplyTypeLayer(node,true)) { return KrtNativeBindingError(binding,node); }
+                rank = rank + 1;
+            }
+        }
         if (!KrtNativeCheckValueAccess(node,binding)) { return false; }
         if (node.left != null) {
             if (!KrtNativeApplyTypeLayer(node,node.kind == KrtAstKind.New)) { return KrtNativeBindingError(binding,node); }
             if (!KrtNativeBindExpression(node.left, binding)) { return false; }
-            if (KrtNativeVoidValue(node.left) || KrtNativeSemanticStride(node.left) > 0 || node.left.native_type != null || KrtNativeFloatKind(node.left) != 0 || KrtNativeWideKind(node.left)) { return KrtNativeBindingError(binding, node.left); }
+            if (node.kind == KrtAstKind.StackAlloc && !KrtNativeCheckStackCount(binding,node.left)) { return false; }
+            if (KrtNativeVoidValue(node.left) || KrtNativeSemanticStride(node.left) > 0 || node.left.native_type != null ||
+                KrtNativeFloatKind(node.left) != 0 || (KrtNativeWideKind(node.left) && node.kind != KrtAstKind.StackAlloc)) {
+                return KrtNativeBindingError(binding,node.left);
+            }
         } else {
             if (node.parameter_count == 0 && KrtNativeConstraintValueType(node) && !KrtNativeAggregateKind(node) &&
                 !KrtNativeSpanWord(binding.source, node.type_start, node.type_length, "void")) {
@@ -719,6 +918,10 @@ bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
         return true;
     }
     if (node.kind == KrtAstKind.Cast || node.kind == KrtAstKind.Sizeof || node.kind == KrtAstKind.DefaultValue) {
+        if (node.kind == KrtAstKind.Cast && node.native_readonly && KrtNativeIsInferredType(node,binding.source)) {
+            if (!KrtNativeBindExpression(node.left,binding)) { return false; }
+            KrtNativeCopyType(node,node.left); node.native_bound = true; return KrtNativeCheckValueAccess(node,binding);
+        }
         if (!KrtNativeAnnotateType(node, binding.module, binding.source, node.type_start, node.type_length)) { return KrtNativeBindingError(binding, node); }
         if (KrtNativeVoidValue(node)) { return KrtNativeBindingError(binding,node); }
         if (!KrtNativeCheckValueAccess(node,binding)) { return false; }
@@ -728,7 +931,7 @@ bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
             result_type.native_width = 4; result_type.native_bits = 32;
             KrtNativeCopyType(node, result_type);
         }
-        if (!KrtNativeBindExpression(node.left, binding)) { return false; }
+        if (!KrtNativeBindContextExpression(node.left,node.kind == KrtAstKind.Cast ? node : null,binding)) { return false; }
         if (node.kind == KrtAstKind.Cast && node.left != null) { node.native_stack_borrow = node.left.native_stack_borrow; }
         if (KrtNativeVoidValue(node.left)) { return KrtNativeBindingError(binding,node); }
         if (node.kind == KrtAstKind.Cast && KrtNativeBoxCastConversion(node,node.left)) {
@@ -736,6 +939,8 @@ bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
         }
         if (node.kind == KrtAstKind.DefaultValue && KrtNativePointerValue(node) && !node.native_nullable) { return KrtNativeNullableError(binding,node); }
         if (node.kind == KrtAstKind.Cast && (KrtNativePointerValue(node) || KrtNativePointerValue(node.left))) {
+            if ((node.native_pointer_depth > 0 || node.left.native_pointer_depth > 0) &&
+                !KrtNativeCheckRawMemory(binding,node)) { return false; }
             KrtAstNode scalar = KrtNativePointerValue(node.left) ? node : node.left;
             if (!KrtNativePointerValue(scalar) && !KrtNativeAddressStorage(scalar) && scalar.kind != KrtAstKind.Null && !KrtNativePointerCastInteger(scalar)) { return KrtNativeBindingError(binding,node); }
             if (((node.left.kind == KrtAstKind.Null || node.left.native_nullable) && !node.native_nullable) ||
@@ -744,6 +949,11 @@ bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
         if (node.kind == KrtAstKind.DefaultValue && !KrtNativeBindAggregateFrame(node,binding)) { return false; }
         if (node.kind == KrtAstKind.Cast && (KrtNativeAggregateKind(node) || KrtNativeAggregateKind(node.left)) && !KrtNativeCompatibleValue(node,node.left)) { return KrtNativeBindingError(binding,node); }
         if (node.kind == KrtAstKind.Cast && node.native_array && node.left.native_fixed_length > 0) { return KrtNativeBindingError(binding,node); }
+        if (node.kind == KrtAstKind.Cast && node.native_array && !node.left.native_array &&
+            node.left.kind != KrtAstKind.Null && !node.left.native_string && node.left.native_pointer_depth == 0 &&
+            (!KrtNativePointerCastInteger(node.left) || KrtNativeWideKind(node.left))) {
+            return KrtNativeBindingError(binding,node);
+        }
         if (node.kind == KrtAstKind.Cast && node.native_array && node.left.native_array) {
             int32 error = KrtNativeArrayCastElementError(KrtNativeArrayElement(node),KrtNativeArrayElement(node.left),0);
             if (error == 5) { return KrtNativeNullableError(binding,node); }
@@ -754,6 +964,10 @@ bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
     }
     if (node.kind == KrtAstKind.Index) {
         if (!KrtNativeBindExpression(node.left, binding) || !KrtNativeBindExpression(node.right, binding)) { return false; }
+        if (KrtNativePointerValue(node.left)) {
+            if (!KrtNativeCheckRawMemory(binding,node)) { return false; }
+            node.right = KrtNativeLegacyOffset(node.left,node.right);
+        }
         if (KrtNativeVoidValue(node.right) || KrtNativeSemanticStride(node.left) <= 0 || KrtNativeFloatKind(node.right) != 0 || KrtNativeWideKind(node.right) || KrtNativeSemanticStride(node.right) > 0 || node.right.native_type != null) { return KrtNativeBindingError(binding, node); }
         if (KrtNativePointerValue(node.left) && node.left.native_nullable) { return KrtNativeNullableError(binding,node.left); }
         if (KrtNativePointerUnsized(node.left)) { return KrtNativeBindingError(binding,node); }
@@ -763,19 +977,36 @@ bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
     }
     if (node.kind == KrtAstKind.Unary) {
         if (node.op == 38 && KrtNativeBindFunctionAddress(node, binding)) { return true; }
+        if ((node.op == 38 || node.op == 42) && !KrtNativeCheckRawMemory(binding,node)) { return false; }
         if (!KrtNativeBindExpression(node.left, binding)) { return false; }
+        if (KrtDriverCompatReKrtC && node.op == 33 && KrtNativePointerValue(node.left)) {
+            return KrtNativeBindingError(binding,node);
+        }
         if (KrtNativeVoidValue(node.left)) { return KrtNativeBindingError(binding,node); }
         KrtNativeCopyType(node, node.left);
         if (KrtNativeAggregateKind(node.left) && node.op != 200 && node.op != 38) { return KrtNativeBindingError(binding,node); }
         if (node.op == 126 && KrtNativeFloatKind(node.left) != 0) { return KrtNativeBindingError(binding, node); }
         if ((node.op == 201 || node.op == 202) && KrtNativePointerUnsized(node.left)) { return KrtNativeBindingError(binding,node); }
+        if ((node.op == 201 || node.op == 202) && node.left.native_pointer_depth > 0 &&
+            !KrtNativeCheckRawMemory(binding,node)) { return false; }
         if ((node.op == 201 || node.op == 202) && KrtNativePointerValue(node.left) && node.left.native_nullable) { return KrtNativeNullableError(binding,node.left); }
         if ((node.op == 201 || node.op == 202) && !KrtNativeIsLvalue(node.left)) { return KrtNativeBindingError(binding, node); }
         if ((node.op == 201 || node.op == 202) && (node.left.native_array || node.left.native_string ||
             (KrtNativeSemanticStride(node.left) == 0 && (node.left.native_function_pointer != null ||
              (node.left.native_type != null && node.left.native_type.value != 4))))) { return KrtNativeBindingError(binding,node); }
         if (node.op == 200 || node.op == 38) {
-            if (!KrtNativeIsLvalue(node.left)) { return KrtNativeBindingError(binding, node); }
+            if (!KrtNativeIsLvalue(node.left)) {
+                if (!KrtDriverCompatReKrtC || binding.unsafe_depth <= 0 || node.op != 38 ||
+                    node.left.kind != KrtAstKind.Identifier || !node.left.native_readonly ||
+                    node.left.native_pointer_depth <= 0 || node.left.native_global != 0) {
+                    return KrtNativeBindingError(binding,node);
+                }
+                // Re.KrtC exposes the real local pointer slot in unsafe
+                // code. Keep constants, parameters and direct writes readonly.
+                if (node.left.native_variable == null || node.left.native_variable.kind != KrtAstKind.Variable) {
+                    return KrtNativeBindingError(binding,node);
+                }
+            }
             if (!KrtNativeApplyTypeLayer(node,false)) { return KrtNativeBindingError(binding,node); }
             node.native_stack_borrow = KrtNativeLvalueStackBorrow(node.left);
 
@@ -858,6 +1089,15 @@ bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
             if ((KrtNativeReferenceObjectValue(node.left) || KrtNativeReferenceObjectValue(node.right)) &&
                 node.op != 104 && node.op != 105) { return KrtNativeBindingError(binding,node); }
             if (KrtNativeAggregateKind(node.left) || KrtNativeAggregateKind(node.right)) { return KrtNativeBindingError(binding,node); }
+            if (KrtDriverCompatReKrtC && (KrtNativePointerValue(node.left) || KrtNativePointerValue(node.right))) {
+                if (node.op == 104 || node.op == 105) { return KrtNativeBindingError(binding,node); }
+                if ((node.left.native_pointer_depth > 0 || node.right.native_pointer_depth > 0) &&
+                    !KrtNativeCheckRawMemory(binding,node)) { return false; }
+                if (node.op == 43 || node.op == 45) {
+                    node.right = KrtNativeLegacyOffset(node.left,node.right);
+                    if (node.op == 43) { node.left = KrtNativeLegacyOffset(node.right,node.left); }
+                }
+            }
             bool special_number = KrtNativeFloatKind(node.left) != 0 || KrtNativeFloatKind(node.right) != 0 || KrtNativeWideKind(node.left) || KrtNativeWideKind(node.right);
             bool reference_value = KrtNativeSemanticStride(node.left) > 0 || KrtNativeSemanticStride(node.right) > 0 || node.left.native_type != null || node.right.native_type != null;
             if (special_number && reference_value) { return KrtNativeBindingError(binding, node); }
@@ -931,7 +1171,12 @@ bool KrtNativeCompatibleValue(KrtAstNode target, KrtAstNode value) {
         if (target.native_array != value.native_array || target.native_pointer_depth != value.native_pointer_depth) { return false; }
         return KrtNativeFunctionShapesEqual(target.native_function_pointer, value.native_function_pointer);
     }
-    if (KrtNativeWideKind(value) && !KrtNativeWideKind(target) && KrtNativeFloatKind(target) == 0 && !target.native_boolean) { return false; }
+    // A literal wider than one machine word cannot be silently reduced to
+    // its low limb. Explicit conversions still provide truncating arithmetic.
+    if (value.kind == KrtAstKind.Integer && value.native_high != 0 && KrtNativeWideKind(value) &&
+        KrtNativePlainIntegerValue(target) && !KrtNativeWideKind(target)) { return false; }
+    if (KrtNativeWideKind(value) && !KrtNativeWideKind(target) && KrtNativeFloatKind(target) == 0 && !target.native_boolean &&
+        !(KrtNativePlainPrimitiveValue(target)&&KrtNativePlainPrimitiveValue(value))) { return false; }
     int32 target_stride = KrtNativeSemanticStride(target);
     int32 value_stride = KrtNativeSemanticStride(value);
     if (value.kind == KrtAstKind.Null) { return KrtNativeNullableArgumentType(target); }
@@ -962,9 +1207,23 @@ bool KrtNativeIsInferredType(KrtAstNode declaration, int64 source) {
 }
 
 bool KrtNativeBindStatement(KrtAstNode statement, KrtNativeBinding binding) {
+    if (statement != null && statement.kind == KrtAstKind.UsingResource) { return KrtNativeBindResourceUsing(statement,binding); }
     if (statement == null) { return true; }
+    if (statement.kind == KrtAstKind.Fixed) { return KrtNativeBindFixed(statement,binding); }
+    if (statement.kind == KrtAstKind.Lock) { return KrtNativeBindLock(statement,binding); }
     if (statement.native_using_scope != null) { binding.using_scope = statement.native_using_scope; }
-    if (statement.kind == KrtAstKind.UsingDirective) { return true; }
+    if((statement.kind==KrtAstKind.Variable||statement.kind==KrtAstKind.Function)&&statement.syntax_ambiguous_expression!=null){
+        KrtAstNode expression=statement.syntax_ambiguous_expression;
+        if(KrtNativeAmbiguousValuePrefix(expression,binding)){
+            statement.kind=KrtAstKind.Expression;statement.left=expression;statement.child_count=1;
+            statement.op=0;statement.right=null;statement.alternate=null;statement.body=null;statement.declarations=null;
+            statement.syntax_type=null;statement.syntax_array_size=null;statement.syntax_ambiguous_expression=null;
+            statement.syntax_parameter_types=null;statement.native_generic_parameters=null;statement.native_constraints=null;statement.parameter_count=0;
+            statement.name_start=0;statement.name_length=0;statement.type_start=0;statement.type_length=0;
+        }
+        if(binding.error_start>=0){return false;}
+    }
+    if (statement.kind == KrtAstKind.UsingDirective) { return KrtNativeBindDeferredUsingAlias(statement,binding); }
     if (statement.kind == KrtAstKind.Print) {
         KrtAstNode value = statement.left;
         while (value != null) {
@@ -983,16 +1242,11 @@ bool KrtNativeBindStatement(KrtAstNode statement, KrtNativeBinding binding) {
         if (!KrtNativeAnnotateType(statement, binding.module, binding.source, statement.type_start, statement.type_length)) { return KrtNativeBindingError(binding, statement); }
         bool inferred = KrtNativeIsInferredType(statement,binding.source);
         if (inferred && statement.left == null) { return KrtNativeBindingError(binding,statement); }
-        if (statement.syntax_type != null && statement.syntax_type.syntax_array_rank > 0 && !statement.native_array) {
+        bool fixed_array=statement.syntax_array_size!=null;
+        if(fixed_array&&!inferred){if(!KrtNativeBindFixedArrayDeclaration(statement,binding)){return false;}}
+        if (!fixed_array && statement.syntax_type != null && statement.syntax_type.syntax_array_rank > 0 && !statement.native_array) {
             if (statement.syntax_type.syntax_array_rank != 1) { return KrtNativeBindingError(binding,statement); }
             if (!KrtNativeApplyTypeLayer(statement,true)) { return KrtNativeBindingError(binding,statement); }
-            if (statement.left == null && statement.syntax_array_size != null) {
-                KrtAstNode allocation = KrtAstMake(KrtAstKind.New,statement.start,statement.length);
-                allocation.type_start = statement.type_start; allocation.type_length = statement.type_length;
-                allocation.native_scope = statement.native_scope; allocation.native_using_scope = statement.native_using_scope;
-                allocation.native_context = statement.native_context; allocation.left = statement.syntax_array_size;
-                statement.left = allocation;
-            }
         }
         if (inferred && statement.left != null && statement.left.kind == KrtAstKind.Lambda && statement.left.type_length > 0) {
             KrtAstNode declared = KrtNativeClosureDeclaredType(statement.left,binding);
@@ -1007,13 +1261,20 @@ bool KrtNativeBindStatement(KrtAstNode statement, KrtNativeBinding binding) {
         if (statement.left != null && statement.left.kind == KrtAstKind.ArrayLiteral && statement.native_array) {
             if (!KrtNativeBindArrayLiteral(statement.left, statement, binding)) { return false; }
         } else if (!KrtNativeBindContextExpression(statement.left,inferred && !recursive ? null : statement,binding)) { return false; }
-        if (statement.left != null && inferred) { KrtNativeCopyType(statement, statement.left); }
+        if (statement.left != null && inferred) {
+            if(fixed_array){if(!KrtNativeInferFixedArrayDeclaration(statement,binding)){return false;}}
+            else{KrtNativeCopyType(statement, statement.left);}
+        }
         if (statement.left != null) { statement.native_stack_borrow = statement.left.native_stack_borrow; }
         if (!KrtNativeCheckValueAccess(statement,binding)) { return false; }
         if (!KrtNativeBindAggregateFrame(statement,binding)) { return false; }
         if (statement.left == null && KrtNativePointerValue(statement) && !statement.native_nullable) { return KrtNativeNullableError(binding,statement); }
+        if (statement.native_pointer_depth > 0 && !statement.native_array &&
+            !KrtNativeCheckRawMemory(binding,statement)) { return false; }
         if (KrtNativeNullableConversionError(statement,statement.left)) { return KrtNativeNullableError(binding,statement); }
         if (!KrtNativeCompatibleValue(statement, statement.left)) { return KrtNativeBindingError(binding, statement); }
+        if ((statement.syntax_modifiers & 32) != 0 &&
+            !KrtNativeConstantInitializer(statement.left,statement,binding.source)) { return KrtNativeBindingError(binding,statement); }
         if (recursive) { return true; }
         statement.local_slot = binding.slots; binding.slots = binding.slots + 1;
         return KrtNativeAddName(binding, statement, statement.local_slot, false);
@@ -1025,9 +1286,19 @@ bool KrtNativeBindStatement(KrtAstNode statement, KrtNativeBinding binding) {
         binding.names = saved; binding.depth = binding.depth - 1;
         return valid && KrtNativeBindStatement(statement.alternate,binding);
     }
-    if (statement.kind == KrtAstKind.Unsafe || statement.kind == KrtAstKind.Point) { return KrtNativeBindBlock(statement.left, binding); }
+    if (statement.kind == KrtAstKind.Unsafe || statement.kind == KrtAstKind.Point) {
+        bool memory = !KrtDriverCompatReKrtC || statement.kind == KrtAstKind.Point ||
+                      KrtNativeMemoryPermission(statement.syntax_permissions,binding.source);
+        if (memory) { binding.unsafe_depth = binding.unsafe_depth + 1; }
+        bool valid = KrtNativeBindBlock(statement.left,binding);
+        if (memory) { binding.unsafe_depth = binding.unsafe_depth - 1; }
+        return valid;
+    }
     if (statement.kind == KrtAstKind.DoWhile) { return KrtNativeBindBlock(statement.left, binding) && KrtNativeBindCondition(statement.right, binding); }
-    if (statement.kind == KrtAstKind.Foreach) { return KrtNativeBindForeach(statement, binding); }
+    if (statement.kind == KrtAstKind.Foreach) {
+        if ((statement.syntax_modifiers & 512) != 0) { return KrtNativeBindAsyncForeach(statement,binding); }
+        return KrtNativeBindForeach(statement, binding);
+    }
     if (statement.kind == KrtAstKind.For) {
         if (!statement.native_for_scoped) {
             KrtAstNode loop = KrtAstMake(KrtAstKind.For,statement.start,statement.length);
@@ -1056,10 +1327,15 @@ bool KrtNativeBindStatement(KrtAstNode statement, KrtNativeBinding binding) {
         return KrtNativeBindingError(binding, statement);
     }
     if (statement.kind == KrtAstKind.Return) {
+        if (binding.generator != null && binding.generator.asynchronous) { return KrtNativeBindAsyncReturn(statement,binding); }
         if (binding.unit.native_closure_function) { return KrtNativeBindClosureReturn(statement,binding); }
         if (statement.left != null && statement.left.kind == KrtAstKind.ArrayLiteral && binding.unit.native_array) {
             if (!KrtNativeBindArrayLiteral(statement.left, binding.unit, binding)) { return false; }
         } else if (!KrtNativeBindContextExpression(statement.left,binding.unit,binding)) { return false; }
+        if (statement.left != null && KrtNativeKeywordResult(binding.unit,binding.source) &&
+            (KrtNativeWideKind(statement.left) || KrtNativeFloatKind(statement.left) != 0)) {
+            return KrtNativeBindingError(binding,statement.left);
+        }
         if (binding.unit.type_length > 0) {
             bool is_void = KrtNativeSpanWord(binding.source, binding.unit.type_start, binding.unit.type_length, "void");
             if (is_void && statement.left != null) { return KrtNativeBindingError(binding, statement); }
@@ -1082,8 +1358,19 @@ bool KrtNativeBindStatement(KrtAstNode statement, KrtNativeBinding binding) {
                 (!statement.right.native_string && statement.right.kind != KrtAstKind.Null)) { return KrtNativeBindingError(binding, statement); }
         }
         if (statement.kind == KrtAstKind.CompoundAssign && !statement.left.native_string) {
+            if (KrtDriverCompatReKrtC && statement.op == 112 &&
+                (KrtNativeFloatKind(statement.left) != 0 || KrtNativeFloatKind(statement.right) != 0)) {
+                return KrtNativeBindingError(binding,statement);
+            }
+            if (statement.op >= 117 && statement.op <= 121 &&
+                (statement.left.native_boolean || statement.right.native_boolean ||
+                 KrtNativeFloatKind(statement.left) != 0 || KrtNativeFloatKind(statement.right) != 0)) {
+                return KrtNativeBindingError(binding,statement);
+            }
             int32 stride = KrtNativeSemanticStride(statement.left);
             if (stride > 0) {
+                if (!KrtNativeCheckRawMemory(binding,statement)) { return false; }
+                statement.right = KrtNativeLegacyOffset(statement.left,statement.right);
                 if (KrtNativePointerUnsized(statement.left)) { return KrtNativeBindingError(binding,statement); }
                 if (KrtNativePointerValue(statement.left) && statement.left.native_nullable) { return KrtNativeNullableError(binding,statement.left); }
                 if (statement.left.native_array || (statement.op != 108 && statement.op != 109) ||
@@ -1118,8 +1405,11 @@ bool KrtNativeBindBlock(KrtAstNode block, KrtNativeBinding binding) {
 
 bool KrtNativeBindFunction(KrtAstNode unit, KrtAstNode module, int64 source) {
     if (unit == null || unit.left == null) { return false; }
+    KrtNativeClosureProbeFunction(module,unit);
+    if(unit.syntax_foreign_c&&!KrtNativeForeignSignatureSupported(unit,module,source)){module.native_error=13;unit.native_offset=(int32)unit.type_start;return false;}
     if (unit.op == 230) { return unit.native_bound; }
     if (unit.native_owner == null && (unit.native_abstract || unit.native_virtual || unit.op == 223)) { return false; }
+    KrtNativePrepareConstructorPlan(unit,module);
     if (unit.op == 220) { unit.left = KrtNativeCloneAst(unit.left,unit.native_owner,false); }
     KrtNativeBinding binding = new KrtNativeBinding();
     binding.using_scope = unit.native_using_scope;
@@ -1127,6 +1417,7 @@ bool KrtNativeBindFunction(KrtAstNode unit, KrtAstNode module, int64 source) {
     binding.lexical_block = unit.left;
     unit.native_frame_bytes = 0; unit.native_hidden_result_slot = -1; unit.declarations = null;
     if (!KrtNativeSignatureType(unit,unit,-1,module,source)) { unit.native_offset = (int32)unit.type_start; return false; }
+    if (!KrtNativePrepareAsync(unit,binding)) { unit.native_offset = (int32)binding.error_start; return false; }
     if (KrtNativeGeneratorContainsYield(unit.left) && !KrtNativePrepareGenerator(unit,binding)) { unit.native_offset = (int32)binding.error_start; return false; }
     if (KrtNativeInlineValue(unit) && unit.op != 220) { unit.native_hidden_result_slot = binding.slots; binding.slots = binding.slots + 1; }
     int32 index = 0; KrtAstNode parameter_tail = null;
@@ -1201,21 +1492,26 @@ KrtAstNode KrtNativeArrayElement(KrtAstNode array) {
 bool KrtNativeArrayLiteralHasTypedElement(KrtAstNode node) {
     KrtAstNode element = node.left;
     while (element != null) {
-        if (element.kind != KrtAstKind.Null) { return true; }
+        if (element.kind != KrtAstKind.Null && !KrtNativeCallNeedsContext(element) && !KrtNativeClosureNeedsContext(element) &&
+            (element.kind != KrtAstKind.ArrayLiteral || KrtNativeArrayLiteralHasTypedElement(element))) { return true; }
         element = element.next;
     }
     return false;
 }
 
 bool KrtNativeBindCallArgument(KrtAstNode node, KrtNativeBinding binding) {
+    if (node.kind == KrtAstKind.Tuple && KrtNativeTupleNeedsContext(node,binding)) { return true; }
+    if(KrtNativeMethodGroupNeedsContext(node,binding)){return true;}
     if (KrtNativeClosureNeedsContext(node)) { return true; }
+    if (KrtNativeCallNeedsContext(node) && KrtNativeCallHasGenericCandidate(node,binding) &&
+        KrtNativeBoxContextArgumentScore(node,null,binding) < 0) { return true; }
     if (KrtNativeBoxContextNeedsType(node) && KrtNativeBoxContextArgumentScore(node,null,binding)<0) {
         KrtAstNode erased=KrtAstMake(KrtAstKind.Type,node.start,0);erased.native_type=KrtNativeObjectType(binding.module);erased.native_width=8;
         if(KrtNativeBoxContextArgumentScore(node,erased,binding)>=0){return true;}
     }
     if (node.kind != KrtAstKind.ArrayLiteral) {
         if (!KrtNativeBindExpression(node,binding)) { return false; }
-        if (node.kind==KrtAstKind.Ternary||(node.kind==KrtAstKind.Binary&&node.op==113)) { node.native_bound=true; }
+        if (node.kind==KrtAstKind.Call||node.kind==KrtAstKind.Ternary||(node.kind==KrtAstKind.Binary&&node.op==113)) { node.native_bound=true; }
         return !KrtNativeVoidValue(node) || KrtNativeBindingError(binding,node);
     }
     return KrtNativeBindArrayLiteralShape(node,null,binding,true);
@@ -1229,7 +1525,7 @@ bool KrtNativeBindArrayLiteralShape(KrtAstNode node, KrtAstNode expected, KrtNat
     KrtAstNode element = node.left;
     KrtAstNode contextual_item = expected != null && expected.native_array ? KrtNativeArrayElement(expected) : null;
     while (element != null) {
-        if (!KrtNativeBindContextExpression(element, contextual_item, binding)) { return false; }
+        if (argument ? !KrtNativeBindCallArgument(element,binding) : !KrtNativeBindContextExpression(element, contextual_item, binding)) { return false; }
         if (KrtNativeVoidValue(element)) { return KrtNativeBindingError(binding,element); }
         element = element.next;
     }
@@ -1237,13 +1533,14 @@ bool KrtNativeBindArrayLiteralShape(KrtAstNode node, KrtAstNode expected, KrtNat
     if (expected != null && expected.native_array) { item_type = KrtNativeArrayElement(expected); }
     else if (node.left != null) {
         KrtAstNode exemplar = node.left;
-        while (exemplar != null && exemplar.kind == KrtAstKind.Null) { exemplar = exemplar.next; }
+        while (exemplar != null && (exemplar.kind == KrtAstKind.Null || KrtNativeCallNeedsContext(exemplar) || KrtNativeClosureNeedsContext(exemplar))) { exemplar = exemplar.next; }
         if (exemplar == null && !argument) { return KrtNativeNullableError(binding,node); }
         item_type = KrtAstMake(KrtAstKind.Type,node.start,node.length);
         if (exemplar == null) { item_type.native_width = 8; }
         else { KrtNativeCopyType(item_type,exemplar); }
         element = node.left;
         while (element != null) {
+            if (KrtNativeCallNeedsContext(element) || KrtNativeClosureNeedsContext(element)) { element = element.next; continue; }
             if (KrtNativePointerValue(item_type)) {
                 if (element.kind == KrtAstKind.Null || element.native_nullable) { item_type.native_nullable = true; }
             } else if (element.kind != KrtAstKind.Null && !KrtNativeTypeEqual(item_type,element) &&
@@ -1252,7 +1549,6 @@ bool KrtNativeBindArrayLiteralShape(KrtAstNode node, KrtAstNode expected, KrtNat
             element = element.next;
         }
     } else { item_type = KrtAstMake(KrtAstKind.Type, node.start, node.length); item_type.native_width = 4; }
-    if (item_type.native_array && item_type.native_fixed_length == 0) { return KrtNativeBindingError(binding, node); }
     // Candidate matching checks every argument element against its parameter.
     // A provisional first element must not reject different derived values
     // before that contextual type has been selected. Ordinary inference and
@@ -1270,7 +1566,9 @@ bool KrtNativeBindArrayLiteralShape(KrtAstNode node, KrtAstNode expected, KrtNat
         node.native_stack_borrow = node.native_stack_borrow || element.native_stack_borrow;
         element = element.next;
     }
-    return KrtNativeApplyTypeLayer(node,true);
+    if(!KrtNativeApplyTypeLayer(node,true)){return KrtNativeBindingError(binding,node);}
+    if(expected!=null&&expected.native_fixed_length>0){return KrtNativeFinishFixedArrayLiteral(node,expected,binding);}
+    return true;
 }
 
 bool KrtNativeBindConstructor(KrtAstNode node, KrtNativeBinding binding) {
@@ -1278,36 +1576,46 @@ bool KrtNativeBindConstructor(KrtAstNode node, KrtNativeBinding binding) {
     while (argument != null) { if (!KrtNativeBindCallArgument(argument, binding)) { return false; } argument = argument.next; }
     KrtAstNode candidate = binding.module.left; KrtAstNode selected = null;
     bool declared = false; bool ambiguous = false; int64 best = -1;
-    KrtAstNode invalid_name = null; bool found_mapping = false; bool inaccessible = false;
+    KrtAstNode ranked_selected=null;bool group_eligible=true;bool ranked_ambiguous=false;
+    int32 best_worst=0;int32 best_converted=0;int64 best_distance=0;
+    KrtAstNode invalid_name = null; bool found_mapping = false; bool inaccessible = false; int32 failure_kind = 0;
     while (candidate != null) {
-        if (candidate.native_owner == node.native_type && (candidate.op == 220 || candidate.native_external_constructor)) {
+        if (candidate.native_constructor_origin == null && candidate.native_owner == node.native_type && (candidate.op == 220 || candidate.native_external_constructor)) {
             declared = true;
             if (candidate.parameter_count == node.parameter_count + 1) {
                 if (!KrtNativeAccessAllowed(candidate,binding,node.native_type,node.op == 222)) {
                     inaccessible = true; candidate = candidate.next; continue;
                 }
                 KrtAstNode invalid = KrtNativeMapArguments(node.right, candidate, 1, binding.source);
-                int64 score = 0;
+                int64 score = 0;bool eligible=true;int32 worst=0;int32 converted=0;int64 distance=0;
                 if (invalid != null) { invalid_name = invalid; score = -1; } else { found_mapping = true; }
                 int32 index = 1; argument = node.right;
                 while (argument != null && score >= 0) {
                     binding.candidate_error = 0;
-                    int64 argument_score = KrtNativeArgumentScore(argument, candidate, argument.native_argument_index, binding);
-                    if (argument_score < 0) { score = -1; if (binding.candidate_error == 10) { inaccessible = true; } } else { score = score + argument_score; }
+                    int64 argument_score = KrtNativeArgumentScoreRanked(argument,candidate,argument.native_argument_index,binding,ref eligible,ref worst,ref converted,ref distance);
+                    if (argument_score < 0) { score = -1; if (binding.candidate_error == 10) { inaccessible = true; } if (binding.candidate_error != 0) { failure_kind = binding.candidate_error; } } else { score = score + argument_score; }
                     index = index + 1; argument = argument.next;
                 }
                 if (score > best) { selected = candidate; best = score; ambiguous = false; }
                 else if (score >= 0 && score == best) { ambiguous = true; }
+                if(score>=0){
+                    if(!eligible){group_eligible=false;}
+                    else if(ranked_selected==null||KrtNativeOverloadRankBetter(worst,converted,distance,best_worst,best_converted,best_distance)){
+                        ranked_selected=candidate;best_worst=worst;best_converted=converted;best_distance=distance;ranked_ambiguous=false;
+                    }else if(KrtNativeOverloadRankEqual(worst,converted,distance,best_worst,best_converted,best_distance)){ranked_ambiguous=true;}
+                }
             }
         }
         candidate = candidate.next;
     }
+    if(group_eligible && ranked_selected!=null){selected=ranked_selected;ambiguous=ranked_ambiguous;}
     if (selected == null && inaccessible) { return KrtNativeAccessError(binding,node); }
+    if (selected == null && failure_kind == 17) { binding.module.native_error = 17; return KrtNativeBindingError(binding,node); }
     if (selected == null && !found_mapping && invalid_name != null) { return KrtNativeArgumentNameError(binding, invalid_name); }
     bool implicit_struct_default = KrtNativeAggregateKind(node) && node.parameter_count == 0;
     if (ambiguous || (selected == null && !implicit_struct_default && (declared || node.parameter_count != 0))) { return KrtNativeBindingError(binding, node); }
     node.native_target = selected;
-    if (selected != null && (!KrtNativeCommitArguments(node.right, selected, 1, binding) ||
+    if (selected != null && (!KrtNativeCommitArguments(node, selected, 1, binding) ||
         !KrtNativeContextArguments(node.right, selected, 1, binding))) { return false; }
     node.local_slot = binding.slots; binding.slots = binding.slots + 1;
     return true;
@@ -1334,12 +1642,13 @@ bool KrtNativeBindForeach(KrtAstNode statement, KrtNativeBinding binding) {
 
 bool KrtNativeContextArguments(KrtAstNode argument, KrtAstNode selected, int32 index, KrtNativeBinding binding) {
     while (argument != null) {
-        if (argument.kind == KrtAstKind.ArrayLiteral || KrtNativeClosureNeedsContext(argument) || KrtNativeBoxContextNeedsType(argument)) {
+        if (argument.kind == KrtAstKind.ArrayLiteral || argument.kind == KrtAstKind.Tuple || KrtNativeCallNeedsContext(argument) ||
+            KrtNativeClosureNeedsContext(argument) || KrtNativeBoxContextNeedsType(argument) || KrtNativeMethodGroupNeedsContext(argument,binding)) {
             int32 formal = argument.native_argument_index; if (formal < 0) { formal = index; }
             KrtAstNode expected = KrtAstMake(KrtAstKind.Type, argument.start, argument.length);
             if (!KrtNativeSignatureType(expected,selected,formal,binding.module,binding.source) ||
                 !KrtNativeBindContextExpression(argument, expected, binding)) { return KrtNativeBindingError(binding, argument); }
-            if(argument.kind==KrtAstKind.Ternary||(argument.kind==KrtAstKind.Binary&&argument.op==113)){argument.native_bound=true;}
+            if(argument.kind==KrtAstKind.Call||argument.kind==KrtAstKind.Ternary||(argument.kind==KrtAstKind.Binary&&argument.op==113)){argument.native_bound=true;}
         }
         index = index + 1; argument = argument.next;
     }
@@ -1429,18 +1738,24 @@ bool KrtNativeRejectNamedArguments(KrtAstNode arguments, KrtNativeBinding bindin
     return true;
 }
 
-bool KrtNativeCommitArguments(KrtAstNode arguments, KrtAstNode target, int32 extra, KrtNativeBinding binding) {
+bool KrtNativeCommitArguments(KrtAstNode call, KrtAstNode target, int32 extra, KrtNativeBinding binding) {
+    KrtAstNode arguments = call.right;
     KrtAstNode invalid = KrtNativeMapArguments(arguments, target, extra, binding.source);
     if (invalid != null) { return KrtNativeArgumentNameError(binding, invalid); }
+    if (KrtDriverCompatReKrtC && !KrtNativeCommitImplicitRefs(call,target,binding)) { return false; }
+    arguments = call.right;
+    if (!KrtNativeValidateSuspendingArguments(arguments,target,binding)) { return false; }
     KrtAstNode argument = arguments;
     while (argument != null) {
         int32 index = argument.native_argument_index;
         KrtAstNode expected = KrtAstMake(KrtAstKind.Type,argument.start,0);
-        if (!KrtNativeSignatureType(expected,target,index,binding.module,binding.source)) { return KrtNativeBindingError(binding,argument); }
-        if (KrtNativeInlineValue(expected) && !target.parameter_refs[index] && argument.native_argument_frame_offset < 0) {
-            argument.native_argument_frame_offset = KrtNativeReserveFrame(binding,expected);
-            if (argument.native_argument_frame_offset < 0) { return KrtNativeBindingError(binding,argument); }
-        }
+        try {
+            if (!KrtNativeSignatureType(expected,target,index,binding.module,binding.source)) { return KrtNativeBindingError(binding,argument); }
+            if (KrtNativeInlineValue(expected) && !target.parameter_refs[index] && argument.native_argument_frame_offset < 0) {
+                argument.native_argument_frame_offset = KrtNativeReserveFrame(binding,expected);
+                if (argument.native_argument_frame_offset < 0) { return KrtNativeBindingError(binding,argument); }
+            }
+        } finally { delete expected; }
         argument = argument.next;
     }
     if (KrtNativeHasNamedArguments(arguments)) {
@@ -1451,7 +1766,6 @@ bool KrtNativeCommitArguments(KrtAstNode arguments, KrtAstNode target, int32 ext
     }
     return true;
 }
-
 
 // The parser retains both interpretations of (Name)(expression). Resolve with
 // the same lexical values, using scopes and closed generic context as binding.
@@ -1525,9 +1839,14 @@ bool KrtNativeBindParenthesizedCast(KrtAstNode node, KrtNativeBinding binding) {
         KrtAstNode sibling = node.next;
         int64 argument_start = node.syntax_argument_name_start; int64 argument_length = node.syntax_argument_name_length;
         bool grouped = node.grouped;
+        int32 argument_index = node.native_argument_index;
+        KrtAstNode expected = node.native_closure_expected_type;
         KrtNativeClosureProbeCopyNode(node, expression);
         node.next = sibling; node.syntax_argument_name_start = argument_start; node.syntax_argument_name_length = argument_length;
         node.grouped = grouped || node.grouped;
+        // Candidate resolution changes the value syntax, not its placement
+        // in an already-mapped argument list or its destination context.
+        node.native_argument_index = argument_index; node.native_closure_expected_type = expected;
     }
     return KrtNativeBindExpression(node, binding);
 }
@@ -1560,7 +1879,8 @@ bool KrtNativeImportedFile(KrtAstNode declaration, KrtAstNode imported) {
                 if (imported.name_start >= file.start + directive.position && imported.name_start < file.start + directive.end) {
                     KrtDriverPath path = directive.files;
                     while (path != null) {
-                        KrtSourceFile target = KrtSourcesFindFile(bundle, KrtDriverAbsolutePath(path.value));
+                        KrtSourceFile target = KrtSourcesFindFile(bundle,path.value);
+                        if(target==null){target=KrtSourcesFindFile(bundle,KrtDriverAbsolutePath(path.value));}
                         if (target != null && declaration.start >= target.start && declaration.start < target.start + target.length) { return true; }
                         path = path.next;
                     }
@@ -1578,6 +1898,11 @@ bool KrtNativeImportedFile(KrtAstNode declaration, KrtAstNode imported) {
 bool KrtNativeUsingMatches(KrtAstNode declaration, KrtAstNode imported, int64 source, int64 start, int64 length) {
     if (imported.type_length > 0) { return false; }
     if (KrtDeclarationMatches(declaration, imported, source, start, length)) { return true; }
+    // A directive may import one fully qualified type as well as a namespace
+    // or a source file. This case has no namespace suffix to prepend.
+    if(declaration.kind==KrtAstKind.TypeDeclaration&&
+        KrtSemanticSameName(source,start,length,declaration.name_start,declaration.name_length)&&
+        KrtDeclarationMatches(declaration,null,source,imported.name_start,imported.name_length)){return true;}
     return KrtSemanticSameName(source, start, length, declaration.name_start, declaration.name_length) && KrtNativeImportedFile(declaration, imported);
 }
 
@@ -1614,80 +1939,37 @@ bool KrtNativeVisibleQualifiedName(KrtAstNode declaration, KrtAstNode scope, int
 }
 
 KrtAstNode KrtNativeFindUsingType(KrtAstNode module, int64 source, int64 start, int64 length, KrtAstNode scope, KrtUsingScope frame) {
-    KrtAstNode context = scope; KrtAstNode hidden = null;
-    while (true) {
-        KrtAstNode declaration = module.declarations; KrtAstNode chosen = null; int32 best = 0;
-        while (declaration != null) {
-            if (declaration.native_generic_origin == null && KrtDeclarationMatches(declaration, context, source, start, length)) {
-                int32 priority = KrtNativeNameFilePriority(declaration,start);
-                if (priority > best) { chosen = declaration; best = priority; }
-                if (priority == 0 && hidden == null) { hidden = declaration; }
-            }
-            declaration = declaration.next;
-        }
-        if (chosen != null) { return chosen; }
-        if (context == null) { break; } context = context.left;
-    }
-    KrtUsingScope active = frame;
-    while (active != null) {
-        KrtAstNode imported = active.imports;
-        while (imported != null) {
-            if (imported.type_length > 0 && KrtSemanticSameName(source, start, length, imported.type_start, imported.type_length)) {
-                return KrtNativeFindUsingType(module, source, imported.name_start, imported.name_length, null, null);
-            }
-            imported = imported.next;
-        }
-        KrtAstNode found = null; KrtAstNode candidate = module.declarations; int32 best = 0;
-        while (candidate != null) {
-            if (candidate.native_generic_origin == null) {
-                bool visible = KrtNativeVisibleUsingName(candidate, null, active, source, start, length);
-                imported = active.imports;
-                while (!visible && imported != null) {
-                    visible = KrtNativeUsingMatches(candidate, imported, source, start, length); imported = imported.next;
-                }
-                if (visible) {
-                    int32 priority = KrtNativeNameFilePriority(candidate,start);
-                    if (priority == 0) { if (hidden == null) { hidden = candidate; } }
-                    else if (priority > best) { found = candidate; best = priority; }
-                    else if (priority == best && found != null && found != candidate) { return null; }
-                }
-            }
-            candidate = candidate.next;
-        }
-        if (found != null) { return found; } active = active.parent;
-    }
-    return hidden;
+    return KrtNativeFindUsingTypeArity(module,source,start,length,scope,frame,-1);
 }
 
 KrtAstNode KrtNativeFindScopedType(KrtAstNode module, int64 source, int64 start, int64 length, KrtAstNode scope) {
     KrtUsingScope frame = null; if (scope != null) { frame = scope.native_using_scope; }
-    return KrtNativeFindUsingType(module, source, start, length, scope, frame);
+    return KrtNativeFindUsingTypeArity(module, source, start, length, scope, frame, 0);
 }
 
 KrtAstNode KrtNativeExpressionTypeName(KrtAstNode node, KrtNativeBinding binding) {
     if (node == null) { return null; }
     KrtAstNode first = node; while (first.kind == KrtAstKind.Member) { first = first.left; }
-    if (first.op == 247) { return null; }
+    // Synthetic receivers are values even when their source span is empty.
+    // Anonymous state-machine types also have empty declaration names; those
+    // must never turn an implicit `this` into a static type expression.
+    if (first.op == 247 || first.op == 211 || first.op == 212 || first.length <= 0) { return null; }
     if (first.kind != KrtAstKind.Identifier || KrtNativeFindName(binding, first.start, first.length) != null) { return null; }
-    if (node.native_type_arguments != null) {
-        KrtAstNode descriptor = KrtAstMake(KrtAstKind.Type, first.start, 0);
-        descriptor.native_scope = binding.unit.native_scope; descriptor.native_context = binding.unit.native_context;
-        descriptor.native_using_scope = binding.using_scope;
-        int64 type_length = node.native_type_arguments.type_start + node.native_type_arguments.type_length - first.start;
-        if (!KrtNativeAnnotateType(descriptor, binding.module, binding.source, first.start, type_length)) { return null; }
-        if (!KrtNativeCheckValueAccess(descriptor,binding)) { return null; }
-        return descriptor.native_type;
-    }
-    int64 length = node.length; if (node.kind == KrtAstKind.Member) { length = node.name_start + node.name_length - first.start; }
-    KrtAstNode type = KrtNativeFindUsingType(binding.module, binding.source, first.start, length, binding.unit.native_scope, binding.using_scope);
-    if (type != null && !KrtNativeAccessAllowed(type,binding,null,false)) { KrtNativeAccessError(binding,node); return null; }
-    return type;
+    int64 length = node.length;
+    if (node.kind == KrtAstKind.Member) { length = node.name_start + node.name_length - first.start; }
+    if (node.native_type_arguments != null) { length = node.native_type_arguments.type_start + node.native_type_arguments.type_length - first.start; }
+    KrtAstNode descriptor = KrtAstMake(KrtAstKind.Type,first.start,length);
+    descriptor.native_scope = binding.unit.native_scope; descriptor.native_context = binding.unit.native_context;
+    descriptor.native_using_scope = binding.using_scope;
+    if (!KrtNativeAnnotateType(descriptor,binding.module,binding.source,first.start,length)) { return null; }
+    if (!KrtNativeCheckValueAccess(descriptor,binding)) { return null; }
+    return descriptor.native_type;
 }
 
 bool KrtNativeNamespaceCallable(KrtAstNode callee, KrtNativeBinding binding) {
     if (callee.kind != KrtAstKind.Member) { return false; }
     KrtAstNode first = callee; while (first.kind == KrtAstKind.Member) { first = first.left; }
-    if (first.op == 247) { return false; }
+    if (first.op == 247 || first.op == 211 || first.op == 212 || first.length <= 0) { return false; }
     if (first.kind != KrtAstKind.Identifier || KrtNativeFindName(binding, first.start, first.length) != null) { return false; }
     int64 length = callee.name_start + callee.name_length - first.start;
     KrtAstNode function_node = binding.module.left;
@@ -2221,37 +2503,31 @@ bool KrtSemanticValidateCompilationUnit(KrtAstNode unit) {
     return current == null;
 }
 
-bool KrtSemanticValidateFunctionNames(KrtAstNode unit, int64 source) {
-    if (unit == null || unit.kind != KrtAstKind.Program) { return false; }
-    KrtAstNode declaration = unit.declarations;
-    while (declaration != null) {
-        KrtAstNode other_type = declaration.next;
-        while (other_type != null) {
-            if (declaration.native_generic_origin == null && other_type.native_generic_origin == null && !KrtNativeAccessSeparateFiles(declaration,other_type) && KrtScopeEqual(declaration.native_scope, other_type.native_scope, source) &&
-                KrtSemanticSameName(source, declaration.name_start, declaration.name_length, other_type.name_start, other_type.name_length)) { return false; }
-            other_type = other_type.next;
-        }
-        declaration = declaration.next;
-    }
-    KrtAstNode current = unit.left;
-    while (current != null) {
-        KrtAstNode other = current.next;
-        while (other != null) {
-            if (current.native_owner == other.native_owner && !KrtNativeAccessSeparateFiles(current,other) && KrtScopeEqual(current.native_scope, other.native_scope, source) && current.parameter_count == other.parameter_count &&
-                KrtSemanticSameName(source, current.name_start, current.name_length, other.name_start, other.name_length)) {
-                bool same = true; int32 index = 0;
-                while (index < current.parameter_count) {
-                    if (current.parameter_refs[index] != other.parameter_refs[index] || !KrtSemanticSameName(source,
-                        current.parameter_type_starts[index], current.parameter_type_lengths[index], other.parameter_type_starts[index], other.parameter_type_lengths[index])) { same = false; }
-                    index = index + 1;
-                }
-                if (same) { return false; }
+bool KrtSemanticValidateFunctionNames(KrtAstNode unit,int64 source){
+    if(unit==null||unit.kind!=KrtAstKind.Program){return false;}
+    KrtAstNode types=null;KrtAstNode functions=null;
+    bool indexed=false;bool result=false;
+    try{
+        // Construct private views without KrtAstMake's required-allocation
+        // dereference, so a failed allocation reaches the original validator.
+        types=new KrtAstNode();functions=new KrtAstNode();
+        if(types!=null&&functions!=null){
+            types.kind=KrtAstKind.Program;types.left=unit.declarations;
+            functions.kind=KrtAstKind.Program;functions.left=unit.left;
+            if(KrtNativeFunctionIndexSynchronize(types,source)&&KrtNativeFunctionIndexSynchronize(functions,source)){
+                result=KrtSemanticValidateFunctionNamesIndexed(unit,source,types,functions);
+                indexed=types.native_function_index.ok&&functions.native_function_index.ok;
             }
-            other = other.next;
         }
-        current = current.next;
+    }finally{
+        if(types!=null){KrtNativeFunctionIndexInvalidate(types);}
+        if(functions!=null){KrtNativeFunctionIndexInvalidate(functions);}
+        delete types;delete functions;
     }
-    return true;
+    // Release all private metadata before the complete fallback, including
+    // when partial index construction failed under allocation pressure.
+    if(!indexed){return KrtSemanticValidateFunctionNamesLinear(unit,source);}
+    return result;
 }
 
 bool KrtSemanticValidateEntryPoint(KrtAstNode unit, int64 source) {
@@ -2384,11 +2660,15 @@ bool KrtNativeWideKind(KrtAstNode node) {
 // Switches introduce break targets; only loops introduce continue targets.
 bool KrtNativeValidateControlFlow(KrtAstNode statement, KrtNativeBinding binding, int32 loops, int32 targets) {
     if (statement == null) { return true; }
+    if (statement.kind == KrtAstKind.UsingResource) { return KrtNativeValidateControlFlow(statement.body,binding,loops,targets); }
     if (statement.kind == KrtAstKind.Break) {
         return targets > 0 || KrtNativeBindingError(binding,statement);
     }
     if (statement.kind == KrtAstKind.Continue) {
         return loops > 0 || KrtNativeBindingError(binding,statement);
+    }
+    if (statement.kind == KrtAstKind.Fixed || statement.kind == KrtAstKind.Lock) {
+        return KrtNativeValidateControlFlow(statement.right,binding,loops,targets);
     }
     if (statement.kind == KrtAstKind.Block) {
         KrtAstNode child = statement.left;
@@ -2415,7 +2695,7 @@ bool KrtNativeValidateControlFlow(KrtAstNode statement, KrtNativeBinding binding
         return KrtNativeValidateControlFlow(statement.alternate,binding,loops,targets);
     }
     if (statement.kind == KrtAstKind.Switch) {
-        if (targets >= 64) { return KrtNativeBindingError(binding,statement); }
+        if (targets < 0 || targets >= 2147483647) { return KrtNativeBindingError(binding,statement); }
         KrtAstNode clause = statement.right;
         while (clause != null) {
             if (!KrtNativeValidateControlFlow(clause.right,binding,loops,targets + 1)) { return false; }
@@ -2425,7 +2705,9 @@ bool KrtNativeValidateControlFlow(KrtAstNode statement, KrtNativeBinding binding
     }
     if (statement.kind == KrtAstKind.While || statement.kind == KrtAstKind.DoWhile ||
         statement.kind == KrtAstKind.For || statement.kind == KrtAstKind.Foreach) {
-        if (targets >= 64) { return KrtNativeBindingError(binding,statement); }
+        if (targets < 0 || targets >= 2147483647 || loops < 0 || loops >= 2147483647) {
+            return KrtNativeBindingError(binding,statement);
+        }
         KrtAstNode body = statement.body;
         if (statement.kind == KrtAstKind.While) { body = statement.right; }
         else if (statement.kind == KrtAstKind.DoWhile) { body = statement.left; }
@@ -2433,7 +2715,6 @@ bool KrtNativeValidateControlFlow(KrtAstNode statement, KrtNativeBinding binding
     }
     return true;
 }
-
 
 // Scalar exceptions use exact type identities; class throws read the object's
 // runtime identity so a base-typed variable retains its actual exception type.
@@ -2501,7 +2782,6 @@ bool KrtNativeBindTry(KrtAstNode statement, KrtNativeBinding binding) {
     return true;
 }
 
-
 bool KrtNativeBindTypeTest(KrtAstNode node, KrtNativeBinding binding) {
     if (!KrtNativeBindExpression(node.left,binding)) { return false; }
     if (KrtNativeVoidValue(node.left)) { return KrtNativeBindingError(binding,node); }
@@ -2523,6 +2803,19 @@ bool KrtNativeBindTypeTest(KrtAstNode node, KrtNativeBinding binding) {
         }
     }
     node.native_target = target; node.local_slot = binding.slots; binding.slots = binding.slots + 1;
+    if (node.op == 116) {
+        // A safe conversion needs a reference representation for its null
+        // result. Raw addresses and inline arrays never acquire heap ownership.
+        if (!KrtNativeReferenceObjectValue(target) &&
+            !target.native_string && !(target.native_array && target.native_fixed_length == 0)) {
+            return KrtNativeBindingError(binding,target);
+        }
+        if (node.left.native_stack_borrow || node.left.native_fixed_length > 0) {
+            return KrtNativeBindingError(binding,node);
+        }
+        KrtNativeCopyType(node,target);
+        return true;
+    }
     if (node.name_length > 0) {
         KrtAstNode variable = KrtAstMake(KrtAstKind.Variable,node.start,node.length);
         variable.native_lexical_block = binding.lexical_block; variable.native_lexical_function = binding.unit;
@@ -2543,6 +2836,552 @@ bool KrtNativeBindTruePatterns(KrtAstNode expression, KrtNativeBinding binding) 
     }
     if (expression.kind == KrtAstKind.Binary && expression.op == 104) {
         return KrtNativeBindTruePatterns(expression.left,binding) && KrtNativeBindTruePatterns(expression.right,binding);
+    }
+    return true;
+}
+
+int32 KrtNativeGenericArity(KrtAstNode declaration) {
+    int32 arity = 0; KrtAstNode parameter = declaration.native_generic_parameters;
+    while (parameter != null) { arity = arity + 1; parameter = parameter.next; }
+    return arity;
+}
+
+int32 KrtNativeTypeSyntaxArity(KrtAstNode component) {
+    int32 arity = 0; KrtAstNode argument = component.left != null ? component.left.left : null;
+    while (argument != null) { arity = arity + 1; argument = argument.next; }
+    return arity;
+}
+
+KrtAstNode KrtNativeFindContextType(KrtAstNode module,int64 source,int64 start,int64 length,KrtAstNode scope,KrtUsingScope frame,KrtAstNode context) {
+    while (context != null) {
+        if (context.native_generic_origin != null && context.native_generic_origin.kind == KrtAstKind.TypeDeclaration &&
+            (context.native_type_arguments != null || context.native_owner != null)) {
+            bool visible = KrtNativeVisibleUsingName(context.native_generic_origin,scope,frame,source,start,length);
+            KrtUsingScope lexical = frame;
+            while (!visible && lexical != null) {
+                visible = lexical.type_owner != null && KrtNativeNestedOrigin(lexical.type_owner) == context.native_generic_origin &&
+                    KrtSemanticSameName(source,start,length,context.name_start,context.name_length);
+                lexical = lexical.parent;
+            }
+            if (visible) {
+                // An omitted own argument list first denotes a visible
+                // zero-arity declaration. A closed generic owner supplies
+                // implicit self arguments only when no such name exists.
+                if (KrtNativeGenericArity(context.native_generic_origin) > 0) {
+                    KrtAstNode ordinary = KrtNativeFindUsingTypeArity(module,source,start,length,scope,frame,0);
+                    if (ordinary != null && KrtNativeNameFilePriority(ordinary,start) > 0) { return null; }
+                }
+                return context;
+            }
+        }
+        context = context.native_context;
+    }
+    return null;
+}
+
+KrtAstNode KrtNativeFindUsingTypeArity(KrtAstNode module, int64 source, int64 start, int64 length, KrtAstNode scope, KrtUsingScope frame, int32 arity) {
+    return KrtNativeFindUsingTypeArityDepth(module,source,start,length,scope,frame,arity,0);
+}
+
+KrtAstNode KrtNativeFindUsingTypeArityDepth(KrtAstNode module,int64 source,int64 start,int64 length,KrtAstNode scope,KrtUsingScope frame,int32 arity,int32 depth) {
+    KrtAstNode visited=null;
+    while(true){
+    KrtAstNode lexical = KrtNativeFindLexicalType(module,source,start,length,frame,arity);
+    if (lexical != null) { return lexical; }
+    KrtAstNode context = scope; KrtAstNode hidden = null;
+    while (true) {
+        KrtAstNode declaration = module.declarations; KrtAstNode chosen = null; int32 best = 0;
+        while (declaration != null) {
+            if (declaration.native_generic_origin == null && (arity < 0 || KrtNativeGenericArity(declaration) == arity) && KrtDeclarationMatches(declaration, context, source, start, length)) {
+                int32 priority = KrtNativeNameFilePriority(declaration,start);
+                if (priority > best) { chosen = declaration; best = priority; }
+                if (priority == 0 && hidden == null) { hidden = declaration; }
+            }
+            declaration = declaration.next;
+        }
+        if (chosen != null) { return chosen; }
+        if (context == null) { break; } context = context.left;
+    }
+    KrtUsingScope active = frame;bool redirected=false;
+    while (active != null) {
+        KrtAstNode imported = active.imports;
+        while (imported != null) {
+            if (imported.type_length > 0 && KrtSemanticSameName(source, start, length, imported.type_start, imported.type_length)) {
+                if(KrtNativeAliasSeen(visited,imported)){return null;}
+                visited=KrtNativeAliasVisit(visited,imported);
+                start=imported.name_start;length=imported.name_length;
+                scope=KrtNativeUsingNamespace(active);frame=active;redirected=true;break;
+            }
+            imported = imported.next;
+        }
+        if(redirected){break;}
+        KrtAstNode found = null; KrtAstNode candidate = module.declarations; int32 best = 0;
+        while (candidate != null) {
+            if (candidate.native_generic_origin == null && (arity < 0 || KrtNativeGenericArity(candidate) == arity)) {
+                bool visible = KrtNativeVisibleUsingName(candidate, null, active, source, start, length);
+                imported = active.imports;
+                while (!visible && imported != null) {
+                    visible = KrtNativeUsingMatches(candidate, imported, source, start, length); imported = imported.next;
+                }
+                if (visible) {
+                    int32 priority = KrtNativeNameFilePriority(candidate,start);
+                    if (priority == 0) { if (hidden == null) { hidden = candidate; } }
+                    else if (priority > best) { found = candidate; best = priority; }
+                    else if (priority == best && found != null && found != candidate) { return null; }
+                }
+            }
+            candidate = candidate.next;
+        }
+        if (found != null) { return found; } active = active.parent;
+    }
+    if(redirected){continue;}
+    if (KrtDriverCompatReKrtC && hidden == null && arity <= 0 && KrtNativeSpanWord(source,start,length,"Exception")) {
+        KrtAstNode fallback = module.declarations;
+        while (fallback != null) {
+            KrtAstNode ns = fallback.native_scope;
+            if (ns != null && KrtScopeLength(ns.left,source)==0 && KrtNativeSpanWord(source,ns.name_start,ns.name_length,"System") &&
+                KrtNativeSpanWord(source,fallback.name_start,fallback.name_length,"Exception") &&
+                KrtNativeGenericArity(fallback) == 0 && KrtNativeAccessExported(fallback)) { return fallback; }
+            fallback = fallback.next;
+        }
+    }
+    return hidden;
+    }
+}
+
+// Keep the query's owned wrappers and exception cleanup in the access path.
+bool KrtNativeCheckAnnotatedTypeAccess(KrtAstNode node, KrtAstNode module, int64 source) {
+    KrtNativeBinding context = new KrtNativeBinding();
+    if (context == null) { return false; }
+    try {
+        context.module = module; context.source = source; context.error_start = -1;
+        // This private query needs only a caller position and lexical owner.
+        // Its declaration pointers are borrowed; neither wrapper escapes.
+        context.unit = new KrtAstNode();
+        if (context.unit == null) { return false; }
+        context.unit.kind = KrtAstKind.Function; context.unit.start = node.start;
+        context.unit.native_owner = KrtNativeAccessOwner(node);
+        if (context.unit.native_owner == null && node.kind != KrtAstKind.TypeDeclaration) {
+            KrtUsingScope frame = node.native_using_scope;
+            while (frame != null && context.unit.native_owner == null) {
+                context.unit.native_owner = frame.type_owner; frame = frame.parent;
+            }
+        }
+        if (!KrtNativeAccessTypeAllowed(node,context)) { module.native_error = 10; return false; }
+        return true;
+    } finally { delete context.unit; delete context; }
+}
+
+int64 KrtNativeArgumentScoreRanked(KrtAstNode argument,KrtAstNode function_node,int32 index,KrtNativeBinding binding,
+    ref bool eligible,ref int32 worst,ref int32 converted,ref int64 distance) {
+    bool primitive=true;
+    return KrtNativeArgumentScoreClassRanked(argument,function_node,index,binding,
+        ref eligible,ref worst,ref converted,ref distance,ref primitive);
+}
+
+// The class lookup also needs to know that every user parameter belongs to the
+// ordinary primitive group. Reuse the same resolved type and validity checks.
+int64 KrtNativeArgumentScoreClassRanked(KrtAstNode argument,KrtAstNode function_node,int32 index,KrtNativeBinding binding,
+    ref bool eligible,ref int32 worst,ref int32 converted,ref int64 distance,ref bool primitive) {
+    if (argument == null || function_node == null || index < 0 || index >= function_node.parameter_count ||
+        function_node.parameter_refs == null) { return -1; }
+    bool reference = argument.kind == KrtAstKind.Unary && argument.op == 200;
+    if (!reference && function_node.parameter_refs[index] && KrtDriverCompatReKrtC) {
+        // Do not rewrite the actual until the entire overload set has been
+        // ranked. Prefer a by-value candidate and require exact ref storage.
+        eligible = false; primitive = false;
+        KrtAstNode slot = KrtAstMake(KrtAstKind.Type,argument.start,argument.length);
+        bool exact_slot = KrtNativeIsLvalue(argument) &&
+            KrtNativeSignatureType(slot,function_node,index,binding.module,binding.source) &&
+            KrtNativeAccessTypeAllowed(slot,binding) && KrtNativeArgumentTypeScore(argument,slot,true,binding) >= 0;
+        delete slot;
+        if (!exact_slot) { binding.candidate_error = 3; return -1; }
+        return 1;
+    }
+    if (function_node.parameter_refs[index] != reference) { binding.candidate_error = 3; return -1; }
+    KrtAstNode expected = KrtAstMake(KrtAstKind.Type, argument.start, argument.length);
+    bool owned = true;
+    try {
+        int32 previous_error = binding.module.native_error;
+        if (!KrtNativeSignatureType(expected,function_node,index,binding.module,binding.source)) {
+            if (binding.module.native_error == 10) { binding.candidate_error = 10; }
+            binding.module.native_error = previous_error; return -1;
+        }
+        if(reference || argument.kind==KrtAstKind.Null || argument.kind==KrtAstKind.ArrayLiteral ||
+            !KrtNativeRankNumeric(expected) || !KrtNativeRankNumeric(argument)){primitive=false;}
+        if (!KrtNativeAccessTypeAllowed(expected,binding)) { binding.candidate_error = 10; return -1; }
+        if (!reference && !KrtNativeLegacyClassCompatible(expected,argument)) { binding.candidate_error = 17; return -1; }
+        // Contextual probes retain their original conversion score and rollback.
+        // Their inferred destination must not masquerade as an exact source type.
+        // These probes may retain expected; ordinary ranking owns only its wrapper.
+        if (!reference && KrtNativeCallNeedsContext(argument)) { owned=false;eligible=false;return KrtNativeBoxContextArgumentScore(argument,expected,binding); }
+        if (!reference && KrtNativeMethodGroupNeedsContext(argument,binding)) { owned=false;eligible=false;return KrtNativeBoxContextArgumentScore(argument,expected,binding); }
+        if (!reference && KrtNativeClosureNeedsContext(argument)) {
+            owned=false;eligible=false;
+            if (KrtNativeObjectValue(expected)) { return KrtNativeBoxContextArgumentScore(argument,expected,binding); }
+            return KrtNativeClosureArgumentScore(argument,expected,binding);
+        }
+        if (!reference && KrtNativeBoxContextNeedsType(argument)) { owned=false;eligible=false;return KrtNativeBoxContextArgumentScore(argument,expected,binding); }
+        int64 score=KrtNativeArgumentTypeScore(argument,expected,reference,binding);
+        if(score>=0){KrtAstNode actual=reference?argument.left:argument;
+            KrtNativeAccumulateArgumentRank(actual,expected,reference,ref eligible,ref worst,ref converted,ref distance);}
+        return score;
+    } finally { if (owned) { delete expected; } }
+}
+
+// Ordinary integer values may convert at assignment, return and by-value calls.
+// Reference storage is not a pointer shape; formal ref matching remains exact.
+bool KrtNativePlainIntegerValue(KrtAstNode type) {
+    return type!=null && type.native_bits>0 && type.native_bits<=128 &&
+        type.native_float==0 && !type.native_boolean && !type.native_character &&
+        !type.native_nullable && type.native_type==null && type.native_pointer_depth==0 &&
+        !type.native_void_pointer && !type.native_array && !type.native_string &&
+        type.native_fixed_length==0 && type.native_function_pointer==null &&
+        KrtNativeSemanticStride(type)==0;
+}
+
+// Value conversions never change stored reference/container/function shapes.
+// A local bound through ref still has a primitive value type; formal refs are
+// checked before this predicate is used for arguments.
+bool KrtNativePlainPrimitiveValue(KrtAstNode type) {
+    return type!=null && !type.native_nullable && type.native_type==null &&
+        type.native_pointer_depth==0 && !type.native_void_pointer &&
+        !type.native_array && !type.native_string && type.native_fixed_length==0 &&
+        type.native_function_pointer==null && type.native_element_type==null &&
+        KrtNativeSemanticStride(type)==0 &&
+        (type.native_float==4 || type.native_float==8 ||
+            (type.native_float==0 && type.native_bits>0 && type.native_bits<=128));
+}
+
+int32 KrtNativeIntegerConversion(KrtAstNode expected,KrtAstNode actual) {
+    if(expected.native_bits==actual.native_bits && expected.native_unsigned==actual.native_unsigned){return 0;}
+    if(expected.native_bits>actual.native_bits &&
+        (expected.native_unsigned==actual.native_unsigned || (actual.native_unsigned&&!expected.native_unsigned))){return 1;}
+    return 3;
+}
+
+// Primitive overload ranks follow Re's mangled-token comparison. Ranking
+// logical widths do not change storage, ordinary value conversion or ref ABI.
+bool KrtNativeRankNumeric(KrtAstNode type) {
+    return type!=null && type.native_type==null && type.native_pointer_depth==0 &&
+        !type.native_void_pointer && !type.native_array && !type.native_string &&
+        type.native_fixed_length==0 && type.native_function_pointer==null &&
+        !type.native_nullable && KrtNativeSemanticStride(type)==0 &&
+        (type.native_float==4 || type.native_float==8 ||
+         (type.native_float==0 && type.native_bits>0 && type.native_bits<=128));
+}
+
+// This key is an allocation-free encoding of KrtMangleTypeName equality.
+// char and signed int8 both use 'c'; bool, float32 and float64 are distinct.
+int32 KrtNativePrimitiveMangleKey(KrtAstNode type) {
+    if(type.native_float==4){return -4;}
+    if(type.native_float==8){return -8;}
+    if(type.native_boolean){return -1;}
+    if(type.native_character){return 8;}
+    return type.native_unsigned?256+type.native_bits:type.native_bits;
+}
+
+int32 KrtNativePrimitiveConversion(KrtAstNode expected,KrtAstNode actual,ref int64 distance) {
+    distance=0;
+    if(!KrtNativeRankNumeric(expected)||!KrtNativeRankNumeric(actual)){return -1;}
+    if(KrtNativePrimitiveMangleKey(expected)==KrtNativePrimitiveMangleKey(actual)){return 0;}
+    int32 source_bits=actual.native_float!=0?0:
+        actual.native_boolean?1:actual.native_character?8:actual.native_bits;
+    // Re decodes target suffix 'c' as TOKEN_INT8, including a char formal.
+    // Suffix 'b' stays TOKEN_BOOL, whose KrtTokenIntegerBits value is zero.
+    int32 target_bits=expected.native_float!=0||expected.native_boolean?0:
+        expected.native_character?8:expected.native_bits;
+    int32 conversion=3;
+    if(source_bits>0&&target_bits>0){
+        bool source_unsigned=actual.native_unsigned||actual.native_boolean||actual.native_character;
+        bool target_unsigned=!expected.native_character&&expected.native_unsigned;
+        if((source_unsigned==target_unsigned&&target_bits>=source_bits)||
+            (source_unsigned&&!target_unsigned&&target_bits>source_bits)){conversion=1;}
+        int32 delta=target_bits-source_bits;if(delta<0){delta=-delta;}
+        distance=delta;
+    }else if(actual.native_float==4&&expected.native_float==8){conversion=1;}
+    else if(source_bits>0&&(expected.native_float==4||expected.native_float==8)){conversion=2;}
+    return conversion;
+}
+
+void KrtNativeAccumulateArgumentRank(KrtAstNode actual,KrtAstNode expected,bool reference,
+    ref bool eligible,ref int32 worst,ref int32 converted,ref int64 distance) {
+    if(reference){return;}
+    if(actual.kind==KrtAstKind.Null || actual.kind==KrtAstKind.ArrayLiteral){eligible=false;return;}
+    int32 conversion=0;int64 delta=0;
+    if(KrtNativeRankNumeric(expected)&&KrtNativeRankNumeric(actual)) {
+        conversion=KrtNativePrimitiveConversion(expected,actual,ref delta);
+        if(conversion<0){eligible=false;return;}
+    }else if(KrtNativeObjectValue(expected)&&KrtNativePlainPrimitiveValue(actual)&&
+        KrtNativeObjectConversion(expected,actual)){
+        // Re ranks a primitive-to-object parameter as an ordinary conversion
+        // without integer width distance. Keep the complete candidate group on
+        // the same tuple rule when this accepted boxing conversion is present.
+        conversion=3;
+    }else{
+        // A Member stores its address width in native_width. Compare a private
+        // normalized type view, leaving the shared expression untouched.
+        bool equal=false;
+        if(actual.kind==KrtAstKind.Member){
+            KrtAstNode view=KrtAstMake(KrtAstKind.Type,actual.start,actual.length);
+            try {
+                KrtNativeCopyType(view,actual); equal=KrtNativeTypeEqual(expected,view);
+            } finally { delete view; }
+        }else{equal=KrtNativeTypeEqual(expected,actual);}
+        // Nominal, boxing and other coercions retain the original group rule,
+        // including class/interface ancestry distance.
+        if(!equal){eligible=false;return;}
+    }
+    if(conversion>worst){worst=conversion;}
+    if(conversion!=0){converted=converted+1;}
+    distance=distance+delta;
+}
+
+bool KrtNativeOverloadRankBetter(int32 worst,int32 converted,int64 distance,
+    int32 best_worst,int32 best_converted,int64 best_distance) {
+    if(worst!=best_worst){return worst<best_worst;}
+    if(converted!=best_converted){return converted<best_converted;}
+    return distance<best_distance;
+}
+
+bool KrtNativeOverloadRankEqual(int32 worst,int32 converted,int64 distance,
+    int32 best_worst,int32 best_converted,int64 best_distance) {
+    return worst==best_worst&&converted==best_converted&&distance==best_distance;
+}
+
+// Re prepends declarations to a class scope, then keeps the first equally
+// ranked candidate. Our function index appends declarations, so an eligible
+// local class group keeps its last equal candidate. Other registries keep the
+// existing ambiguity rule until their registration order is established.
+bool KrtNativeClassPrimitiveCandidate(KrtAstNode candidate,KrtAstNode owner,
+    KrtAstNode first,int32 arguments,bool primitive) {
+    if(!(primitive && arguments>0 && candidate!=null && owner!=null &&
+        owner.value==1 && candidate.native_owner==owner &&
+        !owner.native_imported && owner.native_generic_parameters==null &&
+        owner.native_generic_origin==null && owner.native_type_arguments==null &&
+        !candidate.native_imported && !candidate.native_external_constructor &&
+        !candidate.syntax_foreign_c && candidate.op!=220 && candidate.native_generic_parameters==null &&
+        candidate.native_generic_origin==null && candidate.native_constructor_origin==null &&
+        (first==null || first.native_static==candidate.native_static))){return false;}
+    KrtAstNode context=owner.native_context;
+    while(context!=null){
+        if(context.native_generic_parameters!=null || context.native_generic_origin!=null ||
+            context.native_type_arguments!=null || context.native_imported){return false;}
+        context=context.native_context;
+    }
+    return true;
+}
+
+// A same-mangle declaration is a duplicate, not a legal overload tie. This
+// conservative check runs only on otherwise eligible equal-rank class ties.
+// In particular char and int8 share Re's 'c' suffix. Do not let a declaration
+// collision become accepted merely because lookup now preserves Re's order.
+bool KrtNativeClassPrimitiveSignatureCollision(KrtAstNode candidate,KrtNativeBinding binding) {
+    KrtAstNode previous=binding.module.left;
+    int32 extra=candidate.native_static?0:1;
+    while(previous!=null && previous!=candidate){
+        if(previous.native_owner==candidate.native_owner &&
+            previous.native_static==candidate.native_static &&
+            previous.parameter_count==candidate.parameter_count &&
+            previous.native_generic_parameters==null && previous.native_generic_origin==null &&
+            previous.native_constructor_origin==null && !previous.native_imported &&
+            !previous.syntax_foreign_c &&
+            KrtSemanticSameName(binding.source,previous.name_start,previous.name_length,
+                candidate.name_start,candidate.name_length)){
+            bool same=true;int32 index=extra;
+            while(index<candidate.parameter_count && same){
+                if(previous.parameter_refs[index] || candidate.parameter_refs[index]){same=false;}
+                else{
+                    KrtAstNode a=KrtAstMake(KrtAstKind.Type,previous.start,0);
+                    KrtAstNode b=KrtAstMake(KrtAstKind.Type,candidate.start,0);
+                    int32 saved_error=binding.module.native_error;
+                    bool resolved=KrtNativeSignatureType(a,previous,index,binding.module,binding.source) &&
+                        KrtNativeSignatureType(b,candidate,index,binding.module,binding.source);
+                    binding.module.native_error=saved_error;
+                    if(!resolved){return true;}
+                    same=KrtNativeRankNumeric(a) && KrtNativeRankNumeric(b) &&
+                        KrtNativePrimitiveMangleKey(a)==KrtNativePrimitiveMangleKey(b);
+                }
+                index=index+1;
+            }
+            if(same){return true;}
+        }
+        previous=previous.next;
+    }
+    return false;
+}
+
+// Ordinary overloads and context-selected bound method groups share argument,
+// receiver, boxing, dispatch and return-value rules after choosing a target.
+bool KrtNativeFinishSelectedCall(KrtAstNode node,KrtAstNode selected,KrtNativeBinding binding,
+    bool explicit_member,bool static_receiver,int64 name_start,int64 name_length) {
+    if (selected.native_owner != null && selected.native_owner.value == 3 && explicit_member &&
+        KrtNativeAggregateKind(node.left.left)) {
+        KrtAstNode requirement = selected.native_generic_origin != null ? selected.native_generic_origin : selected;
+        KrtAstNode implementation = KrtNativeFindInterfaceImplementation(node.left.left.native_type,requirement,binding.module,binding.source);
+        if (implementation == null || implementation.native_abstract) { return KrtNativeBindingError(binding,node); }
+        if (selected.native_generic_origin != null) {
+            implementation = KrtNativeInstantiateFunction(implementation,selected.native_type_arguments,binding.module);
+            if (implementation == null) { return KrtNativeBindingError(binding,node); }
+        }
+        selected = implementation;
+    }
+    if (selected.native_owner != null && selected.native_owner.value == 1 && explicit_member &&
+        !static_receiver && !KrtNativeLegacyClassCompatible(KrtNativeRuntimeDeclaredShape(selected.native_owner),node.left.left)) {
+        binding.module.native_error = 17; return KrtNativeBindingError(binding,node);
+    }
+    if (selected.native_owner != null && selected.native_owner.value == 3 && explicit_member &&
+        KrtNativeAggregateKind(node.left.left)) {
+        KrtAstNode receiver = KrtAstMake(KrtAstKind.Cast,node.left.left.start,node.left.left.length);
+        receiver.op = 249; receiver.left = node.left.left;
+        KrtNativeCopyType(receiver,KrtNativeRuntimeDeclaredShape(selected.native_owner));
+        if (!KrtNativeBindBoxCast(receiver,binding)) { return false; }
+        node.left.left = receiver;
+    }
+    node.native_target = selected;
+    if (explicit_member && !static_receiver && selected.native_owner == null) {
+        KrtAstNode receiver_argument=KrtNativeExtensionReceiverArgument(node.left.left,selected);
+        if(receiver_argument==null){return KrtNativeBindingError(binding,node.left.left);}
+        node.left.left=receiver_argument;
+        if(!selected.parameter_refs[0]){
+            KrtAstNode receiver_type=KrtAstMake(KrtAstKind.Type,receiver_argument.start,0);
+            if(!KrtNativeSignatureType(receiver_type,selected,0,binding.module,binding.source)){return KrtNativeBindingError(binding,node);}
+            if(KrtNativeInlineValue(receiver_type)){
+                receiver_argument.native_argument_frame_offset=KrtNativeReserveFrame(binding,receiver_type);
+                if(receiver_argument.native_argument_frame_offset<0){return KrtNativeBindingError(binding,receiver_argument);}
+            }
+        }
+    }
+    int32 argument_index = selected.parameter_count - node.parameter_count;
+    if (!KrtNativeCommitArguments(node, selected, argument_index, binding)) { return false; }
+    if (!KrtNativeContextArguments(node.right, selected, argument_index, binding)) { return false; }
+    KrtAstNode result_type = KrtAstMake(KrtAstKind.Type, node.start, node.length);
+    if (!KrtNativeSignatureType(result_type,selected,-1,binding.module,binding.source)) { return KrtNativeBindingError(binding, node); }
+    KrtNativeCopyType(node, result_type);
+    if (!KrtNativeCheckValueAccess(node,binding)) { return false; }
+    if (!KrtNativeBindAggregateFrame(node,binding)) { return false; }
+    if (explicit_member) { node.left.native_static = static_receiver || (selected.native_owner != null && selected.native_static); }
+    else if (selected.native_owner != null && !selected.native_static) {
+        KrtAstNode callee = KrtAstMake(KrtAstKind.Member, node.left.start, node.left.length);
+        callee.name_start = name_start; callee.name_length = name_length; callee.left = KrtNativeThis(binding, node.start);
+        if (callee.left == null) { return false; }
+        node.left = callee;
+    }
+    if (selected.native_owner != null && selected.native_owner.value == 2 && !selected.native_static && node.left.kind == KrtAstKind.Member) {
+        KrtAstNode receiver = node.left.left;
+        if (!KrtNativeIsLvalue(receiver)) {
+            node.native_receiver_frame_offset = KrtNativeReserveFrame(binding,receiver);
+            if (node.native_receiver_frame_offset < 0) { return KrtNativeBindingError(binding,node); }
+        }
+    }
+    return KrtNativeBindDispatchCall(node, binding);
+}
+
+// Use the same lexical, inherited-field and import-aware global lookup as
+// expression binding. This runs in source order before any apparent local is
+// published, and preserves unknown/forward type declarations.
+bool KrtNativeAmbiguousValuePrefix(KrtAstNode node,KrtNativeBinding binding){
+    if(node==null){return false;}
+    if(node.kind==KrtAstKind.Binary){return KrtNativeAmbiguousValuePrefix(node.left,binding);}
+    if(node.kind==KrtAstKind.Identifier){
+        if(KrtNativeFindName(binding,node.start,node.length)!=null){return true;}
+        if(binding.unit.native_owner!=null&&
+            KrtNativeFieldOwner(binding.unit.native_owner,binding.source,node.start,node.length)!=null){return true;}
+        return KrtNativeFindGlobal(binding,node.start,node.length)!=null;
+    }
+    if(node.kind==KrtAstKind.Member){
+        if(KrtNativeAmbiguousValuePrefix(node.left,binding)||KrtNativeFindGlobalExpression(node,binding)!=null){return true;}
+        KrtAstNode owner=KrtNativeExpressionTypeName(node.left,binding);
+        return owner!=null&&KrtNativeFieldOwner(owner,binding.source,node.name_start,node.name_length)!=null;
+    }
+    return false;
+}
+
+// Validation uses private name buckets. The module's live lookup index and
+// sibling links retain their original state and declaration order.
+KrtNativeFunctionEntry KrtSemanticNameCandidatesAfter(KrtAstNode index_unit,KrtAstNode declaration,int64 source){
+    KrtNativeFunctionEntry entry=KrtNativeFunctionCandidates(index_unit,source,declaration.name_start,declaration.name_length);
+    while(entry!=null&&entry.declaration!=declaration){entry=entry.next;}
+    return entry==null?null:entry.next;
+}
+
+bool KrtSemanticValidateFunctionNamesIndexed(KrtAstNode unit, int64 source,KrtAstNode types,KrtAstNode functions) {
+    if (unit == null || unit.kind != KrtAstKind.Program) { return false; }
+    KrtAstNode declaration = unit.declarations;
+    while (declaration != null) {
+        KrtNativeFunctionEntry type_entry=KrtSemanticNameCandidatesAfter(types,declaration,source);
+        KrtAstNode other_type=type_entry==null?null:type_entry.declaration;
+        while (other_type != null) {
+            if (declaration.native_generic_origin == null && other_type.native_generic_origin == null &&
+                KrtNativeNestedDefinitionEqual(declaration.native_owner,other_type.native_owner,source) && KrtNativeGenericArity(declaration) == KrtNativeGenericArity(other_type) && !KrtNativeAccessSeparateFiles(declaration,other_type) && KrtScopeEqual(declaration.native_scope, other_type.native_scope, source) &&
+                KrtSemanticSameName(source, declaration.name_start, declaration.name_length, other_type.name_start, other_type.name_length)) { return false; }
+            type_entry=KrtNativeFunctionCandidateNext(type_entry,types,source);
+            other_type=type_entry==null?null:type_entry.declaration;
+        }
+        declaration = declaration.next;
+    }
+    KrtAstNode current = unit.left;
+    while (current != null) {
+        KrtNativeFunctionEntry entry=KrtSemanticNameCandidatesAfter(functions,current,source);
+        KrtAstNode other=entry==null?null:entry.declaration;
+        while (other != null) {
+            if (current.native_owner == other.native_owner && KrtNativeGenericArity(current) == KrtNativeGenericArity(other) && !KrtNativeAccessSeparateFiles(current,other) && KrtScopeEqual(current.native_scope, other.native_scope, source) && current.parameter_count == other.parameter_count &&
+                KrtSemanticSameName(source, current.name_start, current.name_length, other.name_start, other.name_length)) {
+                if (current.native_generic_parameters != null) {
+                    if (KrtNativeOpenMethodSignatureEqual(current,other,unit,source,false)) { return false; }
+                    entry=KrtNativeFunctionCandidateNext(entry,functions,source);
+                    other=entry==null?null:entry.declaration; continue;
+                }
+                bool same = true; int32 index = 0;
+                while (index < current.parameter_count) {
+                    if (current.parameter_refs[index] != other.parameter_refs[index] || !KrtSemanticSameName(source,
+                        current.parameter_type_starts[index], current.parameter_type_lengths[index], other.parameter_type_starts[index], other.parameter_type_lengths[index])) { same = false; }
+                    index = index + 1;
+                }
+                if (same) { return false; }
+            }
+            entry=KrtNativeFunctionCandidateNext(entry,functions,source);
+            other=entry==null?null:entry.declaration;
+        }
+        current = current.next;
+    }
+    return true;
+}
+
+bool KrtSemanticValidateFunctionNamesLinear(KrtAstNode unit, int64 source) {
+    if (unit == null || unit.kind != KrtAstKind.Program) { return false; }
+    KrtAstNode declaration = unit.declarations;
+    while (declaration != null) {
+        KrtAstNode other_type = declaration.next;
+        while (other_type != null) {
+            if (declaration.native_generic_origin == null && other_type.native_generic_origin == null &&
+                KrtNativeNestedDefinitionEqual(declaration.native_owner,other_type.native_owner,source) && KrtNativeGenericArity(declaration) == KrtNativeGenericArity(other_type) && !KrtNativeAccessSeparateFiles(declaration,other_type) && KrtScopeEqual(declaration.native_scope, other_type.native_scope, source) &&
+                KrtSemanticSameName(source, declaration.name_start, declaration.name_length, other_type.name_start, other_type.name_length)) { return false; }
+            other_type = other_type.next;
+        }
+        declaration = declaration.next;
+    }
+    KrtAstNode current = unit.left;
+    while (current != null) {
+        KrtAstNode other = current.next;
+        while (other != null) {
+            if (current.native_owner == other.native_owner && KrtNativeGenericArity(current) == KrtNativeGenericArity(other) && !KrtNativeAccessSeparateFiles(current,other) && KrtScopeEqual(current.native_scope, other.native_scope, source) && current.parameter_count == other.parameter_count &&
+                KrtSemanticSameName(source, current.name_start, current.name_length, other.name_start, other.name_length)) {
+                if (current.native_generic_parameters != null) {
+                    if (KrtNativeOpenMethodSignatureEqual(current,other,unit,source,false)) { return false; }
+                    other = other.next; continue;
+                }
+                bool same = true; int32 index = 0;
+                while (index < current.parameter_count) {
+                    if (current.parameter_refs[index] != other.parameter_refs[index] || !KrtSemanticSameName(source,
+                        current.parameter_type_starts[index], current.parameter_type_lengths[index], other.parameter_type_starts[index], other.parameter_type_lengths[index])) { same = false; }
+                    index = index + 1;
+                }
+                if (same) { return false; }
+            }
+            other = other.next;
+        }
+        current = current.next;
     }
     return true;
 }

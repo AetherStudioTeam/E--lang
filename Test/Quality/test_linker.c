@@ -8,7 +8,9 @@ static void check_buffer(void) {
     assert(ark_backend_align_up(17, 3) == 18);
     assert(ark_backend_align_up(18, 3) == 18);
     assert(ark_backend_align_up(UINT64_MAX - 2, 8) == UINT64_MAX);
-    assert(ark_backend_align_up_32(UINT32_MAX - 2, 8) == UINT32_MAX);
+    uint32_t aligned = 0;
+    assert(ark_backend_align_up_32(UINT32_MAX - 2, 8, &aligned) != 0);
+    assert(ark_backend_align_up_32(17, 8, &aligned) == 0 && aligned == 24);
     assert(ark_backend_align_up(UINT64_MAX, 1) == UINT64_MAX);
     ArkBuffer* buffer = ark_buffer_create(4, 0x1000);
     assert(buffer);
@@ -74,14 +76,14 @@ static void check_imports(void) {
 }
 
 static void check_kro(const char* filename) {
-    KROWriter* writer = kro_writer_create();
+    KROWriter* writer = kro_writer_create(KRO_ARCH_X86_64);
     assert(writer);
     uint8_t byte = 0xcc;
     kro_write_code(writer, &byte, 1);
     kro_write_data(writer, &byte, 1);
     assert(kro_write_code_aligned(writer, &byte, 1, 256) == 256);
     assert(kro_write_data_aligned(writer, &byte, 1, 32) == 32);
-    assert(kro_write_code(writer, &byte, UINT32_MAX) == 0);
+
     assert(kro_get_code_offset(writer) == 257);
     kro_set_code_offset(writer, 1);
     kro_write_code(writer, &byte, 1);
@@ -89,8 +91,7 @@ static void check_kro(const char* filename) {
     assert(kro_get_code_offset(writer) == 257);
     assert(kro_write_data_aligned(writer, &byte, 1, 3) == 0);
     assert(kro_get_data_offset(writer) == 33);
-    kro_set_code_offset(writer, UINT32_MAX);
-    assert(kro_get_code_offset(writer) == 257);
+
     assert(kro_reserve_bss(writer, 1, 0));
     assert(kro_reserve_bss(writer, 1, 6));
     assert(!kro_reserve_bss(writer, 1, 32));
@@ -108,6 +109,34 @@ static void check_kro(const char* filename) {
     }
     assert(fgetc(file) == byte);
     fclose(file);
+
+    // Writer errors are sticky. An invalid write must prevent publication.
+    assert(kro_write_code(writer, &byte, UINT32_MAX) == 0);
+    kro_set_code_offset(writer, UINT32_MAX);
+    assert(kro_get_code_offset(writer) == 257);
+    assert(!kro_write_file(writer, filename));
+    kro_writer_destroy(writer);
+}
+
+static void check_writer_symbols(void) {
+    KROWriter* writer = kro_writer_create(KRO_ARCH_X86_64);
+    assert(writer);
+    int first = kro_add_undefined_symbol(writer, "first");
+    assert(first == 0 && kro_find_symbol(writer, "missing") == -1);
+    char name[128];
+    for (int i = 1; i <= 8192; ++i) {
+        snprintf(name, sizeof(name), "repeated-prefix-name-%06d", i);
+        int ordinal = i % 2 ? kro_add_import_symbol(writer, name, "m.dll")
+                            : kro_add_symbol(writer, name, KRO_SYM_FUNC, KRO_BIND_GLOBAL, KRO_SEC_TEXT, i);
+        assert(ordinal == i && kro_find_symbol(writer, name) == i);
+        assert(kro_find_symbol(writer, "missing") == -1);
+    }
+    assert(kro_add_import_symbol(writer, "first", "other.dll") == 8193);
+    assert(kro_find_symbol(writer, "first") == first);
+    for (int i = 8192; i >= 1; --i) {
+        snprintf(name, sizeof(name), "repeated-prefix-name-%06d", i);
+        assert(kro_find_symbol(writer, name) == i);
+    }
     kro_writer_destroy(writer);
 }
 
@@ -115,6 +144,7 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     check_buffer();
     check_imports();
+    check_writer_symbols();
     check_kro(argv[1]);
     puts("buffer reuse, PE import tables and KRO alignment checks passed");
     return 0;

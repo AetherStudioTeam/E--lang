@@ -1,0 +1,50 @@
+// A small aligned frame fits the sign-extended imm8 form on either platform.
+// Larger frames still use the platform allocator, including Windows probing.
+// Keep ordinary optimized function entries on a sixteen-byte boundary. Record
+// function and relocation offsets after padding; debug/O0 layouts stay exact.
+// Long runs of one-byte NOPs cost decoder slots on a fall-through loop entry.
+// The x86-64 multi-byte NOP forms preserve registers and flags without reading
+// the apparent memory operand. At most two instructions cover 0..15 bytes.
+bool KrtKroSsaPadding(KrtKroObject output,ref int32 pc,int32 bytes){
+    if(bytes==1){return KrtKroNativeByte(output,ref pc,144);}
+    if(bytes==2){return KrtKroNativeCode(output,ref pc,0x9066,2);}
+    if(bytes==3){return KrtKroNativeCode(output,ref pc,0x1f0f,3);}
+    if(bytes==4){return KrtKroNativeCode(output,ref pc,0x401f0f,4);}
+    if(bytes==5){return KrtKroNativeCode(output,ref pc,0x441f0f,5);}
+    if(bytes==6){return KrtKroNativeCode(output,ref pc,0x441f0f66,6);}
+    if(bytes==7){return KrtKroNativeCode(output,ref pc,0x801f0f,7);}
+    if(bytes==8){return KrtKroNativeCode(output,ref pc,0x841f0f,8);}
+    return bytes==9&&KrtKroNativeByte(output,ref pc,102)&&KrtKroNativeCode(output,ref pc,0x841f0f,8);
+}
+
+bool KrtKroSsaFunctionAlign(KrtKroObject output,ref int32 pc){
+    if(KrtDriverOptimization<2||KrtDriverDebug){return true;}
+    int32 remaining=(16-(pc&15))&15;
+    while(remaining>0){int32 bytes=remaining>9?9:remaining;
+        if(!KrtKroSsaPadding(output,ref pc,bytes)){return false;}remaining-=bytes;}
+    return true;
+}
+
+bool KrtKroSsaFrameAllocate(KrtKroObject output,ref int32 pc,int32 frame){
+    if(KrtDriverOptimization>0&&!KrtDriverDebug&&frame>=0&&frame<=127){
+        return frame==0||(KrtKroNativeCode(output,ref pc,0xec8348,3)&&KrtKroNativeByte(output,ref pc,frame));
+    }
+    return KrtKroPlatformStackAllocate(output,ref pc,frame);
+}
+
+// Direct SSA calls place already evaluated arguments without frame scratch.
+// Keep the complete three-bank save area, and omit only scratch which no
+// instruction in this function can address. Complex ABI paths retain their
+// established frame layout, including every indirect/foreign call override.
+bool KrtKroSsaCompactFrame(KrtSsaModule ssa,KrtForeignModulePlan foreign_plans,
+    int32 function_index,int32 stack_capacity,int32 arena_bytes,int64 wide_bytes){
+    if(KrtDriverOptimization<=0||KrtDriverDebug||ssa.handlers[function_index]||
+        foreign_plans.functions[function_index]!=null||stack_capacity!=0||arena_bytes!=0||wide_bytes!=0){return false;}
+    int32 value=ssa.starts[function_index];
+    while(value<ssa.ends[function_index]){
+        int32 op=ssa.ops[value];
+        if(op==46||(op>=60&&op<=69)||(op==19&&KrtForeignInstructionPlan(foreign_plans,ssa,value)!=null)){return false;}
+        value++;
+    }
+    return true;
+}

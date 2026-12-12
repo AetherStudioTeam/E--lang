@@ -145,7 +145,7 @@ static ASTNode* parser_parse_function_declaration(Parser* parser) {
             is_array_param = 1;
         }
 
-        if (parser->current_token.type != TOKEN_IDENTIFIER) {
+        if (parser->current_token.type != TOKEN_IDENTIFIER && parser->current_token.type != TOKEN_OBJECT) {
             return NULL;
         }
 
@@ -290,7 +290,7 @@ static ASTNode* parser_parse_variable_declaration(Parser* parser) {
     }
 
     char* name = NULL;
-    if (parser->current_token.type == TOKEN_IDENTIFIER) {
+    if (parser->current_token.type == TOKEN_IDENTIFIER || parser->current_token.type == TOKEN_OBJECT) {
         name = KrtParserStrdup(parser, parser->current_token.value);
         parser_advance(parser);
     } else if (parser->current_token.type >= TOKEN_OP_ADDITION && parser->current_token.type <= TOKEN_OP_EXPLICIT) {
@@ -408,7 +408,7 @@ static ASTNode* parser_parse_variable_declaration_with_type(Parser* parser) {
     }
 
     char* name = NULL;
-    if (parser->current_token.type == TOKEN_IDENTIFIER) {
+    if (parser->current_token.type == TOKEN_IDENTIFIER || parser->current_token.type == TOKEN_OBJECT) {
         name = KrtParserStrdup(parser, parser->current_token.value);
         parser_advance(parser);
     } else if (parser->current_token.type >= TOKEN_OP_ADDITION && parser->current_token.type <= TOKEN_OP_EXPLICIT) {
@@ -648,6 +648,11 @@ ASTNode* parser_parse_return_statement(Parser* parser) {
     if (parser->current_token.type != TOKEN_SEMICOLON && parser->current_token.type != TOKEN_RIGHT_BRACE &&
         parser->current_token.type != TOKEN_EOF) {
         value = parser_parse_expression(parser);
+    }
+    /* A return can also be the body of a case or an unbraced if. Those
+     * callers need to see the following case/default/else immediately. */
+    if (parser->current_token.type == TOKEN_SEMICOLON) {
+        parser_advance(parser);
     }
 
     ASTNode* node = KrtParserCreateNode(parser, AST_RETURN_STATEMENT, line, col);
@@ -1513,6 +1518,18 @@ ASTNode* parser_parse_statement(Parser* parser) {
     case TOKEN_RETURN:
         return parser_parse_return_statement(parser);
 
+    case TOKEN_DELETE: {
+        parser_advance(parser);
+        ASTNode* value = parser_parse_expression(parser);
+        if (!value || parser->current_token.type != TOKEN_SEMICOLON) {
+            return KrtParserFail(parser, token.line, token.column, "expected delete expression followed by ';'");
+        }
+        parser_advance(parser);
+        ASTNode* node = KRT_PARSER_CREATE_NODE(AST_DELETE_STATEMENT, token.line, token.column);
+        node->data.delete_stmt.value = value;
+        return node;
+    }
+
     case TOKEN_BREAK: {
         int line = parser->current_token.line;
         int col = parser->current_token.column;
@@ -1728,7 +1745,7 @@ ASTNode* parser_parse_statement(Parser* parser) {
             }
         }
 
-        if (next_token.type == TOKEN_IDENTIFIER) {
+        if (next_token.type == TOKEN_IDENTIFIER || next_token.type == TOKEN_OBJECT) {
             third_token = lexer_peek_nth_token(parser->lexer, 2);
 
             if (third_token.type == TOKEN_LEFT_PAREN) {

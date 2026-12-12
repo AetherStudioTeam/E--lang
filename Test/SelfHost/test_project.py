@@ -242,7 +242,8 @@ class ProjectIntegrationTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<2I', data, 64 + header[4] + metadata[1]), (0x33444f4d, 3))
         self.assertIn(b'extern int64 add(', data)
         self.assertIn(b'extern int64 twice(', data)
-        self.assertEqual(data[64], 0x55)  # Function prologue, no executable startup.
+        # Optimized leaf functions may omit the frame pointer. The first
+        # callable symbol must begin at byte zero without executable startup.
         entries = {}
         for name, symbol in symbols:
             if symbol[3] != 1:
@@ -251,6 +252,7 @@ class ProjectIntegrationTests(unittest.TestCase):
             self.assertGreater(symbol[2], 0)
             self.assertEqual(symbol[3:6], (1, 1, 1))
         self.assertEqual(set(entries), {'_KRT1$add$i64;i64;$i64', '_KRT1$twice$i64;$i64'})
+        self.assertEqual(min(entries.values()), 0)
         entries = {name.split('$')[1]: offset for name, offset in entries.items()}
         code = "import mmap,ctypes; b=bytes.fromhex(%r); m=mmap.mmap(-1,len(b),prot=7); m.write(b); p=ctypes.addressof(ctypes.c_char.from_buffer(m)); add=ctypes.CFUNCTYPE(ctypes.c_longlong,ctypes.c_longlong,ctypes.c_longlong)(p+%d); twice=ctypes.CFUNCTYPE(ctypes.c_longlong,ctypes.c_longlong)(p+%d); assert add(19,23)==42; assert twice(21)==42" % (data[64:64 + header[4]].hex(), entries['add'], entries['twice'])
         result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=10)

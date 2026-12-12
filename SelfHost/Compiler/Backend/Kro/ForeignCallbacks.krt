@@ -1,0 +1,83 @@
+// Every complete signature owns a C adapter; every registered environment gets
+// a separate runtime RX stub. The callable itself keeps Kairote's closure ABI.
+class KrtForeignCallbackSignature {
+    public KrtAstNode signature;public KrtAstNode entry;public KrtForeignCallPlan plan;
+    public int32 index;public int32 offset;public int32 arena;public KrtLinkName identity;
+    public KrtForeignCallbackSignature next;
+}
+
+KrtForeignCallbackSignature KrtForeignCallbackRegister(KrtAstNode signature,KrtNativeModule module){
+    KrtAstNode shape=KrtAstMake(KrtAstKind.Type,signature.start,0);shape.native_function_pointer=signature;
+    KrtLinkName identity=KrtLinkNameNew();KrtLinkType(identity,shape,module.source,0);if(!identity.valid){return null;}
+    KrtForeignCallbackSignature record=module.foreign_callbacks;KrtForeignCallbackSignature tail=null;
+    while(record!=null){if(KrtLinkNamesEqual(record.identity,identity)){return record;}tail=record;record=record.next;}
+    record=new KrtForeignCallbackSignature();record.signature=signature;record.identity=identity;record.index=module.foreign_callback_count;module.foreign_callback_count=module.foreign_callback_count+1;
+    if(tail==null){module.foreign_callbacks=record;}else{tail.next=record;}
+    KrtForeignShape[] arguments=new KrtForeignShape[signature.parameter_count];KrtAstNode parameter=signature.declarations;
+    record.entry=KrtAstMake(KrtAstKind.Function,signature.start,0);record.entry.parameter_count=signature.parameter_count;
+    KrtAstNode entry_tail=null;int32 index=0;
+    while(index<signature.parameter_count){
+        if(parameter==null){return null;}arguments[index]=KrtForeignShapeFromType(parameter,0);
+        KrtAstNode entry_parameter=KrtAstMake(KrtAstKind.Variable,parameter.start,0);KrtNativeCopyType(entry_parameter,parameter);entry_parameter.native_ref=parameter.native_ref;
+        if(KrtForeignInline(arguments[index])){record.arena=KrtForeignAlign(record.arena,arguments[index].alignment);entry_parameter.native_frame_offset=record.arena;record.arena=record.arena+arguments[index].size;}
+        if(entry_tail==null){record.entry.declarations=entry_parameter;}else{entry_tail.next=entry_parameter;}entry_tail=entry_parameter;
+        parameter=parameter.next;index++;
+    }
+    KrtForeignShape result=signature.native_readonly?KrtForeignScalar(0,0,1):KrtForeignShapeFromType(signature.native_type,0);
+    record.plan=KrtForeignPlan(arguments,signature.parameter_count,result,KrtDriverPlatformTarget==1?KrtForeignAbi.Windows:KrtForeignAbi.SystemV,false,signature.parameter_count);
+    if(!record.plan.ok){return null;}record.entry.native_hidden_result_slot=signature.parameter_count;record.arena=KrtForeignAlign(record.arena,16);return record;
+}
+
+bool KrtNativeLowerForeignCallbackCreate(KrtAstNode expression,KrtAstNode ast,KrtNativeModule module,int64 source){
+    if(expression.right==null||expression.right.next!=null||expression.right.native_function_pointer==null){return false;}
+    KrtForeignCallbackSignature record=KrtForeignCallbackRegister(expression.right.native_function_pointer,module);
+    int32 helper=KrtManagedRuntimeFindFunction(module,"__KrtForeignCreate");
+    return record!=null&&helper>=0&&KrtNativeLowerExpression(expression.right,ast,module,source)&&KrtNativeEmit(module,(int32)KrtNativeOp.CallbackAddress,record.index,0)>=0&&KrtNativeEmit(module,(int32)KrtNativeOp.Call,helper,2)>=0;
+}
+
+bool KrtForeignCallbackEmit(KrtNativeModule module,KrtKroObject output,ref int32 pc,KrtForeignCallbackSignature record){
+    KrtForeignCallPlan plan=record.plan;int32 parameters=plan.parameter_count;
+    bool inline_result=KrtForeignInline(plan.result.shape);int32 arity=parameters+(inline_result?1:0);
+    int32 context=parameters+1;int32 saved=context+1;int32 handler=saved+5;int32 scratch=handler+6;
+    int32 capacity=arity>6?arity-6:0;int32 bank=scratch+capacity+7;
+    int32 result_size=inline_result?KrtForeignAlign(plan.result.shape.size,16):0;
+    int32 frame=KrtForeignAlign((bank+40)*8+record.arena+result_size,16);
+    if(frame<0){return false;}record.offset=pc;
+    // The callable is indirect and may collect through arbitrary user code.
+    // Clear unused adapter storage before saving any incoming ABI values.
+    if(!KrtKroNativeCode(output,ref pc,0xe5894855,4)||!KrtKroPlatformStackAllocate(output,ref pc,frame)||
+        !KrtKroNativeGcClearFrame(output,ref pc,frame)||!KrtForeignMemory(output,ref pc,true,10,5,-8*(context+1))){return false;}
+    int32 register_index=0;
+    while(register_index<5){int32 reg=register_index==0?3:register_index+11;
+        if(!KrtForeignMemory(output,ref pc,true,reg,5,-8*(saved+register_index+1))){return false;}register_index++;}
+    if(!KrtForeignEntrySave(output,ref pc,plan,bank)||!KrtForeignEntryParameters(output,ref pc,plan,record.entry,frame,bank,-frame+record.arena,parameters+1)||
+       !KrtKroNativeCode(output,ref pc,0xff3145,3)||!KrtForeignMemory(output,ref pc,false,10,5,-8*(context+1))||!KrtKroNativeCode(output,ref pc,0x2042ff49f0,5)||!KrtKroNativeTryEnter(output,ref pc,handler)){return false;}
+    int32 catch_patch=pc;if(!KrtKroNativeU32(output,ref pc,0)||!KrtKroNativeTryFinish(output,ref pc)){return false;}
+    int32 thread_helper=KrtManagedRuntimeFindFunction(module,"__KrtManagedThreadState");
+    if(thread_helper<0||!KrtKroNativeByte(output,ref pc,232)||!KrtKroNativeU32(output,ref pc,module.function_offsets[thread_helper]-pc-4)){return false;}
+    if(!KrtForeignFrameRead(output,ref pc,context)||!KrtKroNativeMemoryLoad(output,ref pc,8)||!KrtKroNativeByte(output,ref pc,80)){return false;}
+    if(inline_result&&!KrtKroNativeFrameLoad(output,ref pc,parameters)){return false;}
+    int32 index=0;while(index<parameters){if(!KrtKroNativeFrameLoad(output,ref pc,index)){return false;}index++;}
+    int32 previous_capacity=output.native_stack_arg_capacity;output.native_stack_arg_capacity=capacity;
+    bool called=KrtKroNativeIndirectCall(output,ref pc,arity,scratch);output.native_stack_arg_capacity=previous_capacity;
+    if(!called||!KrtKroNativeByte(output,ref pc,88)||!KrtKroNativeTryLeave(output,ref pc,handler)||!KrtKroNativeByte(output,ref pc,233)){return false;}
+    int32 return_patch=pc;int32 error_helper=KrtManagedRuntimeFindFunction(module,"__KrtForeignSetError");
+    if(error_helper<0||!KrtKroNativeU32(output,ref pc,0)||!KrtKroEmitTextU32(output,catch_patch,pc-catch_patch-4)||!KrtKroNativeTryLeave(output,ref pc,handler)||
+       !KrtForeignMemory(output,ref pc,false,7,5,-8*(context+1))||!KrtForeignFrameRead(output,ref pc,handler+2)||!KrtForeignMove(output,ref pc,6,0)||
+       !KrtForeignFrameRead(output,ref pc,handler+1)||!KrtForeignMove(output,ref pc,2,0)||!KrtKroNativeByte(output,ref pc,232)||
+       !KrtKroNativeU32(output,ref pc,module.function_offsets[error_helper]-pc-4)){return false;}
+    if(inline_result){if(!KrtKroNativeFrameLoad(output,ref pc,parameters)||!KrtKroNativeAggregateZero(output,ref pc,plan.result.shape.size,plan.result.shape.alignment)||!KrtForeignFrameRead(output,ref pc,parameters)){return false;}}
+    else if(!KrtKroNativeCode(output,ref pc,0xc031,2)){return false;}
+    if(!KrtKroEmitTextU32(output,return_patch,pc-return_patch-4)||!KrtForeignMemory(output,ref pc,false,10,5,-8*(context+1))||!KrtKroNativeCode(output,ref pc,0x204aff49f0,5)||!KrtForeignEntryReturn(output,ref pc,plan,bank)){return false;}
+    register_index=0;while(register_index<5){int32 reg=register_index==0?3:register_index+11;
+        if(!KrtForeignMemory(output,ref pc,false,reg,5,-8*(saved+register_index+1))){return false;}register_index++;}
+    return KrtKroNativeCode(output,ref pc,0xc35dec8948,5);
+}
+
+bool KrtForeignCallbacksEmit(KrtNativeModule module,KrtKroObject output,ref int32 pc){
+    KrtForeignCallbackSignature record=module.foreign_callbacks;while(record!=null){if(!KrtForeignCallbackEmit(module,output,ref pc,record)){return false;}record=record.next;}return true;
+}
+
+int32 KrtForeignCallbackOffset(KrtNativeModule module,int32 index){
+    KrtForeignCallbackSignature record=module.foreign_callbacks;while(record!=null){if(record.index==index){return record.offset;}record=record.next;}return -1;
+}

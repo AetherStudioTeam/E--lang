@@ -121,6 +121,35 @@ static void check_fatal_allocation(int kind) {
     assert(strstr(message, "[KRT_COMPILE_ERROR] Backend") != NULL);
 }
 
+static void check_pe_base_relocations(void) {
+    ArkResolverSymbol symbol = {.section_index = 0, .defined = 1};
+    ArkSectionRvaMap maps[] = {{.rva = 0x1000, .size = 0x4000}};
+    ArkResolverReloc relocs[] = {
+        {.type = ARK_RELOC_PC32, .offset = 4, .symbol = &symbol},
+        {.type = ARK_RELOC_ABS64, .offset = 0x2010, .symbol = &symbol},
+        {.type = ARK_RELOC_ADDR32, .offset = 0x0204, .symbol = &symbol},
+        {.type = ARK_RELOC_ADDR32, .offset = 0x2044, .symbol = &symbol},
+        {.type = ARK_RELOC_ABS64, .offset = 0x2000, .symbol = &symbol},
+    };
+    ArkBackendInput input = {.section_count = 1, .relocs = relocs, .reloc_count = 1};
+    uint8_t* table = NULL;
+    size_t size = 0;
+    allocation_index = 0;
+    assert(generate_relocation_table(&input, maps, &table, &size) == ARK_LINK_OK);
+    assert(!size && !table && !allocation_index);
+    input.reloc_count = sizeof(relocs) / sizeof(relocs[0]);
+    assert(generate_relocation_table(&input, maps, &table, &size) == ARK_LINK_OK);
+    /* Pages and entries retain input order, with one padding word per
+     * odd-sized group. The initial relative address has no base fixup. */
+    const uint16_t expected[] = {0x3000, 0, 16, 0, 0xa010, 0x3044, 0xa000, 0,
+                                 0x1000, 0, 12, 0, 0x3204, 0};
+    assert(size == sizeof(expected) && !memcmp(table, expected, size));
+    tracking_free(table);
+    relocs[1].offset = UINT32_MAX;
+    assert(generate_relocation_table(&input, maps, &table, &size) == ARK_LINK_ERR_FORMAT);
+    assert(!table && !size && !live_allocations);
+}
+
 static void check_pe_allocation_failures(void) {
     uint8_t code[16] = {0xc3};
     ArkSectionBuffer section = {.data = code,
@@ -173,6 +202,7 @@ int main(void) {
     for (int kind = 0; kind < 3; kind++) {
         check_fatal_allocation(kind);
     }
+    check_pe_base_relocations();
     check_pe_allocation_failures();
     puts("Backend allocation checks passed");
     return 0;

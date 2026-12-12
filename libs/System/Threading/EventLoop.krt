@@ -1,0 +1,34 @@
+using System.Threading.Tasks;
+using System.Threading.AsyncSocket;
+namespace System.Threading;
+
+class EventLoopEntry {public Work task;public EventLoopEntry next;}
+
+/** A cooperative loop owns queue entries; future results remain with callers. */
+public class EventLoop {
+    private EventLoopEntry head;private EventLoopEntry tail;private int32 pending;
+    public void Schedule(Work task){
+        if(task==null){throw (int32)-22;}EventLoopEntry entry=new EventLoopEntry();entry.task=task;
+        if(tail==null){head=entry;}else{tail.next=entry;}tail=entry;pending++;
+    }
+    public int32 Count(){return pending;}
+    /** A tick advances each initially queued task at most once. */
+    public int32 Tick(){
+        int32 budget=pending;int32 visited=0;EventLoopEntry current=head;EventLoopEntry previous=null;
+        while(current!=null&&visited<budget){visited++;
+            bool completed=current.task.IsCompleted()||current.task.Resume();EventLoopEntry next=current.next;
+            if(completed){if(previous==null){head=next;}else{previous.next=next;}
+                if(tail==current){tail=previous;}pending--;delete current;}
+            else{previous=current;}current=next;}
+        return pending;
+    }
+    public void WaitUntil(Work task,int32 idle_timeout){
+        if(task==null||idle_timeout<0){throw (int32)-22;}
+        while(!task.IsCompleted()){Tick();if(!task.IsCompleted()){AsyncSocket.WaitReady(idle_timeout);}}
+    }
+    public void Run(int32 idle_timeout){
+        if(idle_timeout<0){throw (int32)-22;}while(Tick()>0){AsyncSocket.WaitReady(idle_timeout);}
+    }
+    /** Detach borrowed futures without running user cleanup implicitly. */
+    public void Dispose(){while(head!=null){EventLoopEntry next=head.next;delete head;head=next;}tail=null;pending=0;}
+}

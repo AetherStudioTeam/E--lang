@@ -41,7 +41,17 @@ static void* failing_calloc(size_t count, size_t size) {
     return ptr;
 }
 
-static void* failing_realloc(void* ptr, size_t size) {
+static void* failing_malloc(size_t size) {
+    if (++allocation_index == failure_index) {
+        return NULL;
+    }
+    void* ptr = malloc(size);
+    track_allocation(ptr);
+    return ptr;
+}
+
+/* Older sources selected by ARK_ELF_TEST_SOURCE grow buffers with realloc. */
+static inline void* failing_realloc(void* ptr, size_t size) {
     if (++allocation_index == failure_index) {
         return NULL;
     }
@@ -70,6 +80,7 @@ static void tracked_free(void* ptr) {
 }
 
 #define calloc failing_calloc
+#define malloc failing_malloc
 #define realloc failing_realloc
 #define free tracked_free
 #ifndef ARK_ELF_TEST_SOURCE
@@ -77,6 +88,7 @@ static void tracked_free(void* ptr) {
 #endif
 #include ARK_ELF_TEST_SOURCE
 #undef calloc
+#undef malloc
 #undef realloc
 #undef free
 
@@ -95,6 +107,62 @@ static void snapshot(const char* directory, const char* name, const ArkBackendOu
     assert(fclose(file) == 0);
 }
 
+static void check_static_segments(const ArkBackendInput* input, const ArkBackendOutput* output) {
+    const Elf64_Ehdr* header = (const Elf64_Ehdr*)output->data;
+    const Elf64_Phdr* programs = (const Elf64_Phdr*)(output->data + header->e_phoff);
+    const Elf64_Phdr* table = &programs[0];
+    assert(table->p_type == PT_PHDR && table->p_offset == header->e_phoff);
+    assert(table->p_filesz == header->e_phnum * sizeof(*programs));
+    assert(table->p_vaddr == output->image_base + table->p_offset);
+    assert(programs[1].p_type == PT_LOAD && programs[1].p_offset == 0);
+    assert(programs[1].p_vaddr == output->image_base && (programs[1].p_flags & PF_R));
+    assert(programs[1].p_filesz >= table->p_offset + table->p_filesz);
+
+    const Elf64_Phdr* tls = NULL;
+    uint64_t previous_end = 0;
+    for (size_t i = 0; i < header->e_phnum; i++) {
+        const Elf64_Phdr* p = &programs[i];
+        if (p->p_type == PT_TLS) {
+            assert(!tls);
+            tls = p;
+        }
+        if (p->p_type != PT_LOAD) continue;
+        assert(p->p_offset + p->p_filesz <= output->size && p->p_memsz >= p->p_filesz);
+        assert(p->p_vaddr >= previous_end && p->p_vaddr % p->p_align == p->p_offset % p->p_align);
+        assert((p->p_flags & (PF_W | PF_X)) != (PF_W | PF_X));
+        previous_end = p->p_vaddr + p->p_memsz;
+    }
+    for (size_t j = 0; j < input->section_count; j++) {
+        const ArkSectionBuffer* s = &input->sections[j];
+        if (!s->size) continue;
+        const ArkSectionRvaMap* map = &output->section_maps[j];
+        uint64_t address = output->image_base + map->rva;
+        int covered = 0;
+        for (size_t i = 0; i < header->e_phnum; i++) {
+            const Elf64_Phdr* p = &programs[i];
+            if (p->p_type != PT_LOAD || address < p->p_vaddr || address + s->size > p->p_vaddr + p->p_memsz)
+                continue;
+            if (!is_bss_kind(s->kind)) {
+                assert(map->file_offset == p->p_offset + address - p->p_vaddr);
+                assert(map->file_offset + s->size <= p->p_offset + p->p_filesz);
+            }
+            assert(p->p_flags & (s->kind == ARK_SECTION_CODE ? PF_X : s->kind == ARK_SECTION_RODATA ? PF_R : PF_W));
+            covered++;
+        }
+        assert(covered == 1);
+        if (is_tls_kind(s->kind)) {
+            assert(tls && tls->p_align >= s->alignment && tls->p_vaddr <= address);
+            assert(address + s->size <= tls->p_vaddr + tls->p_memsz);
+            if (s->kind == ARK_SECTION_TDATA) {
+                assert(map->file_offset == tls->p_offset + address - tls->p_vaddr);
+                assert(map->file_offset + s->size <= tls->p_offset + tls->p_filesz);
+            } else {
+                assert(address >= tls->p_vaddr + tls->p_filesz);
+            }
+        }
+    }
+}
+
 static void check_case(const char* name, ArkBackendInput* input, const char* directory) {
     size_t count = 1;
     for (size_t index = 0; index <= count; index++) {
@@ -110,6 +178,7 @@ static void check_case(const char* name, ArkBackendInput* input, const char* dir
             }
             assert(output.size > 4 && !memcmp(output.data, "\177ELF", 4));
             assert(output.section_count == input->section_count);
+            if (!input->import_count) check_static_segments(input, &output);
         } else {
             assert(result == ARK_LINK_ERR_MEMORY);
             assert(!output.data && !output.section_maps && !output.size && !output.section_count);
@@ -215,5 +284,14 @@ int main(int argc, char** argv) {
     check_case("sections_relocation", &input, directory);
     input.section_count = 6;
     check_case("tls", &input, directory);
+    ArkSectionBuffer swap = sections[4];
+    sections[4] = sections[5];
+    sections[5] = swap;
+    check_case("tls_reordered", &input, directory);
+    input.section_count = 5;
+    check_case("tls_uninitialized", &input, directory);
+    input.section_count = 4;
+    sections[0].alignment = 8192;
+    check_case("aligned_code", &input, directory);
     return 0;
 }

@@ -1,4 +1,5 @@
 #include "Core/Memory/Arena.h"
+#include "Core/Memory/Size.h"
 #include "Compiler/Middle/Ir/IrSsa.h"
 #include <assert.h>
 #include <pthread.h>
@@ -39,35 +40,34 @@ static void check_allocations(void) {
 }
 
 static void check_arena(void) {
-    KrtArena* arena = KrtArenaCreate(256);
-    assert(arena);
-    void* first = NULL;
+    /* Parser and semantic analysis create a local arena per lifetime. */
+    size_t baseline = KrtMemoryGetBlockCount();
     for (int pass = 0; pass < 4; pass++) {
+        KrtArena* arena = KrtArenaCreateLocal(256);
+        assert(arena && !arena->has_mutex);
+        char* text = KrtArenaAlloc(arena, sizeof("alignment"));
+        assert(text);
+        memcpy(text, "alignment", sizeof("alignment"));
+        char* grown = KrtArenaRealloc(arena, text, sizeof("alignment"), 40);
+        assert(grown == text && !strcmp(grown, "alignment"));
+        assert(KrtArenaRealloc(arena, grown, 40, 10) == grown);
+        assert(!KrtArenaRealloc(arena, grown, 40, SIZE_MAX));
+        assert(!strcmp(grown, "alignment"));
         for (int i = 0; i < 1000; i++) {
             assert(KrtArenaAlloc(arena, (size_t)i % 17 + 1));
             void* ptr = KrtArenaAlloc(arena, sizeof(max_align_t));
             check_alignment(ptr);
-            if (!pass && !i) {
-                first = ptr;
-            }
-            if (pass && !i) {
-                assert(ptr == first);
-            }
         }
-        size_t blocks = KrtArenaGetBlockCount(arena);
-        assert(blocks > 1);
+        assert(arena->blocks && arena->blocks->next && arena->allocation_count == 2001);
+        char* moved = KrtArenaRealloc(arena, grown, 40, 512);
+        assert(moved && moved != grown && !strcmp(moved, "alignment"));
+        size_t used = arena->total_used;
         assert(!KrtArenaAlloc(arena, SIZE_MAX));
-        assert(!KrtArenaCalloc(arena, SIZE_MAX / 2 + 1, 2));
-        KrtArenaReset(arena);
-        assert(!KrtArenaGetUsage(arena));
-        assert(KrtArenaGetBlockCount(arena) == blocks);
+        assert(!KrtSizeMultiply(SIZE_MAX / 2 + 1, 2, &used));
+        assert(arena->total_used == used);
+        KrtArenaDestroy(arena);
+        assert(KrtMemoryGetBlockCount() == baseline);
     }
-    char* text = KrtArenaStrdup(arena, "alignment");
-    char* grown = KrtArenaRealloc(arena, text, 10, 40);
-    assert(grown == text && !strcmp(grown, "alignment"));
-    assert(!KrtArenaRealloc(arena, grown, 40, SIZE_MAX));
-    assert(!strcmp(grown, "alignment"));
-    KrtArenaDestroy(arena);
 }
 
 static void check_ir_pool(void) {
@@ -132,8 +132,11 @@ static void* allocate_thread(void* argument) {
 }
 
 static void check_threads(void) {
-    KrtArena* arena = KrtArenaCreate(4096);
+    KrtArena* arena = KrtArenaCreateLocal(4096);
     assert(arena);
+    /* Enable the shared-arena locking path before publishing the pointer. */
+    assert(!pthread_mutex_init(&arena->mutex, NULL));
+    arena->has_mutex = 1;
     pthread_t threads[8];
     for (size_t i = 0; i < 8; i++) {
         assert(!pthread_create(&threads[i], NULL, allocate_thread, arena));

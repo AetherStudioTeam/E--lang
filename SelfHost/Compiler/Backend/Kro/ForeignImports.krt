@@ -1,0 +1,28 @@
+// Library authority travels in KRO, including when a later invocation links
+// only binary modules. The record names one checked undefined C symbol.
+KrtLinkName KrtForeignSymbolName(KrtAstNode declaration,int64 source){
+    KrtLinkName name=KrtLinkNameNew();int64 length=KrtNameLength(source,declaration.name_start,declaration.name_length);int64 index=0;
+    while(index<length){KrtLinkByte(name,(int32)KrtNameAt(source,declaration.name_start,declaration.name_length,index));index++;}return name;
+}
+
+bool KrtKroForeignImports(KrtNativeModule module,KrtKroObject output){
+    if(module.external_count==0){return true;}
+    KrtAbiBytes bytes=KrtAbiNew();KrtAbiWord(bytes,0x31504d49);KrtAbiWord(bytes,1);KrtAbiWord(bytes,0);KrtAbiWord(bytes,0);
+    KrtAstNode external=module.external_head;int32 index=0;int32 count=0;
+    int64[] authorities=new int64[output.symbol_count];
+    while(external!=null&&index<module.external_count){
+        if(module.external_used[index]&&external.syntax_foreign_c&&external.syntax_foreign_library_length>0){
+            KrtLinkName foreign_name=KrtForeignSymbolName(external,module.source);if(!foreign_name.valid||foreign_name.length==0){return false;}
+            int64 name=0;unsafe(using krt.mem;){name=(int64)(byte*)foreign_name.bytes;}
+            int64 library=KrtDriverCopyString(module.source+external.syntax_foreign_library_start,external.syntax_foreign_library_length);
+            if(KrtDriverStringLength(name)!=foreign_name.length||KrtDriverStringLength(library)!=external.syntax_foreign_library_length){return false;}
+            int32 symbol=0;while(symbol<output.symbol_count){int64 actual=KrtArtifactSymbol(output,symbol);
+                if(KrtDriverStringEqual(actual,name)&&KrtArtifactWord(output.symbol_bytes,symbol*32+12)==0){break;}symbol++;}
+            if(symbol==output.symbol_count){return false;}
+            if(authorities[symbol]!=0){if(!KrtDriverStringEqual(authorities[symbol],library)){delete authorities;return false;}}
+            else{authorities[symbol]=library;KrtAbiWord(bytes,symbol);KrtAbiWord(bytes,1);KrtDebugText(bytes,library);KrtDebugText(bytes,name);count++;}
+        }external=external.native_external_next;index++;
+    }
+    delete authorities;if(count==0){return true;}KrtKroLibraryWord(bytes.data,8,count);KrtKroLibraryWord(bytes.data,12,bytes.count);
+    return KrtKroAppendLocalBlob(output,bytes,"_KRT_FFI1_IMPORTS");
+}

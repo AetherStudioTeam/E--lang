@@ -1,0 +1,21 @@
+// Context-free calls bind immediately. A call whose generic substitutions need
+// its destination is probed independently for each overload, then committed only
+// for the selected parameter. The existing transactional AST journal rolls back
+// generated instances, inferred globals, and capture mutations after each probe.
+bool KrtNativeCallNeedsContext(KrtAstNode expression) {
+    return expression != null && expression.kind == KrtAstKind.Call && !expression.native_bound &&
+        expression.native_target == null && expression.op != 232;
+}
+
+bool KrtNativeCallHasGenericCandidate(KrtAstNode expression,KrtNativeBinding binding) {
+    KrtAstNode name = expression.left;
+    if (name == null || (name.kind != KrtAstKind.Identifier && name.kind != KrtAstKind.Member)) { return false; }
+    int64 start = name.kind == KrtAstKind.Member ? name.name_start : name.start;
+    int64 length = name.kind == KrtAstKind.Member ? name.name_length : name.length;
+    KrtNativeFunctionEntry entry = KrtNativeFunctionCandidates(binding.module,binding.source,start,length);
+    while (entry != null) {
+        if (entry.declaration.native_generic_parameters != null) { return true; }
+        entry = KrtNativeFunctionCandidateNext(entry,binding.module,binding.source);
+    }
+    return false;
+}

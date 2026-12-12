@@ -1,0 +1,77 @@
+// SHA-256 package identities are computed by the native driver. No host
+// serializer or compiler participates in registry/lock verification.
+class KrtPackageSha256 {
+    public uint32[] state;
+    public uint32[] constants;
+    public byte[] block;
+    public uint32[] words;
+    public int32 count;
+    public uint64 length;
+}
+
+uint32 KrtPackageRotate(uint32 value,int32 shift){return(value>>shift)|(value<<(32-shift));}
+
+KrtPackageSha256 KrtPackageShaNew(){
+    KrtPackageSha256 hash=new KrtPackageSha256();
+    hash.state=new uint32[8];hash.block=new byte[64];hash.constants=new uint32[64];hash.words=new uint32[64];
+    uint32[] initial=[1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225];
+    uint32[] constants=[
+        1116352408,1899447441,3049323471,3921009573,961987163,1508970993,2453635748,2870763221,
+        3624381080,310598401,607225278,1426881987,1925078388,2162078206,2614888103,3248222580,
+        3835390401,4022224774,264347078,604807628,770255983,1249150122,1555081692,1996064986,
+        2554220882,2821834349,2952996808,3210313671,3336571891,3584528711,113926993,338241895,
+        666307205,773529912,1294757372,1396182291,1695183700,1986661051,2177026350,2456956037,
+        2730485921,2820302411,3259730800,3345764771,3516065817,3600352804,4094571909,275423344,
+        430227734,506948616,659060556,883997877,958139571,1322822218,1537002063,1747873779,
+        1955562222,2024104815,2227730452,2361852424,2428436474,2756734187,3204031479,3329325298];
+    int32 i=0;while(i<8){hash.state[i]=initial[i];i++;}i=0;while(i<64){hash.constants[i]=constants[i];i++;}
+    delete initial;delete constants;return hash;
+}
+
+void KrtPackageShaBlock(KrtPackageSha256 hash){
+    uint32[] words=hash.words;int32 i=0;
+    while(i<16){int32 p=i*4;words[i]=((uint32)hash.block[p]<<24)|((uint32)hash.block[p+1]<<16)|((uint32)hash.block[p+2]<<8)|(uint32)hash.block[p+3];i++;}
+    while(i<64){uint32 x=words[i-15];uint32 y=words[i-2];
+        uint32 s0=KrtPackageRotate(x,7)^KrtPackageRotate(x,18)^(x>>3);
+        uint32 s1=KrtPackageRotate(y,17)^KrtPackageRotate(y,19)^(y>>10);
+        words[i]=words[i-16]+s0+words[i-7]+s1;i++;
+    }
+    uint32 a=hash.state[0];uint32 b=hash.state[1];uint32 c=hash.state[2];uint32 d=hash.state[3];
+    uint32 e=hash.state[4];uint32 f=hash.state[5];uint32 g=hash.state[6];uint32 h=hash.state[7];
+    i=0;while(i<64){
+        uint32 s1=KrtPackageRotate(e,6)^KrtPackageRotate(e,11)^KrtPackageRotate(e,25);
+        uint32 choose=(e&f)^((~e)&g);uint32 t1=h+s1+choose+hash.constants[i]+words[i];
+        uint32 s0=KrtPackageRotate(a,2)^KrtPackageRotate(a,13)^KrtPackageRotate(a,22);
+        uint32 majority=(a&b)^(a&c)^(b&c);uint32 t2=s0+majority;
+        h=g;g=f;f=e;e=d+t1;d=c;c=b;b=a;a=t1+t2;i++;
+    }
+    hash.state[0]+=a;hash.state[1]+=b;hash.state[2]+=c;hash.state[3]+=d;
+    hash.state[4]+=e;hash.state[5]+=f;hash.state[6]+=g;hash.state[7]+=h;
+}
+
+void KrtPackageShaUpdate(KrtPackageSha256 hash,int64 data,int64 length){
+    hash.length=hash.length+(uint64)length;
+    unsafe(using krt.mem;){byte* source=(byte*)data;int64 i=0;
+        while(i<length){int32 position=hash.count;hash.count=hash.count+1;hash.block[position]=source[i++];if(hash.count==64){KrtPackageShaBlock(hash);hash.count=0;}}
+    }
+}
+
+int64 KrtPackageShaFinish(KrtPackageSha256 hash){
+    uint64 bits=hash.length*8;int32 position=hash.count;hash.count=hash.count+1;hash.block[position]=128;
+    if(hash.count>56){while(hash.count<64){position=hash.count;hash.count=hash.count+1;hash.block[position]=0;}KrtPackageShaBlock(hash);hash.count=0;}
+    while(hash.count<56){position=hash.count;hash.count=hash.count+1;hash.block[position]=0;}
+    int32 i=0;while(i<8){hash.block[56+i]=(byte)(bits>>(56-i*8));i++;}KrtPackageShaBlock(hash);
+    int64 result=KrtDriverAlloc(65);
+    unsafe(using krt.mem;){byte* output=(byte*)result;byte* digits=(byte*)(int64)"0123456789abcdef";i=0;
+        while(i<32){int32 value=(int32)((hash.state[i/4]>>(24-(i%4)*8))&255);output[i*2]=digits[value>>4];output[i*2+1]=digits[value&15];i++;}output[64]=0;
+    }
+    delete hash.state;delete hash.constants;delete hash.block;delete hash.words;delete hash;return result;
+}
+
+int64 KrtPackageHashBytes(int64 data,int64 length){KrtPackageSha256 hash=KrtPackageShaNew();KrtPackageShaUpdate(hash,data,length);return KrtPackageShaFinish(hash);}
+
+int64 KrtPackageHashFile(int64 path){
+    int64 fd=__KrtHostOpen(path,0,0);if(fd<0){return 0;}KrtPackageSha256 hash=KrtPackageShaNew();int64 buffer=KrtDriverAlloc(65536);
+    while(true){int64 count=__KrtHostRead(fd,buffer,65536);if(count==-4){continue;}if(count<0){__KrtHostClose(fd);return 0;}if(count==0){break;}KrtPackageShaUpdate(hash,buffer,count);}
+    __KrtHostClose(fd);return KrtPackageShaFinish(hash);
+}

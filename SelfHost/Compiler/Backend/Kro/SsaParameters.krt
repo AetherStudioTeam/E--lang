@@ -1,0 +1,116 @@
+// Internal callable arguments occupy full ABI words. A Parameter SSA value is
+// the declared integer value of that word, including sign extension or modular
+// truncation. Normalize before exposing a complete-word observation. A proved
+// low32-only ordinary path may keep a signed int32 as its zero-extended bits.
+// RAX contains the incoming word; all argument registers remain unchanged.
+bool KrtKroSsaNormalizeParameter(KrtSsaModule ssa,KrtKroObject output,ref int32 pc,int32 value) {
+    if(value<0||value>=ssa.count||ssa.ops[value]!=100){return false;}
+    if(!KrtSsaPureScalar(ssa,value)||!KrtSsaIntegerWidth(ssa.semantic_widths[value])){return true;}
+    return KrtKroNativeTemporaryCast(output,ref pc,ssa.semantic_widths[value]);
+}
+
+// The synthetic entry block snapshots every ABI input before the source body
+// may use scratch registers. Elide its separate local copies only when every
+// formal is an integer and no surviving operation refers to a parameter slot.
+// Aggregate returns, references, C entries, handlers and debug locations keep
+// their existing frame protocol.
+bool KrtKroSsaDirectParameters(KrtSsaModule ssa,int32 function_index,KrtAstNode declaration) {
+    if(KrtDriverOptimization<=0||KrtDriverDebug||declaration==null||declaration.syntax_foreign_c||
+        function_index==ssa.source.entry||ssa.handlers[function_index]||
+        (ssa.source.aggregate_return_sizes!=null&&ssa.source.aggregate_return_sizes[function_index]>0)){return false;}
+    int32 parameters=ssa.source.parameter_counts[function_index];int32 first=ssa.starts[function_index];
+    int32 entry=ssa.function_blocks[function_index];
+    if(parameters<=0||declaration.parameter_refs==null||
+        ssa.block_starts[entry]!=first||ssa.block_ends[entry]!=first+parameters+1||
+        ssa.block_left[entry]!=entry+1||ssa.block_right[entry]!=-1||
+        (ssa.ops[first+parameters]!=0&&(ssa.ops[first+parameters]!=1||ssa.args[first+parameters]!=0))){return false;}
+    int32 parameter=0;
+    while(parameter<parameters){
+        int32 value=first+parameter;
+        if(declaration.parameter_refs[parameter]||ssa.semantic_types[value]!=1||
+            !KrtSsaIntegerWidth(ssa.semantic_widths[value])||
+            (ssa.ops[value]==0?ssa.uses[value]!=0:(!KrtSsaPureScalar(ssa,value)||ssa.ops[value]!=100||ssa.args[value]!=parameter))){return false;}
+        parameter++;
+    }
+    int32 value=first;
+    while(value<ssa.ends[function_index]){
+        int32 op=ssa.ops[value];
+        if((op==2||op==3||op==29)&&ssa.args[value]>=0&&ssa.args[value]<parameters){return false;}
+        value++;
+    }
+    return true;
+}
+
+int32 KrtKroSsaIncomingRegister(int32 physical) {
+    return physical==0?7:physical==1?6:physical==2?2:physical==3?1:physical==4?8:physical==5?9:-1;
+}
+
+// Read an ABI input directly into the selected register. Ordinary widths fuse
+// the read and normalization; custom widths retain the existing rax helper.
+// The synthetic entry block executes all reads before the source body, and
+// allocated banks are distinct from every incoming ABI argument register.
+bool KrtKroSsaIncomingParameterRegister(KrtSsaModule ssa,KrtKroObject output,ref int32 pc,int32 value,bool frame_ready,int32 stack_depth,bool low32,int32 target) {
+    if(value<0||value>=ssa.count||ssa.ops[value]!=100||stack_depth<0||target<0||target>15){return false;}
+    int32 function_index=ssa.block_functions[ssa.value_blocks[value]];
+    int32 physical=(int32)ssa.args[value];
+    if(ssa.source.aggregate_return_sizes!=null&&ssa.source.aggregate_return_sizes[function_index]>0){physical++;}
+    if(physical<0||physical>16777216){return false;}
+    int64 width=ssa.semantic_widths[value];
+    if(low32&&width==4){width=-4;}
+    bool fused=KrtSsaPureScalar(ssa,value)&&(width==1||width==-1||width==2||width==-2||width==4||width==-4||width==8||width==-8);
+    if(!fused){
+        if(target!=0){return false;}
+        bool loaded=physical<6||frame_ready?KrtKroNativeIncomingParameter(output,ref pc,physical):
+            KrtForeignMemory(output,ref pc,false,0,4,8+(physical-6)*8+stack_depth*8);
+        return loaded&&KrtKroSsaNormalizeParameter(ssa,output,ref pc,value);
+    }
+    int32 source_register=KrtKroSsaIncomingRegister(physical);
+    int32 prefix=64+(width!=-4?8:0)+(target>=8?4:0)+(source_register>=8?1:0);
+    if(prefix!=64&&!KrtKroNativeByte(output,ref pc,prefix)){return false;}
+    if(width==4){if(!KrtKroNativeByte(output,ref pc,99)){return false;}}
+    else if(width==-4||width==8||width==-8){if(!KrtKroNativeByte(output,ref pc,139)){return false;}}
+    else{
+        int32 extension=width==-1?190:width==-2?191:width==1?182:183;
+        if(!KrtKroNativeByte(output,ref pc,15)||!KrtKroNativeByte(output,ref pc,extension)){return false;}
+    }
+    int32 destination=(target&7)*8;
+    if(source_register>=0){return KrtKroNativeByte(output,ref pc,192+destination+(source_register&7));}
+    int32 displacement=frame_ready?16+(physical-6)*8:8+(physical-6)*8+stack_depth*8;
+    int32 memory_base=frame_ready?5:4;
+    if(displacement>=-128&&displacement<=127){
+        return KrtKroNativeByte(output,ref pc,64+destination+memory_base)&&(memory_base!=4||KrtKroNativeByte(output,ref pc,36))&&
+            KrtKroNativeByte(output,ref pc,displacement);
+    }
+    return KrtKroNativeByte(output,ref pc,128+destination+memory_base)&&(memory_base!=4||KrtKroNativeByte(output,ref pc,36))&&
+        KrtKroNativeU32(output,ref pc,displacement);
+}
+
+bool KrtKroSsaIncomingParameterBits(KrtSsaModule ssa,KrtKroObject output,ref int32 pc,int32 value,bool frame_ready,int32 stack_depth,bool low32) {
+    return KrtKroSsaIncomingParameterRegister(ssa,output,ref pc,value,frame_ready,stack_depth,low32,0);
+}
+
+// Leaf expressions have a separate emission plan and retain complete values.
+bool KrtKroSsaIncomingParameter(KrtSsaModule ssa,KrtKroObject output,ref int32 pc,int32 value,bool frame_ready,int32 stack_depth) {
+    return KrtKroSsaIncomingParameterBits(ssa,output,ref pc,value,frame_ready,stack_depth,false);
+}
+
+bool KrtKroSsaParameterInto(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtKroObject output,ref int32 pc,int32 value,ref bool emitted) {
+    emitted=false;
+    if(value<0||value>=ssa.count||ssa.ops[value]!=100||!KrtSsaPureScalar(ssa,value)||KrtKroSsaReturnProduced(ssa,value)){return true;}
+    if(KrtKroSsaPair(allocation,value)||(KrtKroSsaSlice(allocation,value)&&
+        (allocation.packed_exclusive==null||!allocation.packed_exclusive[value]))){return true;}
+    int32 function_index=ssa.block_functions[ssa.value_blocks[value]];int32 bank=allocation.registers[value];
+    int64 width=ssa.semantic_widths[value];
+    if(!allocation.direct_parameters[function_index]||bank<1||bank>3||
+        !(width==1||width==-1||width==2||width==-2||width==4||width==-4||width==8||width==-8)){return true;}
+    bool low32=allocation.low32_values!=null&&allocation.low32_values[value]&&width==4;
+    emitted=true;return KrtKroSsaIncomingParameterRegister(ssa,output,ref pc,value,true,0,low32,11+bank);
+}
+
+bool KrtKroSsaParameterValue(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtKroObject output,ref int32 pc,int32 value) {
+    int32 function_index=ssa.block_functions[ssa.value_blocks[value]];
+    bool low32=allocation.low32_values!=null&&allocation.low32_values[value]&&ssa.semantic_widths[value]==4;
+    if(allocation.direct_parameters[function_index]){return KrtKroSsaIncomingParameterBits(ssa,output,ref pc,value,true,0,low32);}
+    if(!KrtKroNativeCode(output,ref pc,0x858b48,3)||!KrtKroNativeU32(output,ref pc,-8*((int32)ssa.args[value]+1))){return false;}
+    return low32?KrtKroNativeTemporaryCast(output,ref pc,-4):KrtKroSsaNormalizeParameter(ssa,output,ref pc,value);
+}

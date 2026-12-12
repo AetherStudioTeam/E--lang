@@ -1,0 +1,904 @@
+// Lexical ownership and concrete enclosing substitutions are independent of
+// the module sibling chain. Every original declaration remains source-backed.
+void KrtParserSetMemberContexts(KrtAstNode declaration) {
+    KrtAstNode method = declaration.declarations;
+    while (method != null && method.native_owner == declaration) {
+        method.native_context = declaration; method = method.next;
+    }
+    KrtAstNode field = declaration.body;
+    while (field != null) { field.native_context = declaration; field = field.next; }
+}
+
+void KrtParserAppendNestedTypes(KrtAstNode module,KrtAstNode owner) {
+    if (owner.syntax_nested_types == null) { return; }
+    KrtAstNode scope = KrtAstMake(KrtAstKind.Type,owner.name_start,owner.name_length);
+    scope.name_start = owner.name_start; scope.name_length = owner.name_length;
+    scope.left = owner.native_scope; scope.native_using_scope = owner.native_using_scope;
+    KrtAstNode nested_type = owner.syntax_nested_types;
+    while (nested_type != null) {
+        KrtParserMarkScope(nested_type,scope); KrtParserMarkUsingScope(nested_type,owner.native_using_scope);
+        if (nested_type.kind == KrtAstKind.TypeDeclaration) {
+            KrtParserAppendDeclaration(module,nested_type); KrtParserAppendNestedTypes(module,nested_type);
+        }
+        nested_type = nested_type.syntax_nested_next;
+    }
+}
+
+KrtAstNode KrtNativeNestedOrigin(KrtAstNode type) {
+    if (type == null) { return null; }
+    return type.native_generic_origin != null ? type.native_generic_origin : type;
+}
+
+KrtAstNode KrtNativeNestedContext(KrtAstNode context,KrtAstNode declaration) {
+    while (context != null) {
+        KrtAstNode type = context.kind == KrtAstKind.TypeDeclaration ? context : context.native_owner;
+        if (type != null && !KrtNativeIsTemplate(type)) {
+            if (KrtNativeNestedOrigin(type) == declaration) { return type; }
+            KrtAstNode projected = KrtNativeInferenceProjection(type,declaration);
+            if (projected != null && !KrtNativeIsTemplate(projected)) { return projected; }
+        }
+        context = context.native_context;
+    }
+    return null;
+}
+
+// A declaration's using frame retains the source owner, while a bound method
+// carries its actual enclosing substitutions. Resolve that concrete lexical
+// owner before namespace imports, including its complete inherited owner.
+KrtAstNode KrtNativeFindContextNestedType(KrtAstNode node,KrtAstNode module,int64 source,int64 start,int64 length,int32 arity) {
+    KrtAstNode context = node.native_context;
+    while (context != null) {
+        KrtAstNode type = context.kind == KrtAstKind.TypeDeclaration ? context : context.native_owner;
+        if (type != null && !KrtNativeIsTemplate(type)) {
+            KrtAstNode nested = KrtNativeFindNestedType(module,type,source,start,length,arity);
+            if (nested != null) { return nested; }
+        }
+        context = context.native_context;
+    }
+    return null;
+}
+
+KrtAstNode KrtNativeFindLexicalType(KrtAstNode module,int64 source,int64 start,int64 length,KrtUsingScope frame,int32 arity) {
+    while (frame != null) {
+        KrtAstNode owner = frame.type_owner;
+        if (owner != null) {
+            owner = KrtNativeNestedOrigin(owner);
+            if ((arity < 0 || KrtNativeGenericArity(owner) == arity) && KrtSemanticSameName(source,start,length,owner.name_start,owner.name_length)) { return owner; }
+            KrtAstNode candidate = owner.syntax_nested_types == null ? null : module.declarations;
+            KrtAstNode selected = null; int32 best = 0;
+            while (candidate != null) {
+                if (candidate.native_generic_origin == null && candidate.native_owner != null &&
+                    KrtNativeNestedOrigin(candidate.native_owner) == owner && (arity < 0 || KrtNativeGenericArity(candidate) == arity) &&
+                    KrtDeclarationMatches(candidate,candidate.native_scope,source,start,length)) {
+                    int32 priority = KrtNativeNameFilePriority(candidate,start);
+                    if (priority > best) { selected = candidate; best = priority; }
+                    else if (priority == best && priority > 0 && selected != candidate) { return null; }
+                }
+                candidate = candidate.next;
+            }
+            if (selected != null) { return selected; }
+            selected = KrtNativeFindNestedType(module,owner,source,start,length,arity);
+            if (selected != null) { return selected; }
+        }
+        frame = frame.parent;
+    }
+    return null;
+}
+
+KrtAstNode KrtNativeFindNestedDirectType(KrtAstNode module,KrtAstNode owner,int64 source,int64 start,int64 length,int32 arity) {
+    KrtAstNode origin = KrtNativeNestedOrigin(owner);
+    if (origin == null || origin.syntax_nested_types == null) { return null; }
+    KrtAstNode candidate = module.declarations;
+    KrtAstNode selected = null; int32 best = 0;
+    while (candidate != null) {
+        if (candidate.native_generic_origin == null && candidate.native_owner != null &&
+            KrtNativeNestedOrigin(candidate.native_owner) == origin && (arity < 0 || KrtNativeGenericArity(candidate) == arity) &&
+            KrtSemanticSameName(source,start,length,candidate.name_start,candidate.name_length)) {
+            int32 priority = KrtNativeNameFilePriority(candidate,start);
+            if (priority > best) { selected = candidate; best = priority; }
+            else if (priority == best && priority > 0 && selected != candidate) { return null; }
+        }
+        candidate = candidate.next;
+    }
+    return selected;
+}
+
+KrtAstNode KrtNativeFindNestedType(KrtAstNode module,KrtAstNode owner,int64 source,int64 start,int64 length,int32 arity) {
+    // A concrete enclosing declaration contributes a runtime identity even
+    // when no instance of that enclosing type is allocated. Settle its bases
+    // and layout before selecting a child. An owner can also be on the
+    // explicit by-value layout stack before inheritance enters it. Both
+    // in-progress states may query names without recursively laying out the
+    // owner; the normal inheritance pass still completes every declaration.
+    if (owner != null && !KrtNativeIsTemplate(owner) && owner.native_inheritance_state == 0 &&
+        owner.native_layout_state != 1 && !KrtNativeResolveInheritance(owner,module,source)) { return null; }
+    KrtAstNode direct = KrtNativeFindNestedDirectType(module,owner,source,start,length,arity);
+    if (direct != null || owner == null || KrtNativeIsTemplate(owner)) { return direct; }
+    if (owner.left == null && owner.native_base == null && owner.native_class_bases == null && owner.native_interfaces == null) { return null; }
+    // Resolving a base name and discovering fields can query the current
+    // owner while it is already on the inheritance stack. Search ancestry
+    // which has settled so far; resolving the owner again invents a cycle.
+    // The real bound base still enters ResolveInheritance and detects cycles.
+    if (owner.native_inheritance_state != 1 && owner.native_layout_state != 1 &&
+        !KrtNativeResolveInheritance(owner,module,source)) { return null; }
+    KrtAstNode chosen = null; KrtAstNode ancestor = owner.native_class_bases;
+    if (ancestor == null) {
+        KrtAstNode base_type = owner.native_base;
+        while (base_type != null) {
+            direct = KrtNativeFindNestedDirectType(module,base_type,source,start,length,arity);
+            if (direct != null) { return direct; } base_type = base_type.native_base;
+        }
+    } else {
+        int32 distance = 2147483647;
+        while (ancestor != null) {
+            direct = KrtNativeFindNestedDirectType(module,ancestor.native_type,source,start,length,arity);
+            if (direct != null && ancestor.native_size < distance) { chosen = direct; distance = ancestor.native_size; }
+            else if (direct != null && ancestor.native_size == distance && chosen != direct) { return null; }
+            ancestor = ancestor.next;
+        }
+    }
+    KrtAstNode contract = owner.native_interfaces;
+    while (contract != null) {
+        direct = KrtNativeFindNestedDirectType(module,contract.native_type,source,start,length,arity);
+        if (direct != null && chosen != null && direct != chosen) { return null; }
+        if (direct != null) { chosen = direct; } contract = contract.next;
+    }
+    return chosen;
+}
+
+KrtAstNode KrtNativeNestedEnclosing(KrtAstNode declaration,KrtAstNode context,KrtAstNode module) {
+    KrtAstNode owner = declaration.native_owner;
+    if (owner == null) { return null; }
+    KrtAstNode concrete = KrtNativeNestedContext(context,KrtNativeNestedOrigin(owner));
+    if (concrete != null) { return concrete; }
+    if (!KrtNativeIsTemplate(owner)) { return owner; }
+    if (owner.native_generic_parameters != null) { return null; }
+    KrtAstNode outer = KrtNativeNestedEnclosing(owner,context,module);
+    if (outer == null) { return null; }
+    return KrtNativeInstantiateClassOwned(owner,null,module,outer);
+}
+
+KrtAstNode KrtNativeCloseNestedType(KrtAstNode declaration,KrtAstNode component,KrtAstNode owner,KrtAstNode node,KrtAstNode module,int64 source) {
+    if (declaration == null) { return null; }
+    if (owner != null && declaration.native_owner != null && KrtNativeNestedOrigin(owner) != KrtNativeNestedOrigin(declaration.native_owner)) {
+        owner = KrtNativeInferenceProjection(owner,KrtNativeNestedOrigin(declaration.native_owner));
+        if (owner == null) { return null; }
+    }
+    if (declaration.native_owner != null && owner == null) {
+        owner = KrtNativeNestedEnclosing(declaration,node.native_context,module); if (owner == null) { return null; }
+    }
+    if (component.left != null) {
+        KrtAstNode arguments = KrtNativeBindTypeArguments(node,module,source,component.left);
+        if (arguments == null || declaration.native_generic_parameters == null) { return null; }
+        if (!KrtNativeCheckConstraintsOwned(declaration,arguments,module,source,owner != null ? owner : declaration.native_context)) { module.native_error = 6; return null; }
+        return KrtNativeInstantiateClassOwned(declaration,arguments,module,owner);
+    }
+    if (declaration.native_generic_parameters != null) {
+        KrtAstNode concrete = KrtNativeNestedContext(node.native_context,declaration);
+        if (concrete == null || (owner != null && concrete.native_owner != owner)) { return null; }
+        return concrete;
+    }
+    if (owner != null && owner != declaration.native_owner) { return KrtNativeInstantiateClassOwned(declaration,null,module,owner); }
+    return declaration;
+}
+
+// A namespace prefix can precede the first type component. Once a type is
+// found, each following component is a declaration of that concrete owner.
+KrtAstNode KrtNativeResolveTypePath(KrtAstNode node,KrtAstNode syntax,KrtAstNode module,int64 source) {
+    return KrtNativeResolveTypePathDepth(node,syntax,module,source,0);
+}
+
+KrtAstNode KrtNativeUsingTypeAlias(KrtUsingScope frame,int64 source,int64 start,int64 length) {
+    while (frame != null) {
+        KrtAstNode directive = frame.imports;
+        while (directive != null) {
+            if (directive.type_length > 0 && KrtSemanticSameName(source,start,length,directive.type_start,directive.type_length)) { return directive; }
+            directive = directive.next;
+        }
+        frame = frame.parent;
+    }
+    return null;
+}
+
+KrtAstNode KrtNativeUsingNamespace(KrtUsingScope frame) {
+    while (frame != null) { if (frame.namespace_scope != null) { return frame.namespace_scope; } frame = frame.parent; }
+    return null;
+}
+
+KrtAstNode KrtNativeAliasContext(KrtAstNode caller,KrtAstNode directive) {
+    KrtUsingScope frame = caller.native_using_scope; KrtUsingScope declared = null;
+    while (frame != null && declared == null) {
+        KrtAstNode item = frame.imports;
+        while (item != null) { if (item == directive) { declared = frame; break; } item = item.next; }
+        frame = frame.parent;
+    }
+    KrtAstNode context = KrtAstMake(KrtAstKind.Type,directive.start,directive.length);
+    context.native_scope = KrtNativeUsingNamespace(declared); context.native_using_scope = declared;
+    context.native_context = caller.native_context; return context;
+}
+
+// Alias and symbolic-base expansion terminates by declaration identity.
+// Pending paths retain each use site's context and remaining components;
+// source nesting and alias count never substitute for cycle detection.
+bool KrtNativeAliasSeen(KrtAstNode visited,KrtAstNode identity) {
+    while(visited!=null){if(visited.native_type==identity){return true;}visited=visited.next;}
+    return false;
+}
+
+KrtAstNode KrtNativeAliasVisit(KrtAstNode visited,KrtAstNode identity) {
+    KrtAstNode record=KrtAstMake(KrtAstKind.Type,identity.start,0);
+    record.native_type=identity;record.next=visited;return record;
+}
+
+KrtAstNode KrtNativeResolveTypePathDepth(KrtAstNode node,KrtAstNode syntax,KrtAstNode module,int64 source,int32 depth) {
+    KrtAstNode component = syntax; KrtAstNode owner = null;
+    KrtAstNode visited=null;KrtAstNode pending=null;
+    while (true) {
+        if(component==null){
+            if(pending==null){return owner;}
+            KrtAstNode resumed=pending;pending=resumed.alternate;visited=resumed.next;
+            syntax=resumed.left;node=resumed.native_context;component=resumed.right;
+            if(owner==null&&syntax.left!=null){return null;}
+            continue;
+        }
+        KrtAstNode declaration = null;
+        if (owner == null) {
+            int64 length = component.name_start + component.name_length - syntax.name_start;
+            KrtAstNode alias = component == syntax ? KrtNativeUsingTypeAlias(node.native_using_scope,source,component.name_start,component.name_length) : null;
+            if (alias != null) {
+                KrtAstNode target = KrtNativeTypeSyntax(source,alias.name_start,alias.name_length);
+                if (target == null) { return null; } KrtAstNode last = target.right;
+                if (last == null) { last = target; } else { while (last.next != null) { last = last.next; } }
+                last.left = component.left;
+                if(KrtNativeAliasSeen(visited,alias)){return null;}
+                KrtAstNode record=KrtNativeAliasVisit(visited,alias);
+                record.left=syntax;record.right=syntax.right;record.native_context=node;record.alternate=pending;
+                pending=record;visited=record;
+                node=KrtNativeAliasContext(node,alias);syntax=target;component=target;owner=null;
+                continue;
+            } else {
+                if (component.left == null) { declaration = KrtNativeFindContextType(module,source,syntax.name_start,length,node.native_scope,node.native_using_scope,node.native_context); }
+                if (declaration == null && component == syntax) { declaration = KrtNativeFindContextNestedType(node,module,source,syntax.name_start,length,KrtNativeTypeSyntaxArity(component)); }
+                if (declaration == null) { declaration = KrtNativeFindUsingTypeArity(module,source,syntax.name_start,length,node.native_scope,node.native_using_scope,KrtNativeTypeSyntaxArity(component)); }
+                if (declaration == null && component.left != null) { return null; }
+            }
+        } else {
+            declaration = KrtNativeFindNestedType(module,owner,source,component.name_start,component.name_length,KrtNativeTypeSyntaxArity(component));
+            if (declaration == null) { return null; }
+        }
+        if (declaration != null) {
+            owner = KrtNativeCloseNestedType(declaration,component,owner,node,module,source);
+            if (owner == null) { return null; }
+        }
+        if (component == syntax) { component = syntax.right; } else { component = component.next; }
+    }
+}
+
+// Open patterns are matched against the complete containing type chain. This
+// also infers an outer parameter which never occurs in Inner's own arguments.
+bool KrtNativeInferNestedComponent(KrtAstNode pattern,KrtAstNode actual,KrtGenericInference state,int32 depth) {
+    if (actual == null || depth > 64) { return false; }
+    KrtAstNode argument = actual.native_type_arguments;
+    KrtAstNode syntax_argument = pattern.left == null ? null : pattern.left.left;
+    if (syntax_argument == null) { return true; }
+    while (syntax_argument != null && argument != null) {
+        if (!KrtNativeInferPattern(syntax_argument,argument,state,depth + 1)) { return false; }
+        syntax_argument = syntax_argument.next; argument = argument.next;
+    }
+    return syntax_argument == null && argument == null;
+}
+
+bool KrtNativeInferNestedPattern(KrtAstNode syntax,KrtAstNode actual,KrtGenericInference state,int32 depth) {
+    if (actual == null || actual.native_pointer_depth != 0 || actual.native_array || actual.native_type == null) { return false; }
+    KrtNestedTypePath path = KrtNativeOpenTypePath(syntax,state.declaration,state.binding.module,state.binding.source);
+    if (path == null) { return false; }
+    KrtAstNode type = KrtNativeInferenceProjection(actual.native_type,path.declaration); bool valid = type != null;
+    KrtNestedTypePath current = path;
+    while (current != null && valid) {
+        if (type == null || KrtNativeNestedOrigin(type) != current.declaration) { valid = false; }
+        else { valid = KrtNativeInferNestedComponent(current.syntax,type,state,depth + 1); type = type.native_owner; }
+        current = current.previous;
+    }
+    while (path != null) { KrtNestedTypePath previous = path.previous; delete path; path = previous; }
+    return valid;
+}
+
+void KrtLinkNominal(KrtLinkName name,KrtAstNode declaration,int64 source,int32 depth) {
+    if (declaration == null || depth > 64) { name.valid = false; return; }
+    if (declaration.kind == KrtAstKind.TupleType) {
+        KrtLinkText(name,"tuple(");
+        KrtAstNode field = declaration.body;
+        while (field != null) {
+            KrtLinkType(name,field,source,depth + 1); KrtLinkByte(name,59); field = field.next;
+        }
+        KrtLinkByte(name,41); return;
+    }
+    if (declaration.native_owner != null) {
+        KrtLinkNominal(name,declaration.native_owner,source,depth + 1); KrtLinkByte(name,46);
+        int64 index = 0; int64 length = KrtNameLength(source,declaration.name_start,declaration.name_length);
+        while (index < length) { KrtLinkByte(name,(int32)KrtNameAt(source,declaration.name_start,declaration.name_length,index)); index = index + 1; }
+    } else { KrtLinkDeclaration(name,declaration,source); }
+    KrtAstNode argument = declaration.native_type_arguments;
+    if (argument != null) {
+        KrtLinkByte(name,60);
+        while (argument != null) { KrtLinkType(name,argument,source,depth + 1); KrtLinkByte(name,59); argument = argument.next; }
+        KrtLinkByte(name,62);
+    }
+}
+
+bool KrtNativeLexicalContains(KrtAstNode ancestor,KrtAstNode descendant) {
+    int32 depth = 0;
+    while (descendant != null && depth <= 64) {
+        if (KrtNativeAccessSameOwner(ancestor,descendant)) { return true; }
+        descendant = descendant.native_owner; depth = depth + 1;
+    }
+    return false;
+}
+
+int32 KrtNativeLexicalDistance(KrtAstNode descendant,KrtAstNode ancestor) {
+    int32 depth = 0;
+    while (descendant != null && depth <= 64) {
+        if (descendant == ancestor) { return depth; }
+        descendant = descendant.native_owner; depth = depth + 1;
+    }
+    return 65;
+}
+
+bool KrtNativeNestedExportedFamily(KrtAstNode declaration) {
+    if (declaration == null || declaration.native_owner == null) { return false; }
+    KrtAstNode owner = declaration; int32 depth = 0;
+    while (owner.native_owner != null && depth <= 64) { owner = owner.native_owner; depth = depth + 1; }
+    return depth <= 64 && KrtNativeAccessExported(owner);
+}
+
+KrtAstNode KrtModulesCanonicalNestedType(KrtAstNode module,KrtAstNode declaration,int64 source) {
+    if (declaration == null || declaration.kind != KrtAstKind.TypeDeclaration) { return declaration; }
+    KrtAstNode candidate = module.declarations;
+    while (candidate != null) {
+        if (candidate == declaration) { return declaration; }
+        if (candidate.native_generic_origin == null && KrtNativeGenericArity(candidate) == KrtNativeGenericArity(declaration) &&
+            KrtNativeNestedDefinitionEqual(candidate,declaration,source) &&
+            !KrtNativeAccessSeparateFiles(candidate,declaration)) { return candidate; }
+        candidate = candidate.next;
+    }
+    return declaration;
+}
+
+void KrtModulesRebindNestedNode(KrtAstNode node,KrtAstNode module,int64 source) {
+    while (node != null) {
+        node.native_owner = KrtModulesCanonicalNestedType(module,node.native_owner,source);
+        node.native_context = KrtModulesCanonicalNestedType(module,node.native_context,source);
+        node.native_type = KrtModulesCanonicalNestedType(module,node.native_type,source);
+        KrtUsingScope frame = node.native_using_scope;
+        while (frame != null) { frame.type_owner = KrtModulesCanonicalNestedType(module,frame.type_owner,source); frame = frame.parent; }
+        KrtModulesRebindNestedNode(node.left,module,source); KrtModulesRebindNestedNode(node.right,module,source);
+        KrtModulesRebindNestedNode(node.alternate,module,source); KrtModulesRebindNestedNode(node.body,module,source);
+        KrtModulesRebindNestedNode(node.syntax_type,module,source); KrtModulesRebindNestedNode(node.syntax_parameter_types,module,source);
+        KrtModulesRebindNestedNode(node.syntax_array_size,module,source); KrtModulesRebindNestedNode(node.syntax_explicit_interface,module,source);
+        KrtModulesRebindNestedNode(node.syntax_ambiguous_expression,module,source);
+        KrtModulesRebindNestedNode(node.native_constraints,module,source); KrtModulesRebindNestedNode(node.native_base_call,module,source);
+        node = node.next;
+    }
+}
+
+void KrtModulesRebindNestedOwners(KrtAstNode module,int64 source) {
+    KrtAstNode declaration = module.declarations;
+    while (declaration != null) {
+        declaration.native_owner = KrtModulesCanonicalNestedType(module,declaration.native_owner,source);
+        declaration.native_context = KrtModulesCanonicalNestedType(module,declaration.native_context,source);
+        KrtUsingScope frame = declaration.native_using_scope;
+        while (frame != null) { frame.type_owner = KrtModulesCanonicalNestedType(module,frame.type_owner,source); frame = frame.parent; }
+        KrtModulesRebindNestedNode(declaration.body,module,source); KrtModulesRebindNestedNode(declaration.left,module,source);
+        KrtModulesRebindNestedNode(declaration.native_constraints,module,source);
+        declaration = declaration.next;
+    }
+    KrtModulesRebindNestedNode(module.left,module,source); KrtModulesRebindNestedNode(module.body,module,source);
+}
+
+class KrtNestedTypePath {
+    public KrtAstNode declaration;
+    public KrtAstNode syntax;
+    public KrtNestedTypePath previous;
+}
+
+KrtNestedTypePath KrtNativeOpenTypePath(KrtAstNode syntax,KrtAstNode context,KrtAstNode module,int64 source) {
+    return KrtNativeOpenTypePathDepth(syntax,context,module,source,0);
+}
+
+KrtNestedTypePath KrtNativeOpenTypePathDepth(KrtAstNode syntax,KrtAstNode context,KrtAstNode module,int64 source,int32 depth) {
+    KrtAstNode component = syntax; KrtNestedTypePath path = null;
+    KrtAstNode visited=null;KrtAstNode pending=null;
+    while (true) {
+        if(component==null){
+            if(pending==null){return path;}
+            KrtAstNode resumed=pending;pending=resumed.alternate;visited=resumed.next;
+            syntax=resumed.left;context=resumed.native_context;component=resumed.right;
+            if(path==null&&syntax.left!=null){return null;}
+            continue;
+        }
+        KrtAstNode declaration = null;
+        if (path == null) {
+            int64 length = component.name_start + component.name_length - syntax.name_start;
+            KrtAstNode alias = component == syntax ? KrtNativeUsingTypeAlias(context.native_using_scope,source,component.name_start,component.name_length) : null;
+            if (alias != null) {
+                KrtAstNode target = KrtNativeTypeSyntax(source,alias.name_start,alias.name_length);
+                if (target == null) { return null; } KrtAstNode last = target.right;
+                if (last == null) { last = target; } else { while (last.next != null) { last = last.next; } }
+                last.left = component.left;
+                if(KrtNativeAliasSeen(visited,alias)){return null;}
+                KrtAstNode record=KrtNativeAliasVisit(visited,alias);
+                record.left=syntax;record.right=syntax.right;record.native_context=context;record.alternate=pending;
+                pending=record;visited=record;
+                context=KrtNativeAliasContext(context,alias);syntax=target;component=target;path=null;
+                continue;
+            } else {
+                if (component.left == null) { declaration = KrtNativeFindContextType(module,source,syntax.name_start,length,context.native_scope,context.native_using_scope,context.native_context); }
+                if (declaration == null) { declaration = KrtNativeFindUsingTypeArity(module,source,syntax.name_start,length,context.native_scope,context.native_using_scope,KrtNativeTypeSyntaxArity(component)); }
+                if (declaration == null && component.left != null) { return null; }
+            }
+        } else {
+            declaration = KrtNativeFindNestedType(module,path.declaration,source,component.name_start,component.name_length,KrtNativeTypeSyntaxArity(component));
+            if (declaration == null) { return null; }
+        }
+        if (declaration != null) {
+            KrtNestedTypePath item = new KrtNestedTypePath(); item.declaration = KrtNativeNestedOrigin(declaration);
+            item.syntax = component; item.previous = path; path = item;
+        }
+        if (component == syntax) { component = syntax.right; } else { component = component.next; }
+    }
+}
+
+void KrtModuleGenericNestedPath(KrtAbiBytes bytes,KrtNestedTypePath path,KrtAstNode method,KrtAstNode module,int64 source,int32 depth) {
+    if (path == null || depth > 64) { bytes.ok = false; return; }
+    KrtAstNode declaration = path.declaration; KrtAstNode component = path.syntax;
+    if (component.left == null && declaration.native_generic_parameters != null) {
+        KrtAstNode concrete = KrtNativeNestedContext(method.native_context,declaration);
+        if (concrete == null) { bytes.ok = false; return; }
+        KrtAstNode shape = KrtAstMake(KrtAstKind.Type,concrete.start,0); shape.native_type = concrete;
+        KrtModuleGenericActual(bytes,shape,source,depth + 1); return;
+    }
+    if (declaration.native_owner != null) {
+        KrtAbiByte(bytes,74);
+        if (path.previous != null && path.previous.declaration == KrtNativeNestedOrigin(declaration.native_owner)) {
+            KrtModuleGenericNestedPath(bytes,path.previous,method,module,source,depth + 1);
+        } else {
+            KrtAstNode owner = KrtNativeNestedContext(method.native_context,KrtNativeNestedOrigin(declaration.native_owner));
+            if (owner == null && !KrtNativeIsTemplate(declaration.native_owner)) { owner = declaration.native_owner; }
+            if (owner == null) { bytes.ok = false; return; }
+            KrtAstNode shape = KrtAstMake(KrtAstKind.Type,owner.start,0); shape.native_type = owner;
+            KrtModuleGenericActual(bytes,shape,source,depth + 1);
+        }
+    }
+    KrtModuleGenericDefinition(bytes,declaration,source);
+    KrtAstNode argument = component.left == null ? null : component.left.left;
+    int32 count = 0; KrtAstNode item = argument;
+    while (item != null) { count = count + 1; item = item.next; }
+    if (count != KrtNativeGenericArity(declaration)) { bytes.ok = false; return; }
+    KrtAbiWord(bytes,count);
+    while (argument != null) { KrtModuleGenericSyntax(bytes,argument,method,module,source,depth + 1); argument = argument.next; }
+}
+
+bool KrtModuleGenericNestedSyntax(KrtAbiBytes bytes,KrtAstNode syntax,KrtAstNode method,KrtAstNode module,int64 source,int32 depth) {
+    KrtNestedTypePath path = KrtNativeOpenTypePath(syntax,method,module,source);
+    bool nested_type = path != null && path.declaration.native_owner != null;
+    if (nested_type) { KrtModuleGenericNestedPath(bytes,path,method,module,source,depth + 1); }
+    while (path != null) { KrtNestedTypePath previous = path.previous; delete path; path = previous; }
+    return nested_type;
+}
+
+// Overloaded containing declarations retain their own arities. Their children
+// are not duplicates merely because the containing identifiers are equal.
+bool KrtNativeNestedDefinitionEqual(KrtAstNode first,KrtAstNode second,int64 source) {
+    int32 depth = 0;
+    while (first != null && second != null && depth <= 64) {
+        first = KrtNativeNestedOrigin(first); second = KrtNativeNestedOrigin(second);
+        if (KrtNativeGenericArity(first) != KrtNativeGenericArity(second) ||
+            !KrtScopeEqual(first.native_scope,second.native_scope,source) ||
+            !KrtSemanticSameName(source,first.name_start,first.name_length,second.name_start,second.name_length)) { return false; }
+        first = first.native_owner; second = second.native_owner; depth = depth + 1;
+    }
+    return first == null && second == null;
+}
+
+void KrtLinkNestedDefinition(KrtLinkName name,KrtAstNode declaration,int64 source,int32 depth) {
+    if (declaration == null || depth > 64) { name.valid = false; return; }
+    declaration = KrtNativeNestedOrigin(declaration);
+    if (declaration.native_owner == null) { KrtLinkDeclaration(name,declaration,source); return; }
+    KrtLinkNestedDefinition(name,declaration.native_owner,source,depth + 1);
+    KrtLinkByte(name,35); KrtLinkNumber(name,KrtNativeGenericArity(KrtNativeNestedOrigin(declaration.native_owner))); KrtLinkByte(name,46);
+    int64 index = 0; int64 length = KrtNameLength(source,declaration.name_start,declaration.name_length);
+    while (index < length) { KrtLinkByte(name,(int32)KrtNameAt(source,declaration.name_start,declaration.name_length,index)); index = index + 1; }
+}
+
+// Scalar and substituted aliases retain their entire descriptor; a nominal
+// declaration pointer cannot represent an alias to an array-valued parameter.
+KrtAstNode KrtNativeAliasDescriptor(KrtAstNode caller,KrtAstNode directive,KrtAstNode module,int64 source) {
+    KrtAstNode context = caller; KrtAstNode visited = null;
+    while (directive != null) {
+        if(KrtNativeAliasSeen(visited,directive)){return null;}
+        visited=KrtNativeAliasVisit(visited,directive);
+        context = KrtNativeAliasContext(context,directive);
+        KrtAstNode syntax = KrtNativeTypeSyntax(source,directive.name_start,directive.name_length);
+        if (syntax == null) { return null; }
+        KrtAstNode next_alias = syntax.right == null && syntax.left == null ? KrtNativeUsingTypeAlias(context.native_using_scope,source,syntax.name_start,syntax.name_length) : null;
+        if (next_alias == null) {
+            context.type_start = directive.name_start; context.type_length = directive.name_length; context.syntax_type = syntax;
+            if (!KrtNativeAnnotateTypeCore(context,module,source,context.type_start,context.type_length)) { return null; }
+            return context;
+        }
+        directive = next_alias;
+    }
+    return null;
+}
+
+// A type-family alias may leave the family's own arguments for its use site.
+// Ancestors still resolve in the actual lexical caller; they are never erased
+// or guessed from a module-wide identifier match.
+KrtAstNode KrtNativeDeferredAliasFamily(KrtAstNode context,KrtAstNode syntax,KrtNativeBinding binding) {
+    KrtAstNode component = syntax; KrtAstNode owner = null;
+    while (component != null) {
+        KrtAstNode declaration = null;
+        if (owner == null) {
+            int64 length = component.name_start + component.name_length - syntax.name_start;
+            KrtAstNode lexical = KrtNativeAccessOwner(binding.unit);
+            while (lexical != null && declaration == null) {
+                declaration = KrtNativeFindNestedType(binding.module,lexical,binding.source,syntax.name_start,length,-1);
+                lexical = lexical.native_owner;
+            }
+            if (declaration == null) {
+                declaration = KrtNativeFindUsingTypeArity(binding.module,binding.source,syntax.name_start,length,
+                    context.native_scope,context.native_using_scope,-1);
+            }
+        } else {
+            declaration = KrtNativeFindNestedType(binding.module,owner,binding.source,component.name_start,component.name_length,-1);
+            if (declaration == null) { return null; }
+        }
+        if (declaration != null) { owner = declaration; }
+        if (component == syntax) { component = syntax.right; } else { component = component.next; }
+    }
+    if (owner == null || owner.native_generic_parameters == null) { return null; }
+    KrtAstNode enclosing = owner.native_owner;
+    if (enclosing != null && KrtNativeIsTemplate(enclosing)) {
+        enclosing = KrtNativeInferenceProjection(KrtNativeAccessOwner(binding.unit),KrtNativeNestedOrigin(enclosing));
+        if (enclosing == null || KrtNativeIsTemplate(enclosing)) { return null; }
+    }
+    if (enclosing == owner.native_owner) { return owner; }
+    KrtAstNode view = KrtAstMake(KrtAstKind.TypeDeclaration,owner.start,owner.length);
+    view.native_generic_origin = owner; view.native_owner = enclosing;
+    view.syntax_modifiers = owner.syntax_modifiers; return view;
+}
+
+bool KrtNativeBindDeferredUsingAlias(KrtAstNode statement,KrtNativeBinding binding) {
+    if (!KrtSourcesDeferredAlias(statement.start)) { return true; }
+    KrtAstNode directive = statement.left;
+    if (directive == null || directive.type_length <= 0) { return KrtNativeBindingError(binding,statement); }
+    KrtAstNode context = KrtAstMake(KrtAstKind.Type,statement.start,0);
+    context.native_scope = statement.native_scope; context.native_using_scope = statement.native_using_scope;
+    context.native_context = binding.unit.native_context != null ? binding.unit.native_context : binding.unit.native_owner;
+    KrtAstNode descriptor = KrtNativeAliasDescriptor(context,directive,binding.module,binding.source);
+    if (descriptor != null) { return KrtNativeAccessTypeAllowed(descriptor,binding) || KrtNativeAccessError(binding,directive); }
+    if (binding.module.native_error == 10) { return KrtNativeAccessError(binding,directive); }
+    if (binding.module.native_error == 0) {
+        KrtAstNode syntax = KrtNativeTypeSyntax(binding.source,directive.name_start,directive.name_length);
+        KrtAstNode family = syntax == null ? null : KrtNativeDeferredAliasFamily(context,syntax,binding);
+        if (family != null) { return KrtNativeAccessAllowed(family,binding,null,false) || KrtNativeAccessError(binding,directive); }
+    }
+    KrtDiagnosticMessage("E_IMPORT",8,statement.start,"cannot resolve using alias target");
+    return KrtNativeBindingError(binding,statement);
+}
+
+// Declaration checking resolves nominal symbols without inventing values for
+// open parameters, calculating a layout, or registering a specialization. A
+// cloned lexical frame keeps the existing import/name resolver while the
+// symbolic owner walk below supplies inheritance from the real base_syntax-type AST.
+KrtUsingScope KrtNativeAliasNameFrame(KrtUsingScope original) {
+    KrtUsingScope first = null; KrtUsingScope tail = null;
+    while (original != null) {
+        KrtUsingScope copy = KrtParserUsingScope(null,null,original.source_start);
+        copy.namespace_scope = original.namespace_scope; copy.imports = original.imports;
+        if (first == null) { first = copy; } else { tail.parent = copy; }
+        tail = copy; original = original.parent;
+    }
+    return first;
+}
+
+KrtAstNode KrtNativeAliasSymbolicPath(KrtAstNode syntax,KrtAstNode context,KrtNativeBinding binding,bool inherited,int32 depth) {
+    return KrtNativeAliasSymbolicPathVisited(syntax,context,binding,inherited,null);
+}
+
+KrtAstNode KrtNativeAliasSymbolicPathVisited(KrtAstNode syntax,KrtAstNode context,KrtNativeBinding binding,bool inherited,KrtAstNode visited) {
+    if (syntax == null) { return null; }
+    KrtUsingScope names = KrtNativeAliasNameFrame(context.native_using_scope);
+    KrtAstNode component = syntax; KrtAstNode owner = null;
+    KrtAstNode pending=null;
+    while (true) {
+        if(component==null){
+            if(pending==null){return owner;}
+            KrtAstNode resumed=pending;pending=resumed.alternate;visited=resumed.next;
+            syntax=resumed.left;context=resumed.native_context;component=resumed.right;
+            names=KrtNativeAliasNameFrame(context.native_using_scope);
+            if(owner==null){return null;}
+            continue;
+        }
+        KrtAstNode declaration = null; int32 arity = component.left == null ? -1 : KrtNativeTypeSyntaxArity(component);
+        if (owner == null) {
+            int64 length = component.name_start + component.name_length - syntax.name_start;
+            KrtAstNode alias = component == syntax ? KrtNativeUsingTypeAlias(context.native_using_scope,binding.source,component.name_start,component.name_length) : null;
+            if (alias != null) {
+                KrtAstNode target = KrtNativeTypeSyntax(binding.source,alias.name_start,alias.name_length);
+                if (target == null) { return null; }
+                KrtAstNode last = target.right;
+                if (last == null) { last = target; } else { while (last.next != null) { last = last.next; } }
+                last.left = component.left;
+                if(KrtNativeAliasSeen(visited,alias)){return null;}
+                KrtAstNode record=KrtNativeAliasVisit(visited,alias);
+                record.left=syntax;record.right=syntax.right;record.native_context=context;record.alternate=pending;
+                pending=record;visited=record;
+                context=KrtNativeAliasContext(context,alias);syntax=target;component=target;owner=null;
+                names=KrtNativeAliasNameFrame(context.native_using_scope);
+                continue;
+            } else {
+                if (component == syntax) {
+                    KrtAstNode lexical = context.native_context != null && context.native_context.kind == KrtAstKind.TypeDeclaration ? context.native_context : KrtNativeAccessOwner(binding.unit);
+                    while (lexical != null && declaration == null) {
+                        if (inherited) { declaration = KrtNativeAliasSymbolicNestedVisited(lexical,component.name_start,component.name_length,arity,binding,visited); }
+                        else { declaration = KrtNativeFindNestedDirectType(binding.module,lexical,binding.source,component.name_start,component.name_length,arity); }
+                        lexical = lexical.native_owner;
+                    }
+                }
+                if (declaration == null) {
+                    declaration = KrtNativeFindUsingTypeArity(binding.module,binding.source,syntax.name_start,length,context.native_scope,names,arity);
+                }
+            }
+        } else {
+            declaration = KrtNativeAliasSymbolicNestedVisited(owner,component.name_start,component.name_length,arity,binding,visited);
+            if (declaration == null) { return null; }
+        }
+        if (declaration != null) { owner = declaration; }
+        if (component == syntax) { component = syntax.right; } else { component = component.next; }
+    }
+}
+
+KrtAstNode KrtNativeAliasSymbolicBase(KrtAstNode owner,KrtAstNode base_syntax,KrtNativeBinding binding,int32 depth) {
+    return KrtNativeAliasSymbolicBaseVisited(owner,base_syntax,binding,null);
+}
+
+KrtAstNode KrtNativeAliasSymbolicBaseVisited(KrtAstNode owner,KrtAstNode base_syntax,KrtNativeBinding binding,KrtAstNode visited) {
+    if(base_syntax==null||KrtNativeAliasSeen(visited,base_syntax)){return null;}
+    visited=KrtNativeAliasVisit(visited,base_syntax);
+    KrtAstNode context = KrtAstMake(KrtAstKind.Type,base_syntax.start,0);
+    context.native_scope = owner.native_scope; context.native_using_scope = owner.native_using_scope; context.native_context = owner;
+    KrtAstNode syntax = base_syntax.syntax_type != null ? base_syntax.syntax_type : KrtNativeTypeSyntax(binding.source,base_syntax.type_start,base_syntax.type_length);
+    return KrtNativeAliasSymbolicPathVisited(syntax,context,binding,false,visited);
+}
+
+// Breadth first traversal shares a nominal ancestor and uses the nearest
+// declaration tier, matching concrete nested-name lookup. Source declaration
+// identity bounds the work without a fixed inheritance-depth limit.
+KrtAstNode KrtNativeAliasSymbolicOwners(KrtAstNode owner,KrtNativeBinding binding,int32 depth) {
+    return KrtNativeAliasSymbolicOwnersVisited(owner,binding,null);
+}
+
+KrtAstNode KrtNativeAliasSymbolicOwnersVisited(KrtAstNode owner,KrtNativeBinding binding,KrtAstNode visited) {
+    if (owner == null) { return null; }
+    KrtAstNode first = KrtAstMake(KrtAstKind.Type,owner.start,0); first.native_type = KrtNativeNestedOrigin(owner);
+    KrtAstNode tail = first; KrtAstNode entry = first;
+    while (entry != null) {
+        KrtAstNode base_syntax = entry.native_type.left;
+        while (base_syntax != null) {
+            KrtAstNode parent = KrtNativeAliasSymbolicBaseVisited(entry.native_type,base_syntax,binding,visited);
+            if (parent != null) {
+                parent = KrtNativeNestedOrigin(parent); KrtAstNode previous = first; bool seen = false;
+                while (previous != null) { if (previous.native_type == parent) { seen = true; break; } previous = previous.next; }
+                if (!seen) {
+                    KrtAstNode next = KrtAstMake(KrtAstKind.Type,parent.start,0); next.native_type = parent; next.native_size = entry.native_size + 1;
+                    tail.next = next; tail = next;
+                }
+            }
+            base_syntax = base_syntax.next;
+        }
+        entry = entry.next;
+    }
+    return first;
+}
+
+KrtAstNode KrtNativeAliasSymbolicNested(KrtAstNode owner,int64 start,int64 length,int32 arity,KrtNativeBinding binding,int32 depth) {
+    return KrtNativeAliasSymbolicNestedVisited(owner,start,length,arity,binding,null);
+}
+
+KrtAstNode KrtNativeAliasSymbolicNestedVisited(KrtAstNode owner,int64 start,int64 length,int32 arity,KrtNativeBinding binding,KrtAstNode visited) {
+    if (owner == null) { return null; }
+    KrtAstNode direct_owner = KrtNativeFindNestedDirectType(binding.module,owner,binding.source,start,length,arity);
+    if (direct_owner != null) { return direct_owner; }
+    KrtAstNode entry = KrtNativeAliasSymbolicOwnersVisited(owner,binding,visited); KrtAstNode chosen = null; int32 distance = 2147483647;
+    while (entry != null && entry.native_size <= distance) {
+        KrtAstNode direct = KrtNativeFindNestedDirectType(binding.module,entry.native_type,binding.source,start,length,arity);
+        if (direct != null) {
+            if (entry.native_size < distance) { chosen = direct; distance = entry.native_size; }
+            else if (chosen != direct) { return null; }
+        }
+        entry = entry.next;
+    }
+    return chosen;
+}
+
+bool KrtNativeAliasSymbolicDerives(KrtAstNode actual,KrtAstNode expected,KrtNativeBinding binding,int32 depth) {
+    return KrtNativeAliasSymbolicDerivesVisited(actual,expected,binding,null);
+}
+
+bool KrtNativeAliasSymbolicDerivesVisited(KrtAstNode actual,KrtAstNode expected,KrtNativeBinding binding,KrtAstNode visited) {
+    if (actual == null || expected == null) { return false; }
+    KrtAstNode entry = KrtNativeAliasSymbolicOwnersVisited(actual,binding,visited);
+    while (entry != null) { if (KrtNativeAccessSameOwner(entry.native_type,expected)) { return true; } entry = entry.next; }
+    return false;
+}
+
+bool KrtNativeAliasSymbolicAccess(KrtAstNode declaration,KrtNativeBinding binding,int32 depth) {
+    if(declaration==null){return false;}
+    KrtAstNode visited=null;
+    while(declaration!=null){
+        if(KrtNativeAliasSeen(visited,declaration)){return false;}
+        visited=KrtNativeAliasVisit(visited,declaration);
+    KrtAstNode owner = declaration.native_owner;
+    int32 mode = KrtNativeAccessMode(declaration);
+    bool same_module = KrtModulesSameModule(KrtNativeAccessOrigin(declaration).start,KrtNativeAccessOrigin(binding.unit).start);
+    if(mode==1||((mode==8192||mode==8196)&&same_module)){declaration=owner;continue;}
+    if (mode == 8192) { return false; } if (mode == 8196) { mode = 4; }
+    if (owner == null) { return mode == 2 && KrtNativeAccessSameFile(declaration,binding.unit); }
+    KrtAstNode caller = KrtNativeAccessOwner(binding.unit); KrtAstNode lexical = caller;
+    bool inside=false;KrtAstNode lexical_seen=null;
+    while(lexical!=null){
+        if(KrtNativeAccessSameOwner(owner,lexical)){inside=true;break;}
+        if(KrtNativeAliasSeen(lexical_seen,lexical)){return false;}
+        lexical_seen=KrtNativeAliasVisit(lexical_seen,lexical);lexical=lexical.native_owner;
+    }
+    if(inside){declaration=owner;continue;}
+    if (mode != 4 && mode != 6) { return false; }
+    if (mode == 6 && !same_module) { return false; }
+    if(!KrtNativeAliasSymbolicDerivesVisited(caller,owner,binding,null)){return false;}
+    declaration=owner;
+    }
+    return true;
+}
+
+bool KrtNativeAliasParameterName(KrtAstNode context,int64 start,int64 length,KrtNativeBinding binding) {
+    while (context != null) {
+        KrtAstNode parameter = KrtNativeNestedOrigin(context).native_generic_parameters;
+        while (parameter != null) {
+            if (KrtSemanticSameName(binding.source,start,length,parameter.name_start,parameter.name_length)) { return true; }
+            parameter = parameter.next;
+        }
+        context = context.native_context != null ? context.native_context : context.native_owner;
+    }
+    return false;
+}
+
+bool KrtNativeAliasNamespaceScope(KrtAstNode scope,KrtAstNode target,KrtAstNode context,KrtNativeBinding binding) {
+    while (scope != null && scope.name_length > 0) {
+        KrtAstNode declaration = KrtAstMake(KrtAstKind.TypeDeclaration,scope.start,scope.length);
+        declaration.name_start = scope.name_start; declaration.name_length = scope.name_length; declaration.native_scope = scope.left;
+        if (KrtNativeVisibleUsingName(declaration,context.native_scope,context.native_using_scope,binding.source,target.name_start,target.name_length)) { return true; }
+        scope = scope.left;
+    }
+    return false;
+}
+
+bool KrtNativeAliasNamespaceSyntax(KrtAstNode reference,KrtAstNode target,KrtAstNode context,KrtNativeBinding binding) {
+    while (reference != null) {
+        KrtAstNode declaration = reference.left;
+        if (reference.kind == KrtAstKind.NamespaceDeclaration && declaration != null) {
+            KrtAstNode name = KrtAstMake(KrtAstKind.TypeDeclaration,declaration.start,declaration.length);
+            name.name_start = declaration.name_start; name.name_length = declaration.name_length; name.native_scope = reference.native_scope;
+            if (name.name_length > 0 && KrtNativeVisibleUsingName(name,context.native_scope,context.native_using_scope,binding.source,target.name_start,target.name_length)) { return true; }
+            if (KrtNativeAliasNamespaceSyntax(reference.syntax_declarations,target,context,binding)) { return true; }
+        }
+        reference = reference.next;
+    }
+    return false;
+}
+
+bool KrtNativeAliasTargetAllowed(KrtAstNode directive,KrtAstNode context,KrtNativeBinding binding,KrtAstNode visited,int32 depth) {
+    while(directive!=null){
+    KrtAstNode previous = visited;
+    while (previous != null) { if (previous.native_type == directive) { return false; } previous = previous.next; }
+    KrtAstNode record = KrtAstMake(KrtAstKind.Type,directive.start,0); record.native_type = directive; record.next = visited;
+    KrtAstNode syntax = KrtNativeTypeSyntax(binding.source,directive.name_start,directive.name_length);
+    if (syntax == null) { return false; }
+    if (syntax.right == null && syntax.left == null) {
+        KrtParser parser = KrtNativeTypeParser(binding.source,directive.name_start,directive.name_length);
+        bool builtin = false;
+        try { builtin = parser != null && KrtParserIsBuiltinType(parser); }
+        finally { KrtNativeReleaseTypeParser(parser); }
+        if (builtin) { return true; }
+        if (KrtNativeAliasParameterName(binding.unit,syntax.name_start,syntax.name_length,binding)) { return true; }
+        KrtAstNode alias = KrtNativeUsingTypeAlias(context.native_using_scope,binding.source,syntax.name_start,syntax.name_length);
+        if(alias!=null){context=KrtNativeAliasContext(context,alias);directive=alias;visited=record;continue;}
+    }
+    KrtAstNode declaration = KrtNativeAliasSymbolicPath(syntax,context,binding,true,0);
+    if (declaration != null) {
+        if (KrtNativeAliasSymbolicAccess(declaration,binding,0)) { return true; }
+        KrtDiagnostic("E_ACCESS",8,directive.start); return KrtNativeAccessError(binding,directive);
+    }
+    KrtAstNode candidate = binding.module.declarations;
+    while (candidate != null) {
+        if (KrtNativeAliasNamespaceScope(candidate.native_scope,directive,context,binding)) { return true; }
+        candidate = candidate.next;
+    }
+    candidate = binding.module.left;
+    while (candidate != null) {
+        if (KrtNativeAliasNamespaceScope(candidate.native_scope,directive,context,binding)) { return true; }
+        candidate = candidate.next;
+    }
+    if (KrtNativeAliasNamespaceSyntax(binding.module.syntax_declarations,directive,context,binding)) { return true; }
+    KrtSourceDirective source = KrtSourcesDirectiveAt(directive.start);
+    if (source == null) {
+        KrtSourceFile file = KrtDriverActiveBundle == null ? null : KrtDriverActiveBundle.files;
+        while (file != null && source == null) {
+            KrtSourceDirective imported = file.directives;
+            while (imported != null) {
+                if (directive.name_start >= file.start + imported.position && directive.name_start < file.start + imported.end) { source = imported; break; }
+                imported = imported.next;
+            }
+            file = file.order_next;
+        }
+    }
+    return source != null && source.files != null;
+    }
+    return false;
+}
+
+bool KrtNativeValidateAliasSymbol(KrtAstNode statement,KrtNativeBinding binding) {
+    KrtAstNode directive = statement.left;
+    if (directive == null || directive.type_length <= 0) { return true; }
+    KrtAstNode context = KrtAstMake(KrtAstKind.Type,statement.start,0);
+    context.native_scope = statement.native_scope; context.native_using_scope = statement.native_using_scope;
+    context.native_context = binding.unit.native_context != null ? binding.unit.native_context : binding.unit.native_owner;
+    if (KrtNativeAliasTargetAllowed(directive,context,binding,null,0)) { return true; }
+    if (binding.module.native_error == 10) { return false; }
+    KrtDiagnosticMessage("E_IMPORT",8,statement.start,"cannot resolve using alias target");
+    return KrtNativeBindingError(binding,statement);
+}
+
+bool KrtNativeValidateUsingTree(KrtAstNode node,KrtNativeBinding binding) {
+    while (node != null) {
+        if (node.kind == KrtAstKind.UsingDirective) {
+            if (!KrtNativeValidateAliasSymbol(node,binding)) { return false; }
+        } else {
+            if (!KrtNativeValidateUsingTree(node.left,binding) || !KrtNativeValidateUsingTree(node.right,binding) ||
+                !KrtNativeValidateUsingTree(node.alternate,binding) || !KrtNativeValidateUsingTree(node.body,binding)) { return false; }
+        }
+        node = node.next;
+    }
+    return true;
+}
+
+bool KrtNativeValidateDeclarationAliases(KrtAstNode module,int64 source,KrtNativeModule output) {
+    KrtNativeBinding binding = new KrtNativeBinding(); binding.module = module; binding.source = source; binding.error_start = -1;
+    KrtAstNode declaration = module.declarations;
+    while (declaration != null) {
+        KrtAstNode caller = KrtAstMake(KrtAstKind.Function,declaration.start,0);
+        caller.native_owner = declaration; caller.native_context = declaration; caller.native_scope = declaration.native_scope;
+        caller.native_using_scope = declaration.native_using_scope; binding.unit = caller;
+        KrtAstNode reference = declaration.syntax_declarations;
+        while (reference != null) {
+            if (reference.kind == KrtAstKind.UsingDirective && !KrtNativeValidateAliasSymbol(reference.left,binding)) {
+                output.error_start = binding.error_start; return false;
+            }
+            reference = reference.next;
+        }
+        KrtAstNode method = declaration.declarations;
+        while (method != null && method.native_owner == declaration) {
+            binding.unit = method;
+            if (!KrtNativeValidateUsingTree(method.left,binding)) { output.error_start = binding.error_start; return false; }
+            method = method.next;
+        }
+        declaration = declaration.next;
+    }
+    KrtAstNode function_node = module.left;
+    while (function_node != null) {
+        binding.unit = function_node;
+        if (!KrtNativeValidateUsingTree(function_node.left,binding)) { output.error_start = binding.error_start; return false; }
+        function_node = function_node.next;
+    }
+    return true;
+}

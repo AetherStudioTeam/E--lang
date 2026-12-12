@@ -1,0 +1,47 @@
+// Parse holes on the original source. A bounded fork preserves lexical
+// scope, byte offsets and the outer parser's position after the closing quote.
+KrtAstNode KrtParserInterpolation(KrtParser parser) {
+    int64 start = parser.token.start;
+    KrtLexerNext(parser.lexer,parser.token);
+    if (parser.token.kind != KrtTokenKind.String || parser.token.start != start+1) {
+        KrtParserRecordExpected(parser,KrtTokenKind.String,"expected interpolated string after '$'");
+        return KrtAstMake(KrtAstKind.Invalid,start,1);
+    }
+    int64 end = parser.token.start + parser.token.length - 1;
+    KrtAstNode node = KrtAstMake(KrtAstKind.InterpolatedString,start,end+1-start);
+    KrtParser part = KrtParserFork(parser);
+    try {
+        KrtLexer cursor = part.lexer;
+        cursor.position = parser.token.start+1;
+        cursor.length = end;
+        cursor.line = parser.token.line; cursor.column = parser.token.column+1;
+        KrtAstNode tail = null;
+        while (true) {
+            int64 begin = cursor.position;
+            while (cursor.position < end) {
+                int64 current = lexer_at(cursor,0);
+                if (current == 92 || ((current == 123 || current == 125) && lexer_at(cursor,1) == current)) {
+                    lexer_advance(cursor); lexer_advance(cursor);
+                } else if (current == 123) { break; }
+                else { lexer_advance(cursor); }
+            }
+            if (cursor.position > begin || tail == null) {
+                KrtAstNode text = KrtAstMake(KrtAstKind.StringPart,begin,cursor.position-begin);
+                if (tail == null) { node.left = text; } else { tail.next = text; }
+                tail = text; node.child_count = node.child_count + 1;
+            }
+            if (cursor.position >= end) { break; }
+            lexer_advance(cursor);
+            KrtLexerNext(cursor,part.token);
+            KrtAstNode expression = KrtParserParseExpression(part,1);
+            if (part.errors != 0 || expression == null || part.token.kind != KrtTokenKind.RightBrace) {
+                parser.token.start = part.errors > 0 ? part.error_start : part.token.start;
+                KrtParserRecordExpected(parser,KrtTokenKind.RightBrace,"invalid expression inside interpolated string");
+                break;
+            }
+            tail.next = expression; tail = expression; node.child_count = node.child_count + 1;
+        }
+    } finally { KrtParserReleaseFork(part); }
+    KrtLexerNext(parser.lexer,parser.token);
+    return node;
+}

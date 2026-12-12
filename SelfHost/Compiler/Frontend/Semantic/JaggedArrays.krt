@@ -1,0 +1,17 @@
+// Context flows through literal array layers only. A stored nested array is a
+// reference with its complete invariant element shape and cannot be retyped.
+bool KrtNativeContextualArrayCompatible(KrtAstNode expected, KrtAstNode value, KrtNativeBinding binding) {
+    if(KrtNativeMethodGroupNeedsContext(value,binding)){return KrtNativeBoxContextArgumentScore(value,expected,binding)>=0;}
+    if (KrtNativeCallNeedsContext(value)) { return KrtNativeBoxContextArgumentScore(value,expected,binding) >= 0; }
+    if (value.kind == KrtAstKind.ArrayLiteral && expected.native_array && expected.native_fixed_length == 0) {
+        KrtAstNode item = KrtNativeArrayElement(expected); KrtAstNode child = value.left;
+        while (child != null) {
+            if (!KrtNativeContextualArrayCompatible(item,child,binding)) { return false; }
+            child = child.next;
+        }
+        return true;
+    }
+    if (KrtNativeClosureNeedsContext(value)) { return KrtNativeClosureArgumentScore(value,expected,binding) >= 0; }
+    if (KrtNativeBoxContextNeedsType(value)) { return KrtNativeBoxContextArgumentScore(value,expected,binding) >= 0; }
+    return KrtNativeCompatibleValue(expected,value);
+}

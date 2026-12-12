@@ -26,3 +26,6 @@ target_include_directories(arklink PUBLIC
 add_executable(ArkLink src/Main.c)
 target_link_libraries(ArkLink PRIVATE arklink)
 target_compile_options(ArkLink PRIVATE -Wall -Wextra -Werror)
+if(MINGW)
+    target_link_options(ArkLink PRIVATE -municode)
+endif()

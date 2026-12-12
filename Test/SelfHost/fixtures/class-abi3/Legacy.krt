@@ -1,0 +1,7 @@
+namespace Legacy;
+public struct Pair{int64 first;int64 second;byte bytes[5];}
+public class Root{public int32 root;public Root(int32 seed){root=seed;}public virtual int32 Read(){return root;}}
+public class Child:Root{public int32 own;public Child(int32 seed):base(seed+1){own=seed+2;}public override int32 Read(){return root+own;}}
+int32 ReadRoot(Root value){return value.root;}
+Root Create(int32 seed){return new Child(seed);}
+Pair Echo(Pair value){value.first+=7;value.second+=11;value.bytes[4]+=13;return value;}

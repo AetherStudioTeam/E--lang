@@ -1,0 +1,154 @@
+// Precision is proved from the instruction that actually normalizes a value,
+// never inferred from its source annotation alone. Address-taken local homes
+// remain memory; a normalized temporary copied out of that memory may pack.
+int32 KrtKroSsaPackingBits(KrtSsaModule ssa,int32 value){
+    if(KrtDriverOptimization<=0||KrtDriverDebug||!KrtSsaPureScalar(ssa,value)||
+        ssa.types[value]!=1||ssa.widths[value]!=64||
+        ssa.handlers[ssa.block_functions[ssa.value_blocks[value]]]){return 64;}
+    int64 width=ssa.semantic_widths[value];int32 bits=KrtSsaIntegerBits(width);int32 budget=64;
+    if(bits<2||bits>=64||!KrtSsaIntegerNormalized(ssa,value,width,0,ref budget)){return 64;}
+    if(ssa.ops[value]==100){
+        int32 function_index=ssa.block_functions[ssa.value_blocks[value]];int32 at=ssa.starts[function_index];
+        while(at<ssa.ends[function_index]){if(ssa.ops[at]==29&&ssa.args[at]==ssa.args[value]){return 64;}at++;}
+    }
+    return bits;
+}
+
+bool KrtKroSsaPackingReuse(KrtSsaModule ssa,int32 value,int32 source,int32 position,int32 source_end){
+    if(value!=position||source_end!=position){return false;}
+    int32 op=ssa.ops[value];
+    bool scalar=KrtSsaPureScalar(ssa,value)&&((op>=4&&op<=16)||op==28||op==31||(op==19&&ssa.args[value]>=0));
+    // Payload emitters read all operands into canonical scratch before Store.
+    bool wide=KrtSsaWidePayload(ssa,value)&&(op==61||op==68||op==67);
+    if(!scalar&&!wide){return false;}
+    int32 operand=0;while(operand<ssa.operand_counts[value]){if(ssa.operands[ssa.operand_starts[value]+operand]==source){return true;}operand++;}
+    return false;
+}
+
+uint64 KrtKroSsaPackingBankMask(KrtSsaAllocation allocation,int32 value,int32 bank){
+    if(allocation.registers[value]==bank){return KrtKroSsaSlice(allocation,value)?
+        KrtKroSsaRangeMask(allocation.bit_offsets[value],allocation.bit_widths[value]):~(uint64)0;}
+    return KrtKroSsaPair(allocation,value)&&allocation.register_highs[value]==bank?~(uint64)0:0;
+}
+
+void KrtKroSsaPackingPlan(KrtSsaModule ssa,KrtSsaAllocation allocation,int32 first,int32 last,
+    int32[] begin,int32[] end,int64[] costs,int32[] buckets,int32[] next){
+    // With a minimum precision of two bits, three banks hold at most 96
+    // simultaneously active homes. Full words and pairs use the same set.
+    int32[] active=new int32[192];int32 a=0;int32 active_count=0;
+    uint64[] reserved=new uint64[3];int32 relative=0;
+    while(relative<last-first){
+        int32 position=first+relative;int32 value=buckets[relative];
+        int32 bank_index=0;while(bank_index<3){reserved[bank_index]=0;bank_index++;}
+        int32 candidate=value;
+        while(candidate>=0){
+            if(ssa.ops[candidate]==101){int32 input=0;while(input<ssa.operand_counts[candidate]){
+                int32 source=ssa.operands[ssa.operand_starts[candidate]+input];
+                if(ssa.ops[source]!=1&&allocation.registers[source]>0&&end[source-first]<position){
+                    bank_index=0;while(bank_index<3){reserved[bank_index]=reserved[bank_index]|KrtKroSsaPackingBankMask(allocation,source,bank_index+1);bank_index++;}
+                }input++;
+            }}
+            candidate=next[candidate-first];
+        }
+        while(value>=0){
+            a=0;while(a<active_count){int32 owner=active[a];
+                if(owner>=0&&(end[owner-first]<position||KrtKroSsaPackingReuse(ssa,value,owner,position,end[owner-first]))){active[a]=-1;}a++;
+            }
+            while(active_count>0&&active[active_count-1]<0){active_count--;}
+            bool pair=KrtKroSsaPair(allocation,value);int32 bits=pair?64:allocation.bit_widths[value];
+            int32 chosen_bank=0;int32 chosen_high=0;int32 chosen_offset=0;int64 chosen_cost=9223372036854775807;int32 chosen_owners=0;int32 chosen_end=-1;
+            if(ssa.ops[value]==101){int32 input=0;while(input<ssa.operand_counts[value]&&chosen_bank==0){
+                int32 source=ssa.operands[ssa.operand_starts[value]+input];int32 source_bank=allocation.registers[source];
+                if(ssa.ops[source]!=1&&source_bank>0&&end[source-first]<position&&pair==KrtKroSsaPair(allocation,source)&&
+                    allocation.bit_widths[source]==allocation.bit_widths[value]){
+                    int32 source_offset=allocation.bit_offsets[source];int32 source_high=pair?allocation.register_highs[source]:0;
+                    uint64 source_mask=KrtKroSsaRangeMask(source_offset,bits);bool available=true;a=0;
+                    while(a<active_count){int32 owner=active[a];if(owner>=0&&((KrtKroSsaPackingBankMask(allocation,owner,source_bank)&source_mask)!=0||
+                        (pair&&KrtKroSsaPackingBankMask(allocation,owner,source_high)!=0))){available=false;}a++;}
+                    if(available){chosen_bank=source_bank;chosen_offset=source_offset;chosen_high=source_high;chosen_cost=0;}
+                }input++;
+            }}
+            // Prefer a wholly free bank while one is available. Packing is
+            // useful under pressure; it need not add masked transfers when
+            // the complete words already fit in physical registers.
+            if(!pair){int32 free_bank=1;while(free_bank<=3&&chosen_bank==0){
+                uint64 occupied=0;a=0;while(a<active_count){if(active[a]>=0){occupied=occupied|KrtKroSsaPackingBankMask(allocation,active[a],free_bank);}a++;}
+                if(occupied==0&&reserved[free_bank-1]==0){chosen_bank=free_bank;chosen_cost=0;}free_bank++;
+            }}
+            int32 bank=1;
+            while(bank<=3&&chosen_cost!=0){
+                int32 high=pair?1:0;
+                while(high<=(pair?3:0)){
+                    if(pair&&high<=bank){high++;continue;}
+                    int32 offset=0;
+                    while(offset<=64-bits){
+                        uint64 mask=KrtKroSsaRangeMask(offset,bits);
+                        if((reserved[bank-1]&mask)!=0||(pair&&reserved[high-1]!=0)){offset++;continue;}
+                        int64 cost=0;int32 owners=0;int32 latest_end=-1;
+                        a=0;while(a<active_count){int32 owner=active[a];
+                            if(owner>=0&&((KrtKroSsaPackingBankMask(allocation,owner,bank)&mask)!=0||
+                                (pair&&KrtKroSsaPackingBankMask(allocation,owner,high)!=0))){
+                                owners++;if(end[owner-first]>latest_end){latest_end=end[owner-first];}
+                                int64 addition=costs[owner-first];if(addition>9223372036854775807-cost){cost=9223372036854775807;}else{cost+=addition;}
+                            }a++;
+                        }
+                        if(cost<chosen_cost||(cost==chosen_cost&&owners==1&&
+                            (chosen_owners!=1||latest_end>chosen_end))){
+                            chosen_bank=bank;chosen_high=high;chosen_offset=offset;chosen_cost=cost;chosen_owners=owners;chosen_end=latest_end;
+                        }
+                        if(cost==0){break;}offset++;
+                    }
+                    if(chosen_cost==0){break;}high++;
+                }
+                if(chosen_cost==0){break;}bank++;
+            }
+            if(chosen_bank>0&&(chosen_cost==0||costs[value-first]>chosen_cost||
+                (costs[value-first]==chosen_cost&&chosen_owners==1&&chosen_end>end[value-first]))){
+                uint64 selected=KrtKroSsaRangeMask(chosen_offset,bits);int32 empty=-1;
+                a=0;while(a<active_count){int32 owner=active[a];
+                    if(owner>=0&&((KrtKroSsaPackingBankMask(allocation,owner,chosen_bank)&selected)!=0||
+                        (pair&&KrtKroSsaPackingBankMask(allocation,owner,chosen_high)!=0))){
+                        allocation.registers[owner]=0;allocation.register_highs[owner]=0;active[a]=-1;
+                    }
+                    if(active[a]<0&&empty<0){empty=a;}a++;
+                }
+                if(empty<0&&active_count<96){empty=active_count;active_count++;}
+                if(empty>=0){allocation.registers[value]=chosen_bank;allocation.register_highs[value]=chosen_high;
+                    allocation.bit_offsets[value]=chosen_offset;active[empty]=value;
+                    reserved[chosen_bank-1]=reserved[chosen_bank-1]&~selected;
+                    if(pair){reserved[chosen_high-1]=0;}
+                }
+            }
+            value=next[value-first];
+        }
+        relative++;
+    }
+    // Record whether a slice ever shares its bank with another live field.
+    // An exclusive field at offset zero can write a complete bank without a
+    // mask, while every shared field keeps the neighbouring bits intact.
+    int32 value=first;while(value<last){
+        allocation.packed_exclusive[value]=KrtKroSsaSlice(allocation,value)&&allocation.bit_offsets[value]==0;value++;
+    }
+    active_count=0;relative=0;
+    while(relative<last-first){
+        int32 position=first+relative;value=buckets[relative];
+        while(value>=0){
+            if(allocation.registers[value]>0){
+                int32 empty=-1;a=0;
+                while(a<active_count){int32 owner=active[a];
+                    if(owner>=0&&end[owner-first]<position){active[a]=-1;owner=-1;}
+                    if(owner>=0&&allocation.registers[owner]==allocation.registers[value]&&
+                        !KrtKroSsaLocationOverlap(allocation,owner,value)){
+                        allocation.packed_exclusive[owner]=false;allocation.packed_exclusive[value]=false;
+                    }
+                    if(owner<0&&empty<0){empty=a;}a++;
+                }
+                if(empty<0&&active_count<192){empty=active_count;active_count++;}
+                if(empty>=0){active[empty]=value;}
+            }
+            value=next[value-first];
+        }
+        relative++;
+    }
+    delete active;delete reserved;
+}

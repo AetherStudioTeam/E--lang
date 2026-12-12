@@ -22,6 +22,52 @@ class SeedArrayBoundsTests(unittest.TestCase):
             result = subprocess.run([str(program)], capture_output=True, timeout=10)
             self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
+    def test_dynamic_lengths_are_evaluated_once_in_both_forms(self):
+        source = '''
+int32 Next(ref int32 n){n++;return n;}
+int32 main(){
+    int32 count=40;
+    int32 first[Next(ref count)];
+    int32[] second=new int32[Next(ref count)];
+    int32 empty[0];byte[] none=new byte[0];
+    if(first.Length!=41||second.Length!=42||count!=42){return 1;}
+    if(empty.Length!=0||none.Length!=0){return 2;}
+    first[40]=39;second[41]=3;
+    int32 total=first[40]+second[41];
+    delete first;delete second;delete empty;delete none;
+    return total-42;
+}
+'''
+        for level in (0, 2, 3):
+            with self.subTest(level=level):
+                self.compile_run("dynamic-length", source, 0, level)
+
+    def test_scaled_lengths_are_checked_before_narrowing_or_multiplication(self):
+        for kind, argument in (
+            ("int32", "-1"),
+            ("uint64", "(uint64)-1"),
+            ("int64", "2305843009213693953"),
+            ("int128", "-1"),
+            ("uint128", "((uint128)1<<80)+3"),
+        ):
+            for level in (0, 2):
+                with self.subTest(kind=kind, level=level):
+                    source = (f"int32 Make({kind} n){{int64[] a=new int64[n];return 1;}}"
+                              f"int32 main(){{return Make({argument});}}")
+                    self.compile_run("overflow", source, 70, level)
+
+    def test_invalid_size_types_are_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="kairote-seed-size-") as directory:
+            work = Path(directory)
+            code = work / "length.krt"
+            for declaration in ("int32[] a=new int32[1.5]", "int32 a[1.5]", "int32[] a=new int32[-1]"):
+                with self.subTest(declaration=declaration):
+                    code.write_text("int32 main(){" + declaration + ";return 0;}")
+                    result = subprocess.run([KRTC, code, "output", work / "program"], cwd=work,
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("Array size", result.stdout + result.stderr)
+
     def test_valid_reads_writes_and_single_evaluation(self):
         source = """
 int32 next(ref int32 count) { count++; return count-1; }
@@ -71,12 +117,23 @@ int32 main() {
 
     def test_fixed_local_arrays_are_checked(self):
         valid = "int32 main() { int32 values[2]; values[0]=19; values[1]=23; return values[0]+values[1]==42 ? 0 : 1; }"
-        invalid = "int32 main() { int32 values[2]; return values[2]; }"
+        invalid = "int32 get(int32 i){int32 values[2];return values[i];}int32 main(){return get(2);}"
         for level in (0, 2):
             with self.subTest(level=level, index="valid"):
                 self.compile_run("fixed-array-valid", valid, 0, level)
             with self.subTest(level=level, index="past-end"):
                 self.compile_run("fixed-array-past-end", invalid, 70, level)
+
+
+    def test_constant_past_end_rejected_before_codegen(self):
+        with tempfile.TemporaryDirectory(prefix="kairote-seed-bounds-") as directory:
+            source = Path(directory) / "constant.krt"
+            source.write_text("int32 main(){int32 a[2];return a[2];}")
+            result = subprocess.run([KRTC, "-O2", source, "-o", source.with_suffix("")],
+                                    cwd=directory, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("out of bounds", result.stdout + result.stderr)
+            self.assertFalse(source.with_suffix("").exists())
 
 
 if __name__ == "__main__":

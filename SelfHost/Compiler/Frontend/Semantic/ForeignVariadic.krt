@@ -1,0 +1,63 @@
+KrtAstNode KrtNativeForeignPromotion(KrtAstNode argument){
+    KrtAstNode expected=KrtAstMake(KrtAstKind.Type,argument.start,argument.length);KrtNativeCopyType(expected,argument);
+    if(argument.native_float==4){expected.native_float=8;expected.native_width=8;expected.native_base_width=8;expected.native_storage_size=8;expected.native_alignment=8;}
+    else if(!KrtNativePointerValue(argument)&&!KrtNativeInlineValue(argument)&&argument.native_float==0&&argument.native_width<4){
+        expected.native_type=null;expected.native_boolean=false;expected.native_character=false;expected.native_unsigned=false;
+        expected.native_width=4;expected.native_base_width=4;expected.native_bits=32;expected.native_storage_size=4;expected.native_alignment=4;
+    }return expected;
+}
+
+// Zero means ordinary overload resolution should proceed; -1 is a diagnostic.
+int32 KrtNativeBindForeignVariadic(KrtAstNode node,KrtNativeBinding binding,int64 start,int64 length){
+    KrtAstNode selected=null;int64 best=-1;bool ambiguous=false;bool saw=false;
+    KrtAstNode ranked_selected=null;bool group_eligible=true;bool ranked_ambiguous=false;
+    int32 best_worst=0;int32 best_converted=0;int64 best_distance=0;
+    int64 ranked_scope=-1;int32 ranked_fixed=-1;
+    KrtNativeFunctionEntry entry=KrtNativeFunctionCandidates(binding.module,binding.source,start,length);
+    while(entry!=null){KrtAstNode candidate=entry.declaration;
+        if(candidate.syntax_foreign_c&&candidate.syntax_foreign_variadic&&candidate.native_owner==null&&
+           KrtSemanticSameName(binding.source,start,length,candidate.name_start,candidate.name_length)&&KrtNativeFunctionScopeScore(candidate,node.left,binding)>=0){
+            saw=true;
+            if(candidate.parameter_count<=node.parameter_count&&KrtNativeAccessAllowed(candidate,binding,null,false)){
+                int64 score=KrtNativeFunctionScopeScore(candidate,node.left,binding)*KrtNativeRankingUnit;
+                bool eligible=true;int32 worst=0;int32 converted=0;int64 distance=0;
+                int64 scope=KrtNativeFunctionScopeScore(candidate,node.left,binding);
+                KrtAstNode argument=node.right;int32 index=0;
+                while(index<candidate.parameter_count&&score>=0){
+                    if(argument==null){score=-1;break;}int64 part=KrtNativeArgumentScoreRanked(argument,candidate,index,binding,ref eligible,ref worst,ref converted,ref distance);
+                    if(part<0){score=-1;}else{score+=part;}index++;argument=argument.next;
+                }
+                if(score>best){selected=candidate;best=score;ambiguous=false;}else if(score>=0&&score==best){ambiguous=true;}
+                if(score>=0){
+                    // Preserve the existing scope-weighted fallback across
+                    // different foreign scopes, with a uniform rule per group.
+                    if(ranked_scope<0){ranked_scope=scope;ranked_fixed=candidate.parameter_count;}
+                    else if(scope!=ranked_scope||candidate.parameter_count!=ranked_fixed){group_eligible=false;}
+                    if(!eligible){group_eligible=false;}
+                    else if(ranked_selected==null||KrtNativeOverloadRankBetter(worst,converted,distance,best_worst,best_converted,best_distance)){
+                        ranked_selected=candidate;best_worst=worst;best_converted=converted;best_distance=distance;ranked_ambiguous=false;
+                    }else if(KrtNativeOverloadRankEqual(worst,converted,distance,best_worst,best_converted,best_distance)){ranked_ambiguous=true;}
+                }
+            }
+        }entry=KrtNativeFunctionCandidateNext(entry,binding.module,binding.source);
+    }
+    if(group_eligible&&ranked_selected!=null){selected=ranked_selected;ambiguous=ranked_ambiguous;}
+    if(!saw){return 0;}if(selected==null||ambiguous||!KrtNativeRejectNamedArguments(node.right,binding)){KrtNativeBindingError(binding,node);return -1;}
+    KrtAstNode argument=node.right;int32 index=0;
+    while(argument!=null){
+        argument.native_argument_index=index;
+        KrtAstNode expected=null;bool reference=false;
+        if(index<selected.parameter_count){expected=KrtAstMake(KrtAstKind.Type,argument.start,0);reference=selected.parameter_refs[index];
+            if(!KrtNativeSignatureType(expected,selected,index,binding.module,binding.source)||!KrtNativeBindContextExpression(argument,expected,binding)){return -1;}
+        }else{
+            expected=KrtNativeForeignPromotion(argument);KrtForeignShape shape=KrtForeignShapeFromType(expected,0);
+            if(!shape.ok||shape.kind==0||argument.native_function_pointer!=null||(argument.kind==KrtAstKind.Unary&&argument.op==200)){
+                binding.module.native_error=13;KrtNativeBindingError(binding,argument);return -1;
+            }
+        }
+        if(KrtNativeInlineValue(expected)&&!reference&&argument.native_argument_frame_offset<0){argument.native_argument_frame_offset=KrtNativeReserveFrame(binding,expected);if(argument.native_argument_frame_offset<0){return -1;}}
+        index++;argument=argument.next;
+    }
+    node.native_target=selected;node.value=selected.value;
+    if(!KrtNativeSignatureType(node,selected,-1,binding.module,binding.source)||!KrtNativeBindAggregateFrame(node,binding)){return -1;}return 1;
+}

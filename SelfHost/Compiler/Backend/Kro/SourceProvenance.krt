@@ -1,0 +1,59 @@
+// Optional source maps are a separate local KRO symbol. Existing ABI2/3
+// readers continue to consume the declaration interface they understand.
+void KrtKroProvenanceSegment(KrtAbiBytes bytes,KrtSourceLineMap lines,int64 output,int64 original,int64 length,ref int32 count){
+    if(length<=0){return;}if(output>2147483646||original>2147483646||length>2147483646){bytes.ok=false;return;}
+    int32 line=0;int32 column=0;KrtSourceLineMapPosition(lines,original,ref line,ref column);
+    KrtAbiWord(bytes,(int32)output);KrtAbiWord(bytes,(int32)original);KrtAbiWord(bytes,(int32)length);KrtAbiWord(bytes,line);KrtAbiWord(bytes,column);count++;
+}
+
+KrtAbiBytes KrtKroProvenanceFile(KrtSourceFile file,KrtModuleMetadataEdit edits,ref int32 count){
+    int64 start=file.start;int64 length=file.length;if(file.lines==null){file.lines=KrtSourceLineMapNew(file.original,file.length);}
+    KrtAbiBytes bytes=KrtAbiNew();int64 cursor=start;int64 end=start+length;int64 output=0;
+    while(edits!=null&&edits.end<=start){edits=edits.next;}
+    while(edits!=null&&edits.start<end){
+        if(edits.start<cursor||edits.body<edits.start||edits.end<edits.body||edits.end>end){bytes.ok=false;return bytes;}
+        int64 copied=edits.start-cursor;KrtKroProvenanceSegment(bytes,file.lines,output,cursor-start,copied,ref count);output+=copied;cursor=edits.start;
+        if(edits.insertion!=null){output+=edits.insertion.count;edits=edits.next;continue;}
+        if(!edits.foreign){output+=7;} // Existing extern "C" remains in place.
+        if(edits.implicit_virtual){output+=8;}
+        if(edits.keyword_length>0){
+            if(edits.keyword_start<cursor||edits.keyword_start+edits.keyword_length>edits.body){bytes.ok=false;return bytes;}
+            copied=edits.keyword_start-cursor;
+            KrtKroProvenanceSegment(bytes,file.lines,output,cursor-start,copied,ref count);
+            // The generated int64 result type replaces function, func or fn.
+            output+=copied+5;cursor=edits.keyword_start+edits.keyword_length;
+        }
+        copied=edits.body-cursor;KrtKroProvenanceSegment(bytes,file.lines,output,cursor-start,copied,ref count);output+=copied;
+        output+=2; // Replaced body becomes ";\n".
+        cursor=edits.end;edits=edits.next;
+    }
+    KrtKroProvenanceSegment(bytes,file.lines,output,cursor-start,end-cursor,ref count);return bytes;
+}
+
+bool KrtKroAppendLocalBlob(KrtKroObject output,KrtAbiBytes bytes,string marker){
+    if(bytes==null||!bytes.ok||output.rodata_size<0||bytes.count>2147483646-output.rodata_size||output.symbol_count>67108862){return false;}
+    int32 offset=output.rodata_size;byte[] rodata=new byte[offset+bytes.count];int32 index=0;
+    while(index<offset){rodata[index]=output.rodata_bytes[index];index++;}index=0;while(index<bytes.count){rodata[offset+index]=bytes.data[index];index++;}
+    output.rodata_bytes=rodata;output.rodata_size=offset+bytes.count;
+    int32 symbol=output.symbol_count;byte[] symbols=new byte[(symbol+1)*32];index=0;while(index<symbol*32){symbols[index]=output.symbol_bytes[index];index++;}output.symbol_bytes=symbols;
+    int32 marker_length=(int32)KrtDriverStringLength((int64)marker);int32 name=output.strtab_size;
+    if(marker_length>2147483646-name-1){return false;}byte[] names=new byte[name+marker_length+1];index=0;while(index<name){names[index]=output.string_bytes[index];index++;}
+    unsafe(using krt.mem;){byte* text=(byte*)(int64)marker;index=0;while(index<marker_length){names[name+index]=text[index];index++;}}
+    names[name+marker_length]=0;output.string_bytes=names;output.strtab_size=name+marker_length+1;
+    KrtKroLibrarySymbol(output,symbol,name,offset,bytes.count,2);KrtKroLibraryWord(output.symbol_bytes,symbol*32+16,0);output.symbol_count=symbol+1;return true;
+}
+
+bool KrtKroSourceProvenance(KrtAstNode ast,int64 source,KrtKroObject output){
+    if(KrtDriverActiveBundle==null){return true;}
+    KrtAbiBytes bytes=KrtAbiNew();KrtAbiWord(bytes,0x33565250);KrtAbiWord(bytes,4);KrtAbiWord(bytes,0);KrtAbiWord(bytes,0);
+    KrtModuleMetadataEdit edits=KrtModuleMetadataEdits(ast,source);int32 files=0;KrtSourceFile file=KrtDriverActiveBundle.files;
+    while(file!=null){if(!file.imported_metadata){int32 segments=0;KrtAbiBytes spans=KrtKroProvenanceFile(file,edits,ref segments);
+        int64 identity=KrtSourcesIdentityPath(file);int64 path_length=KrtDriverStringLength(identity);
+        if(path_length>4096){bytes.ok=false;return false;}
+        int32 length=(int32)path_length;KrtAbiWord(bytes,length);KrtAbiWord(bytes,segments);
+        unsafe(using krt.mem;){byte* path=(byte*)identity;int32 index=0;while(index<length){KrtAbiByte(bytes,path[index++]);}}
+        KrtAbiAppend(bytes,spans);files++;
+    }file=file.order_next;}
+    KrtKroLibraryWord(bytes.data,8,files);KrtKroLibraryWord(bytes.data,12,bytes.count);
+    return KrtKroAppendLocalBlob(output,bytes,"_KRT_SOURCE3_PROVENANCE");
+}

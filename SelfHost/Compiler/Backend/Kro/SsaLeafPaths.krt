@@ -1,0 +1,316 @@
+// A scalar return path can run before the ordinary frame is established.  It
+// reads the incoming ABI values directly and changes only rax/rbx; every
+// temporary push has a matching pop before a branch or return.  The remaining
+// paths enter the unchanged prologue with their original arguments intact.
+class KrtKroSsaLeafScope {
+    public KrtKroSsaLeafScope parent;
+    public int32[] blocks;
+    public int32[] predecessors;
+    public int32 count;
+}
+
+class KrtKroSsaLeafPlan {
+    public KrtKroSsaLeafScope prefix;
+    public KrtKroSsaLeafScope yes;
+    public KrtKroSsaLeafScope no;
+    public int32 condition;
+    public int32 yes_return;
+    public int32 no_return;
+    public int32 function_index;
+}
+
+KrtKroSsaLeafScope KrtKroSsaLeafScopeNew(KrtKroSsaLeafScope parent) {
+    KrtKroSsaLeafScope scope=new KrtKroSsaLeafScope();scope.parent=parent;
+    scope.blocks=new int32[32];scope.predecessors=new int32[32];return scope;
+}
+
+void KrtKroSsaLeafScopeDelete(KrtKroSsaLeafScope scope) {
+    if(scope!=null){delete scope.blocks;delete scope.predecessors;delete scope;}
+}
+
+bool KrtKroSsaLeafVisit(KrtSsaModule ssa,KrtKroSsaLeafScope scope,int32 function_index,int32 block,int32 predecessor) {
+    if(block<0||block>=ssa.block_count||ssa.block_functions[block]!=function_index||scope.count>=32){return false;}
+    KrtKroSsaLeafScope cursor=scope;
+    while(cursor!=null){int32 index=0;while(index<cursor.count){if(cursor.blocks[index]==block){return false;}index++;}cursor=cursor.parent;}
+    scope.blocks[scope.count]=block;scope.predecessors[scope.count]=predecessor;scope.count=scope.count+1;return true;
+}
+
+int32 KrtKroSsaLeafResolve(KrtSsaModule ssa,KrtKroSsaLeafScope scope,int32 value) {
+    int32 steps=0;
+    while(value>=0&&value<ssa.count&&ssa.ops[value]==101&&steps<64){
+        int32 block=ssa.value_blocks[value];int32 predecessor=-1;KrtKroSsaLeafScope cursor=scope;
+        while(cursor!=null&&predecessor<0){
+            int32 index=0;while(index<cursor.count){if(cursor.blocks[index]==block){predecessor=cursor.predecessors[index];break;}index++;}
+            cursor=cursor.parent;
+        }
+        if(predecessor<0){return -1;}
+        int32 operand=0;int32 start=ssa.operand_starts[value];int32 incoming=-1;
+        while(operand<ssa.operand_counts[value]){if(ssa.phi_predecessors[start+operand]==predecessor){incoming=ssa.operands[start+operand];break;}operand++;}
+        if(incoming<0||incoming==value){return -1;}value=incoming;steps++;
+    }
+    return value>=0&&value<ssa.count&&ssa.ops[value]!=101?value:-1;
+}
+
+bool KrtKroSsaLeafCast(int64 width) {
+    if(width==1||width==-1||width==2||width==-2||width==4||width==-4||width==8||width==-8){return true;}
+    int64 bits=(width<0?-width:width)-1000;
+    return bits>=2&&bits<=64&&(bits&1)==0;
+}
+
+bool KrtKroSsaLeafNormalized(KrtSsaModule ssa,KrtKroSsaLeafScope scope,int32 value,int64 width,int32 depth,ref int32 budget){
+    value=KrtKroSsaLeafResolve(ssa,scope,value);
+    if(value<0||depth>8||budget<=0){return false;}budget--;
+    int32 op=ssa.ops[value];int32 start=ssa.operand_starts[value];
+    if(ssa.operand_counts[value]==2){
+        int32 left=KrtKroSsaLeafResolve(ssa,scope,ssa.operands[start]);
+        int32 right=KrtKroSsaLeafResolve(ssa,scope,ssa.operands[start+1]);
+        if(op==4&&left>=0&&ssa.ops[left]==1&&ssa.args[left]==0){
+            return KrtKroSsaLeafNormalized(ssa,scope,right,width,depth+1,ref budget);
+        }
+        if((op==4||op==5||op==10||op==11)&&right>=0&&ssa.ops[right]==1&&ssa.args[right]==0){
+            return KrtKroSsaLeafNormalized(ssa,scope,left,width,depth+1,ref budget);
+        }
+    }
+    return KrtSsaIntegerNormalized(ssa,value,width,depth,ref budget);
+}
+
+bool KrtKroSsaLeafScalar(KrtSsaModule ssa,int32 value) {
+    if(!KrtSsaPureScalar(ssa,value)){return false;}
+    int32 op=ssa.ops[value];int32 count=ssa.operand_counts[value];
+    if(op==1||op==100){return count==0;}
+    if(op==28){return count==1&&KrtKroSsaLeafCast(ssa.args[value]);}
+    if(op==14||op==15||op==31){return count==1;}
+    // Division can trap, and shifts use the incoming rcx argument register.
+    // Those expressions remain in the normal frame path.
+    return (op==4||op==5||op==6||op==9||op==10||op==11||op==16)&&count==2;
+}
+
+bool KrtKroSsaLeafExpression(KrtSsaModule ssa,KrtKroSsaLeafScope scope,int32 function_index,int32 value,int32 depth,ref int32 budget) {
+    value=KrtKroSsaLeafResolve(ssa,scope,value);
+    if(value<ssa.starts[function_index]||value>=ssa.ends[function_index]||depth>32||budget<=0||!KrtKroSsaLeafScalar(ssa,value)){return false;}
+    budget--;int32 op=ssa.ops[value];
+    if(op==100){return ssa.args[value]>=0&&ssa.args[value]<ssa.source.parameter_counts[function_index];}
+    int32 operand=0;int32 start=ssa.operand_starts[value];
+    while(operand<ssa.operand_counts[value]){
+        if(!KrtKroSsaLeafExpression(ssa,scope,function_index,ssa.operands[start+operand],depth+1,ref budget)){return false;}operand++;
+    }
+    return true;
+}
+
+int32 KrtKroSsaLeafReturn(KrtSsaModule ssa,KrtKroSsaLeafScope scope,int32 function_index,int32 block,int32 predecessor) {
+    int32 scanned=0;
+    while(KrtKroSsaLeafVisit(ssa,scope,function_index,block,predecessor)){
+        int32 index=ssa.block_starts[block];int32 terminator=-1;
+        while(index<ssa.block_ends[block]){
+            int32 op=ssa.ops[index];
+            if(op!=0&&op!=101&&scanned++>=128){return -1;}
+            if(op==20){return ssa.operand_counts[index]==1?index:-1;}
+            if(op==17){terminator=index;break;}
+            if(op!=0&&op!=101&&!KrtKroSsaLeafScalar(ssa,index)){return -1;}index++;
+        }
+        predecessor=block;block=ssa.block_left[block];
+        if(terminator<0&&ssa.block_right[predecessor]>=0){return -1;}
+    }
+    return -1;
+}
+
+bool KrtKroSsaLeafSignature(KrtSsaModule ssa,int32 function_index,KrtAstNode declaration) {
+    if(KrtDriverOptimization<2||KrtDriverDebug||declaration==null||declaration.syntax_foreign_c||function_index==ssa.source.entry||
+        ssa.handlers[function_index]||(ssa.source.aggregate_return_sizes!=null&&ssa.source.aggregate_return_sizes[function_index]!=0)){return false;}
+    KrtAstNode shape=KrtAstMake(KrtAstKind.Type,declaration.start,0);
+    bool ok=KrtNativeSignatureType(shape,declaration,-1,ssa.source.ast,ssa.source.source)&&!shape.native_ref&&shape.native_float==0&&!shape.native_wide&&
+        shape.native_type==null&&!shape.native_string&&!shape.native_array&&shape.native_pointer_depth==0&&shape.native_function_pointer==null;
+    int32 parameter=0;
+    while(ok&&parameter<ssa.source.parameter_counts[function_index]){
+        ok=declaration.parameter_refs!=null&&!declaration.parameter_refs[parameter]&&
+            KrtSsaPureScalar(ssa,ssa.starts[function_index]+parameter);parameter++;
+    }
+    delete shape;return ok;
+}
+
+KrtKroSsaLeafPlan KrtKroSsaLeafPlanFor(KrtSsaModule ssa,int32 function_index,KrtAstNode declaration) {
+    if(!KrtKroSsaLeafSignature(ssa,function_index,declaration)){return null;}
+    KrtKroSsaLeafPlan plan=new KrtKroSsaLeafPlan();plan.function_index=function_index;
+    plan.prefix=KrtKroSsaLeafScopeNew(null);plan.condition=-1;plan.yes_return=-1;plan.no_return=-1;
+    int32 block=ssa.function_blocks[function_index];int32 predecessor=-1;bool found=false;int32 scanned=0;
+    while(!found&&KrtKroSsaLeafVisit(ssa,plan.prefix,function_index,block,predecessor)){
+        int32 index=ssa.block_starts[block];bool scalar=true;
+        while(scalar&&!found&&index<ssa.block_ends[block]){
+            int32 op=ssa.ops[index];
+            if(op!=0&&op!=101&&scanned++>=128){scalar=false;break;}
+            if(op==20){plan.yes_return=ssa.operand_counts[index]==1?index:-1;found=true;}
+            else if(op==18){
+                found=true;
+                if(ssa.operand_counts[index]==1){
+                    plan.condition=ssa.operands[ssa.operand_starts[index]];
+                    plan.yes=KrtKroSsaLeafScopeNew(plan.prefix);plan.no=KrtKroSsaLeafScopeNew(plan.prefix);
+                    plan.yes_return=KrtKroSsaLeafReturn(ssa,plan.yes,function_index,ssa.block_left[block],block);
+                    plan.no_return=KrtKroSsaLeafReturn(ssa,plan.no,function_index,ssa.block_right[block],block);
+                }
+            }else if(op==17){break;}
+            else if(op!=0&&op!=101&&!KrtKroSsaLeafScalar(ssa,index)){scalar=false;}
+            index++;
+        }
+        if(!scalar){break;}
+        predecessor=block;block=ssa.block_left[block];
+    }
+    int32 budget=128;bool ok=plan.yes_return>=0||plan.no_return>=0;
+    if(ok&&plan.condition>=0){ok=KrtKroSsaLeafExpression(ssa,plan.prefix,function_index,plan.condition,0,ref budget);}
+    if(ok&&plan.yes_return>=0){ok=KrtKroSsaLeafExpression(ssa,plan.yes==null?plan.prefix:plan.yes,function_index,
+        ssa.operands[ssa.operand_starts[plan.yes_return]],0,ref budget);}
+    if(ok&&plan.no_return>=0){ok=KrtKroSsaLeafExpression(ssa,plan.no,function_index,
+        ssa.operands[ssa.operand_starts[plan.no_return]],0,ref budget);}
+    if(ok){return plan;}
+    KrtKroSsaLeafScopeDelete(plan.yes);KrtKroSsaLeafScopeDelete(plan.no);KrtKroSsaLeafScopeDelete(plan.prefix);delete plan;return null;
+}
+
+bool KrtKroSsaLeafValue(KrtSsaModule ssa,KrtKroSsaLeafScope scope,KrtKroObject output,ref int32 pc,int32 value,int32 stack_depth) {
+    value=KrtKroSsaLeafResolve(ssa,scope,value);if(value<0){return false;}
+    int32 op=ssa.ops[value];int32 start=ssa.operand_starts[value];int32 count=ssa.operand_counts[value];
+    if(op==1){return KrtKroNativeCode(output,ref pc,0xb848,2)&&KrtKroNativeU64(output,ref pc,ssa.args[value]);}
+    if(op==100){
+        return KrtKroSsaIncomingParameter(ssa,output,ref pc,value,false,stack_depth);
+    }
+    if(op==28&&count==1){
+        int32 budget=64;
+        if(KrtKroSsaLeafNormalized(ssa,scope,ssa.operands[start],ssa.args[value],0,ref budget)){
+            return KrtKroSsaLeafValue(ssa,scope,output,ref pc,ssa.operands[start],stack_depth);
+        }
+    }
+    if(count==2){
+        int32 right=KrtKroSsaLeafResolve(ssa,scope,ssa.operands[start+1]);
+        int32 left=KrtKroSsaLeafResolve(ssa,scope,ssa.operands[start]);
+        // A loop-header phi may be nonconstant in the ordinary body and have a
+        // constant first incoming value. Use that fact only on this entry path.
+        if(op==4&&left>=0&&ssa.ops[left]==1&&ssa.args[left]==0){return KrtKroSsaLeafValue(ssa,scope,output,ref pc,right,stack_depth);}
+        if((op==4||op==5||op==10||op==11)&&right>=0&&ssa.ops[right]==1&&ssa.args[right]==0){return KrtKroSsaLeafValue(ssa,scope,output,ref pc,left,stack_depth);}
+        if(right>=0&&ssa.ops[right]==1&&ssa.args[right]>=-2147483648&&ssa.args[right]<=2147483647&&
+            (op==4||op==5||op==6||op==9||op==10||op==11||op==16)){
+            if(!KrtKroSsaLeafValue(ssa,scope,output,ref pc,left,stack_depth)){return false;}
+            if(op==6){if(!KrtKroNativeCode(output,ref pc,0xc06948,3)){return false;}}
+            else {int32 code=op==4?5:op==5?45:op==9?37:op==10?13:op==11?53:61;
+                if(!KrtKroNativeByte(output,ref pc,72)||!KrtKroNativeByte(output,ref pc,code)){return false;}}
+            if(!KrtKroNativeU32(output,ref pc,(int32)ssa.args[right])){return false;}
+            if(op!=16){return true;}
+            return KrtKroNativeByte(output,ref pc,15)&&KrtKroNativeByte(output,ref pc,KrtKroSsaComparisonCondition(ssa,value))&&
+                KrtKroNativeByte(output,ref pc,192)&&KrtKroNativeCode(output,ref pc,0xc0b60f,3);
+        }
+        if(!KrtKroSsaLeafValue(ssa,scope,output,ref pc,ssa.operands[start+1],stack_depth)||!KrtKroNativeByte(output,ref pc,80)||
+            !KrtKroSsaLeafValue(ssa,scope,output,ref pc,ssa.operands[start],stack_depth+1)||!KrtKroNativeByte(output,ref pc,91)){return false;}
+    }else if(count==1&&!KrtKroSsaLeafValue(ssa,scope,output,ref pc,ssa.operands[start],stack_depth)){return false;}
+    if(op==16){return KrtKroNativeCode(output,ref pc,0xd83948,3)&&KrtKroNativeByte(output,ref pc,15)&&
+        KrtKroNativeByte(output,ref pc,KrtKroSsaComparisonCondition(ssa,value))&&KrtKroNativeByte(output,ref pc,192)&&KrtKroNativeCode(output,ref pc,0xc0b60f,3);}
+    if(op==14||op==15){return KrtKroNativeCode(output,ref pc,0xf748,2)&&KrtKroNativeByte(output,ref pc,op==14?216:208);}
+    if(op==28){return KrtKroNativeTemporaryCast(output,ref pc,(int32)ssa.args[value]);}
+    if(op==31){return KrtKroNativeCode(output,ref pc,0xc08548,3)&&KrtKroNativeCode(output,ref pc,0xc0940f,3)&&KrtKroNativeCode(output,ref pc,0xc0b60f,3);}
+    return KrtKroNativeBinaryResult(output,ref pc,op,ssa.extra[value]!=0,false);
+}
+
+// Entry-scope phis, zero identities and already redundant casts can preserve
+// one formal value. This proof is local to the initial entry path; it does not
+// infer a parameter from a later loop iteration or a width-changing cast.
+int32 KrtKroSsaLeafFormal32(KrtSsaModule ssa,KrtKroSsaLeafScope scope,int32 value) {
+    int32 depth=0;
+    while(depth++<32){
+        value=KrtKroSsaLeafResolve(ssa,scope,value);
+        if(value<0||!KrtSsaPureScalar(ssa,value)){return -1;}
+        int32 op=ssa.ops[value];int32 start=ssa.operand_starts[value];
+        if(op==100){return ssa.semantic_widths[value]==4||ssa.semantic_widths[value]==-4?value:-1;}
+        if(op==28&&ssa.operand_counts[value]==1){
+            int32 budget=64;
+            if(!KrtKroSsaLeafNormalized(ssa,scope,ssa.operands[start],ssa.args[value],0,ref budget)){return -1;}
+            value=ssa.operands[start];continue;
+        }
+        if(ssa.operand_counts[value]!=2){return -1;}
+        int32 left=KrtKroSsaLeafResolve(ssa,scope,ssa.operands[start]);
+        int32 right=KrtKroSsaLeafResolve(ssa,scope,ssa.operands[start+1]);
+        if(op==4&&left>=0&&ssa.ops[left]==1&&ssa.args[left]==0){value=right;continue;}
+        if((op==4||op==5||op==10||op==11)&&right>=0&&ssa.ops[right]==1&&ssa.args[right]==0){value=left;continue;}
+        return -1;
+    }
+    return -1;
+}
+
+bool KrtKroSsaLeafCompare32(KrtSsaModule ssa,KrtKroSsaLeafScope scope,KrtKroObject output,ref int32 pc,int32 value,ref bool matched) {
+    matched=false;
+    if(ssa.ops[value]!=16||ssa.operand_counts[value]!=2){return true;}
+    int32 start=ssa.operand_starts[value];int32 formal=KrtKroSsaLeafFormal32(ssa,scope,ssa.operands[start]);
+    int32 constant=KrtKroSsaLeafResolve(ssa,scope,ssa.operands[start+1]);
+    if(formal<0||constant<0||ssa.ops[constant]!=1||
+        KrtSsaIntegerUnsigned(ssa.semantic_widths[formal])!=(ssa.extra[value]!=0)||
+        !KrtSsaIntegerConstantFits(ssa.args[constant],ssa.semantic_widths[formal])){return true;}
+    int32 physical=(int32)ssa.args[formal];int32 source_register=KrtKroSsaIncomingRegister(physical);
+    if(physical<0||physical>16777216){return false;}
+    matched=true;int32 immediate=(int32)ssa.args[constant];bool small=immediate>=-128&&immediate<=127;
+    if(source_register>=0){
+        return (source_register<8||KrtKroNativeByte(output,ref pc,65))&&
+            KrtKroNativeByte(output,ref pc,small?131:129)&&KrtKroNativeByte(output,ref pc,248+(source_register&7))&&
+            (small?KrtKroNativeByte(output,ref pc,immediate):KrtKroNativeU32(output,ref pc,immediate));
+    }
+    int32 displacement=8+(physical-6)*8;
+    if(!KrtKroNativeByte(output,ref pc,small?131:129)){return false;}
+    if(displacement<=127){
+        if(!KrtKroNativeCode(output,ref pc,0x247c,2)||!KrtKroNativeByte(output,ref pc,displacement)){return false;}
+    }else if(!KrtKroNativeCode(output,ref pc,0x24bc,2)||!KrtKroNativeU32(output,ref pc,displacement)){return false;}
+    return small?KrtKroNativeByte(output,ref pc,immediate):KrtKroNativeU32(output,ref pc,immediate);
+}
+
+bool KrtKroSsaLeafCondition(KrtSsaModule ssa,KrtKroSsaLeafScope scope,KrtKroObject output,ref int32 pc,int32 value,bool branch_when_true) {
+    value=KrtKroSsaLeafResolve(ssa,scope,value);if(value<0){return false;}
+    int32 condition=branch_when_true?133:132;
+    if(ssa.ops[value]==16){
+        int32 start=ssa.operand_starts[value];int32 right=KrtKroSsaLeafResolve(ssa,scope,ssa.operands[start+1]);
+        bool compared=false;
+        if(!KrtKroSsaLeafCompare32(ssa,scope,output,ref pc,value,ref compared)){return false;}
+        if(compared){ }
+        else if(right>=0&&ssa.ops[right]==1&&ssa.args[right]>=-2147483648&&ssa.args[right]<=2147483647){
+            if(!KrtKroSsaLeafValue(ssa,scope,output,ref pc,ssa.operands[start],0)||!KrtKroNativeCode(output,ref pc,0x3d48,2)||
+                !KrtKroNativeU32(output,ref pc,(int32)ssa.args[right])){return false;}
+        }else if(!KrtKroSsaLeafValue(ssa,scope,output,ref pc,ssa.operands[start+1],0)||!KrtKroNativeByte(output,ref pc,80)||
+            !KrtKroSsaLeafValue(ssa,scope,output,ref pc,ssa.operands[start],1)||!KrtKroNativeByte(output,ref pc,91)||
+            !KrtKroNativeCode(output,ref pc,0xd83948,3)){return false;}
+        condition=(KrtKroSsaComparisonCondition(ssa,value)-16)^(branch_when_true?0:1);
+    }else if(!KrtKroSsaLeafValue(ssa,scope,output,ref pc,value,0)||!KrtKroNativeCode(output,ref pc,0xc08548,3)){return false;}
+    return KrtKroNativeByte(output,ref pc,15)&&KrtKroNativeByte(output,ref pc,condition);
+}
+
+// Return expressions contain only scalar instructions and have no code labels
+// or relocations. Once that body is emitted, its exact byte span determines
+// whether the preceding forward conditional jump can use its short encoding.
+// Keep the near encoding when the body exceeds rel8 or text is not at its tail.
+bool KrtKroSsaLeafPatchBranch(KrtKroObject output,ref int32 pc,int32 patch) {
+    if(output==null||output.text_words==null||patch<2||pc<patch+4){return false;}
+    int32 displacement=pc-patch-4;
+    if(displacement>127||output.text_size!=pc){return KrtKroEmitTextU32(output,patch,displacement);}
+    int32 condition=(output.text_words[(patch-1)/4]>>(((patch-1)%4)*8))&255;
+    if(condition<128||condition>143){return false;}
+    if(!KrtKroEmitTextByte(output,patch-2,condition-16)||!KrtKroEmitTextByte(output,patch-1,displacement)){return false;}
+    int32 cursor=patch+4;
+    while(cursor<pc){
+        int32 code=(output.text_words[cursor/4]>>((cursor%4)*8))&255;
+        if(!KrtKroEmitTextByte(output,cursor-4,code)){return false;}cursor++;
+    }
+    pc=pc-4;output.text_size=pc;return true;
+}
+
+bool KrtKroSsaLeafPaths(KrtSsaModule ssa,KrtKroObject output,ref int32 pc,int32 function_index,KrtAstNode declaration,ref bool emitted,ref bool complete) {
+    emitted=false;complete=false;KrtKroSsaLeafPlan plan=KrtKroSsaLeafPlanFor(ssa,function_index,declaration);if(plan==null){return true;}
+    bool ok=true;int32 patch=-1;
+    if(plan.condition>=0){
+        ok=KrtKroSsaLeafCondition(ssa,plan.prefix,output,ref pc,plan.condition,plan.yes_return<0);
+        patch=pc;if(ok){ok=KrtKroNativeU32(output,ref pc,0);}
+    }
+    if(ok&&plan.yes_return>=0){
+        ok=KrtKroSsaLeafValue(ssa,plan.yes==null?plan.prefix:plan.yes,output,ref pc,
+            ssa.operands[ssa.operand_starts[plan.yes_return]],0)&&KrtKroNativeByte(output,ref pc,195);
+    }
+    if(ok&&patch>=0&&plan.yes_return>=0){ok=KrtKroSsaLeafPatchBranch(output,ref pc,patch);}
+    if(ok&&plan.no_return>=0){
+        ok=KrtKroSsaLeafValue(ssa,plan.no,output,ref pc,ssa.operands[ssa.operand_starts[plan.no_return]],0)&&KrtKroNativeByte(output,ref pc,195);
+        if(ok&&plan.yes_return<0&&patch>=0){ok=KrtKroSsaLeafPatchBranch(output,ref pc,patch);}
+    }
+    // A straight return or two proved return arms cover every incoming path.
+    // A single early return still falls through to the ordinary frame body.
+    complete=ok&&plan.yes_return>=0&&(plan.condition<0||plan.no_return>=0);
+    emitted=ok;KrtKroSsaLeafScopeDelete(plan.yes);KrtKroSsaLeafScopeDelete(plan.no);KrtKroSsaLeafScopeDelete(plan.prefix);delete plan;return ok;
+}

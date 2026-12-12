@@ -143,6 +143,8 @@ typedef struct ArkExportEntry {
     uint32_t offset;
     uint64_t value;
     int is_function;
+    uint32_t size;
+    uint8_t symbol_type;
 } ArkExportEntry;
 
 typedef struct ArkModuleImports {
@@ -205,6 +207,8 @@ typedef ArkLinkResult (*ArkBackendLinkFn)(ArkLinkContext* ctx, ArkBackendInput* 
 ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, ArkBackendOutput* output);
 /** @brief Build an ELF image in output; the caller owns successful image and section-map allocations. */
 ArkLinkResult ark_backend_elf_link(ArkLinkContext* ctx, ArkBackendInput* input, ArkBackendOutput* output);
+/** @brief Build a dynamically imported executable or relocatable ELF shared image. */
+ArkLinkResult ark_backend_elf_dynamic_link(ArkLinkContext* ctx, ArkBackendInput* input, ArkBackendOutput* output);
 
 /** @brief Return the address immediately after a relocation field, or 0 for an unknown field size. */
 uint64_t ark_backend_calc_pc_relative(uint64_t p_vaddr, ArkRelocFieldSize field_size);

@@ -1,5 +1,7 @@
 # 可达前端与执行差分审计
 
+> 以下记录保留了当时的前端差分和输入。当前原生编译器的功能、兼容选项和验证方式见[使用指南](NativeCompiler.md)与[语法覆盖](SyntaxParity.md)。
+
 本次审计以 Re.KrtC 的实际 Parser 入口、生成的 AST 和程序行为为依据。2026-10-01 的快照包含 72 个最小程序；原生工具来自 `build/selfhost-restoration-native/native/program`。这是一份差分证据，不是完整语言一致性结论。
 
 ## 证据与复现

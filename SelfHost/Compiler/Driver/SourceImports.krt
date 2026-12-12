@@ -1,0 +1,206 @@
+// Binary interfaces retain the exact dependency files of each surviving using
+// directive. Resolving these edges never reopens the producer's source tree.
+int64 KrtSourceImportsOriginalPosition(KrtSourceFile file,int64 local) {
+    if(!file.imported_metadata){return local;}
+    KrtSourceProvenance segment=file.provenance;
+    while(segment!=null){
+        if(local>=segment.transformed_start&&local<segment.transformed_start+segment.length){
+            return segment.original_start+local-segment.transformed_start;
+        }
+        segment=segment.next;
+    }
+    return local;
+}
+
+bool KrtSourceImportsSameTargets(KrtDriverPath left,KrtDriverPath right) {
+    while(left!=null&&right!=null){
+        if(!KrtDriverStringEqual(KrtSourcesIdentity(left.value),KrtSourcesIdentity(right.value))){return false;}
+        left=left.next;right=right.next;
+    }
+    return left==null&&right==null;
+}
+
+int64 KrtSourceImportsLexicalPath(int64 path) {
+    int64 length=KrtDriverStringLength(path);int64 result=KrtDriverAlloc(length+2);
+    if(result==0){return 0;}
+    unsafe(using krt.mem;){byte* source=(byte*)path;byte* output=(byte*)result;
+        int64 write=0;int64 position=0;bool absolute=length>0&&(source[0]==47||source[0]==92);
+        if(absolute){output[write++]=47;}
+        while(position<length){
+            while(position<length&&(source[position]==47||source[position]==92)){position++;}
+            int64 start=position;
+            while(position<length&&source[position]!=47&&source[position]!=92){position++;}
+            int64 count=position-start;if(count==0||(count==1&&source[start]==46)){continue;}
+            if(count==2&&source[start]==46&&source[start+1]==46){
+                int64 floor=absolute?1:0;if(write>floor){
+                    while(write>floor&&output[write-1]!=47){write--;}
+                    if(write>floor){write--;}
+                }
+                continue;
+            }
+            if(write>0&&output[write-1]!=47){output[write++]=47;}
+            int64 index=0;while(index<count){output[write++]=source[start+index++];}
+        }
+        output[write]=0;
+    }
+    return result;
+}
+
+KrtDriverPath KrtSourceImportsAtDirectory(KrtSourceBundle bundle,int64 directory,int64 relative,KrtSourceDirective directive) {
+    int64 candidate=KrtSourceImportsLexicalPath(KrtDriverJoinPath(directory,relative));if(candidate==0){return null;}
+    // An unquoted module first denotes its directory, then its .krt file,
+    // matching source loading precedence. Only available units are inspected.
+    KrtDriverPath head=null;KrtDriverPath tail=null;
+    if(!directive.quoted){
+        KrtSourceFile file=bundle.loaded;
+        while(file!=null){
+            int64 identity=KrtSourcesIdentityPath(file);
+            if(KrtDriverEndsWith(identity,".krt")&&KrtDriverStringEqual(KrtDriverDirectory(identity),KrtSourcesIdentity(candidate))){
+                KrtDriverPath path=new KrtDriverPath();path.value=identity;
+                if(tail==null){head=path;}else{tail.next=path;}tail=path;
+            }
+            file=file.next;
+        }
+        if(head!=null){return head;}
+    }
+    if(directive.wildcard){return null;}
+    if(!directive.quoted||!KrtSourcesHasSuffix(candidate)){candidate=KrtSourcesAppendExtension(candidate);}
+    KrtSourceFile file=KrtSourcesFindFile(bundle,candidate);if(file==null){return null;}
+    KrtDriverPath path=new KrtDriverPath();path.value=KrtSourcesIdentityPath(file);return path;
+}
+
+KrtDriverPath KrtSourceImportsResolveAtDirectory(KrtSourceBundle bundle,int64 directory,int64 relative,KrtSourceDirective directive) {
+    KrtDriverPath known=KrtSourceImportsAtDirectory(bundle,directory,relative,directive);
+    KrtDriverPath physical=KrtSourcesAtDirectory(directory,relative,directive);
+    if(known==null){return physical;}if(physical==null){return known;}
+    int64 candidate=KrtSourceImportsLexicalPath(KrtDriverJoinPath(directory,relative));
+    bool known_directory=KrtDriverStringEqual(KrtDriverDirectory(known.value),KrtSourcesIdentity(candidate));
+    bool physical_directory=KrtDriverStringEqual(KrtSourceImportsLexicalPath(KrtDriverDirectory(physical.value)),candidate);
+    // Directories retain priority over same-name files. A real directory may
+    // also contain units not indexed yet; visiting it must load all siblings.
+    if(known_directory!=physical_directory){return known_directory?known:physical;}
+    if(!known_directory){return known;}
+    KrtDriverPath tail=physical;while(tail.next!=null){tail=tail.next;}
+    while(known!=null){
+        KrtDriverPath item=physical;bool duplicate=false;
+        while(item!=null){
+            KrtSourceFile loaded=KrtSourcesFindFile(bundle,item.value);
+            int64 identity=loaded!=null?KrtSourcesIdentityPath(loaded):KrtSourcesIdentity(item.value);
+            if(KrtDriverStringEqual(identity,known.value)){duplicate=true;break;}
+            item=item.next;
+        }
+        if(!duplicate){KrtDriverPath added=new KrtDriverPath();added.value=known.value;tail.next=added;tail=added;}
+        known=known.next;
+    }
+    return physical;
+}
+
+bool KrtSourceImportsRead(KrtSourceBundle bundle,int64 object_path,KrtDriverBuffer object,int64 symbols,
+    int64 strings,int64 strings_length,int64 count,int64 text,int64 rodata) {
+    int64 index=0;int64 metadata=0;int64 size=0;
+    while(index<count){
+        int64 name=KrtDriverAbiSymbolName(object,symbols,strings,strings_length,index);
+        if(KrtDriverStringEqual(name,(int64)"_KRT_SOURCE4_IMPORTS")){
+            int64 symbol=symbols+index*32;int64 offset=KrtDriverAbiWord(object.data,symbol+4);
+            size=KrtDriverAbiWord(object.data,symbol+8);
+            if(metadata!=0||KrtDriverAbiWord(object.data,symbol+12)!=2||KrtDriverAbiWord(object.data,symbol+16)!=0||
+                KrtDriverAbiWord(object.data,symbol+20)!=2||!KrtDriverAbiRange(offset,size,rodata)){
+                return KrtModulesFailure(object_path,"invalid source import graph symbol");
+            }
+            metadata=object.data+64+text+offset;
+        }
+        index++;
+    }
+    if(metadata==0){return true;}
+    if(size<16||KrtDriverAbiWord(metadata,0)!=0x34504d49||KrtDriverAbiWord(metadata,4)!=4||
+        KrtDriverAbiWord(metadata,12)!=size){return KrtModulesFailure(object_path,"invalid source import graph header");}
+    int64 files=KrtDriverAbiWord(metadata,8);int64 cursor=16;index=0;
+    if(files>(size-16)/8){return KrtModulesFailure(object_path,"source import graph file count exceeds bounds");}
+    while(index<files){
+        int64 record_start=cursor;
+        if(!KrtDriverAbiRange(cursor,8,size)){return KrtModulesFailure(object_path,"truncated source import graph file");}
+        int64 path_length=KrtDriverAbiWord(metadata,cursor);int64 directives=KrtDriverAbiWord(metadata,cursor+4);cursor+=8;
+        if(path_length<=0||path_length>4096||!KrtDriverAbiRange(cursor,path_length,size)){
+            return KrtModulesFailure(object_path,"invalid source import graph identity");
+        }
+        int64 path=KrtModulesCopy(metadata+cursor,path_length);cursor+=path_length;
+        if(KrtDriverStringLength(path)!=path_length){return KrtModulesFailure(object_path,"source import graph identity contains zero bytes");}
+        KrtSourceFile file=KrtSourcesFindFile(bundle,path);
+        bool owned_context=file!=null&&file.context_order>0&&!file.imported_metadata&&
+            KrtDriverProjectContext!=0&&KrtDriverStringEqual(object_path,KrtDriverProjectContext);
+        if(file==null||(!file.imported_metadata&&!owned_context)){
+            return KrtModulesFailure(object_path,"source import graph has no declaration interface");
+        }
+        if(directives>(size-cursor)/16){return KrtModulesFailure(object_path,"source import graph directive count exceeds bounds");}
+        if(file.imported_metadata){
+            int64 scanned=0;KrtSourceDirective known=file.directives;
+            while(known!=null){scanned++;known=known.next;}
+            if(scanned!=directives){return KrtModulesFailure(object_path,"source import graph omits or adds using directives");}
+        }
+        int64 item=0;int64 previous=-1;
+        while(item<directives){
+            if(!KrtDriverAbiRange(cursor,16,size)){return KrtModulesFailure(object_path,"truncated source import graph directive");}
+            int64 position=KrtDriverAbiWord(metadata,cursor);int64 name_length=KrtDriverAbiWord(metadata,cursor+4);
+            int64 flags=KrtDriverAbiWord(metadata,cursor+8);int64 targets=KrtDriverAbiWord(metadata,cursor+12);cursor+=16;
+            if(position<=previous||position>2147483646||flags>3||name_length<=0||
+                !KrtDriverAbiRange(cursor,name_length,size)){return KrtModulesFailure(object_path,"invalid source import graph directive");}
+            previous=position;int64 name=KrtModulesCopy(metadata+cursor,name_length);cursor+=name_length;
+            if(KrtDriverStringLength(name)!=name_length||targets>(size-cursor)/4){
+                return KrtModulesFailure(object_path,"invalid source import graph dependency count");
+            }
+            KrtSourceDirective directive=file.directives;
+            while(directive!=null&&KrtSourceImportsOriginalPosition(file,directive.position)!=position){directive=directive.next;}
+            if(directive==null||!KrtDriverStringEqual(directive.name,name)||
+                directive.wildcard!=((flags&1)!=0)||directive.quoted!=((flags&2)!=0)){
+                return KrtModulesFailure(object_path,"source import graph does not match its using directive");
+            }
+            KrtDriverPath head=null;KrtDriverPath tail=null;int64 target=0;
+            while(target<targets){
+                if(!KrtDriverAbiRange(cursor,4,size)){return KrtModulesFailure(object_path,"truncated source import graph dependency");}
+                int64 length=KrtDriverAbiWord(metadata,cursor);cursor+=4;
+                if(length<=0||length>4096||!KrtDriverAbiRange(cursor,length,size)){
+                    return KrtModulesFailure(object_path,"invalid source import graph dependency identity");
+                }
+                KrtDriverPath added=new KrtDriverPath();added.value=KrtModulesCopy(metadata+cursor,length);cursor+=length;
+                if(KrtDriverStringLength(added.value)!=length){return KrtModulesFailure(object_path,"source import dependency contains zero bytes");}
+                if(tail==null){head=added;}else{tail.next=added;}tail=added;target++;
+            }
+            if(directive.imported_edges&&!KrtSourceImportsSameTargets(directive.files,head)){
+                return KrtModulesFailure(object_path,"repeated source import dependency graphs disagree");
+            }
+            directive.files=head;directive.imported_edges=true;item++;
+        }
+        int64 record_length=cursor-record_start;
+        if(file.import_graph!=null){
+            if(!KrtDriverAbiEqual(file.import_graph.data,file.import_graph.length,metadata+record_start,record_length)){
+                return KrtModulesFailure(object_path,"repeated source import dependency graphs disagree");
+            }
+        }else{
+            file.import_graph=new KrtDriverBuffer();file.import_graph.data=KrtModulesCopy(metadata+record_start,record_length);
+            file.import_graph.length=record_length;file.import_graph.ok=true;
+        }
+        index++;
+    }
+    return cursor==size||KrtModulesFailure(object_path,"trailing source import graph bytes");
+}
+
+bool KrtSourceImportsValidate(KrtSourceBundle bundle) {
+    KrtSourceFile file=bundle.loaded;
+    while(file!=null){
+        KrtSourceDirective directive=file.directives;
+        while(directive!=null){
+            if(directive.imported_edges){
+                KrtDriverPath target=directive.files;
+                while(target!=null){
+                    if(KrtSourcesFindFile(bundle,target.value)==null){
+                        return KrtModulesFailure(file.module_authority,"source import dependency has no loaded declaration interface");
+                    }
+                    target=target.next;
+                }
+            }
+            directive=directive.next;
+        }
+        file=file.next;
+    }
+    return true;
+}

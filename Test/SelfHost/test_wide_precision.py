@@ -65,6 +65,26 @@ return 0;}}
             with self.subTest(bits=bits):
                 self.execute(f'arithmetic-{bits}', self.arithmetic(bits))
 
+    def test_unary_minus_preserves_inferred_precision_before_int64_conversion(self):
+        source = '''
+int32 Bytes<T>(T value){return sizeof(T);}
+T Identity<T>(T value){return value;}
+const var Negative=-9223372036854775808;
+int32 main(){
+    var local=-0x8000000000000000;
+    var copy=Identity(-0b1000000000000000000000000000000000000000000000000000000000000000);
+    if(Bytes(Negative)!=16||Bytes(local)!=16||Bytes(copy)!=16){return 1;}
+    int128 expected=-((int128)1<<63);
+    if(Negative!=expected||local!=expected||copy!=expected){return 2;}
+    int64 narrowed=-9223372036854775808;
+    if(Bytes(narrowed)!=8||(int128)narrowed!=expected){return 3;}
+    return (int66)-9223372036854775808==(int66)expected?0:4;
+}
+'''
+        for level in range(4):
+            with self.subTest(level=level):
+                self.execute(f"negative-boundary-{level}", source, level)
+
     def test_seed_and_native_execute_the_same_boundary_programs(self):
         if not self.seed.is_file():
             self.skipTest('build Re.KrtC for the side-by-side executable comparison')

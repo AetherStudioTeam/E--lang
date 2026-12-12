@@ -86,6 +86,17 @@ int32 main(){Base b=new Derived();if(b.n!=9){return 1;}delete b;return 0;}
     def test_null_receiver_terminates_without_memory_read(self):
         self.check('null', 'class A{public virtual int32 F(){return 1;}}int32 main(){A a=null;return a.F();}', 126)
 
+    def test_virtual_generic_methods_close_over_both_type_parameters(self):
+        self.check('virtual-generic', """
+class Base<T>{public virtual U Echo<U>(T key,U value){return value;}}
+class Derived:Base<int32>{public int32 calls;public override U Echo<U>(int32 key,U value){calls+=key;return value;}}
+int32 main(){
+    Derived d=new Derived();Base<int32> b=d;
+    if(b.Echo<string>(19,"ok")!="ok" || b.Echo<int32>(23,42)!=42 || d.calls!=42){return 1;}
+    delete d;return 0;
+}
+""")
+
     def test_invalid_virtual_contracts_are_diagnostics(self):
         cases = {
             'new-abstract': 'abstract class A{public abstract int32 F();}int32 main(){A a=new A();return 0;}',
@@ -98,8 +109,6 @@ int32 main(){Base b=new Derived();if(b.n!=9){return 1;}delete b;return 0;}
             'return-mismatch': 'class A{public virtual int64 F(){return 1;}}class B:A{public override int32 F(){return 2;}}int32 main(){return 0;}',
             'ref-mismatch': 'class A{public virtual int32 F(ref int32 n){return n;}}class B:A{public override int32 F(int32 n){return n;}}int32 main(){return 0;}',
             'static-virtual': 'class A{public static virtual int32 F(){return 1;}}int32 main(){return 0;}',
-            'generic-virtual-method': 'class A{public virtual T F<T>(T x){return x;}}int32 main(){return 0;}',
-            'generic-owner-virtual-method': 'class A<T>{public virtual U F<U>(U x){return x;}}int32 main(){A<int32> a=new A<int32>();return 0;}',
             'base-abstract': 'abstract class A{public abstract int32 F();}class B:A{public override int32 F(){return base.F();}}int32 main(){return 0;}',
             'bare-prototype': 'class A{public int32 F();}int32 main(){return 0;}',
             'global-virtual': 'virtual int32 f(){return 0;}int32 main(){return f();}',

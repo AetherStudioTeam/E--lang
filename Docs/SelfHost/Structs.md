@@ -1,7 +1,7 @@
 # Native struct values
 
-Structs contain inline value storage. Their layout is shared by semantic binding,
-SSA machine code and VM bytecode; a struct is not a reference-class allocation.
+Structs use inline storage. Semantic binding and native SSA code generation
+share the same layout.
 
 ```kairote
 struct Pair { int64 x; int64 y; }
@@ -74,18 +74,16 @@ does not provide an implicit truth value. This rule applies after generic
 inference as well as to directly declared structs and fixed arrays. Re.KrtC's
 permissive treatment of some struct operands does not establish a conversion.
 
-Struct return functions receive a hidden first result pointer. The source limit
-remains 128 parameters including an instance receiver, so the physical call can
-contain 129 arguments. Native frame arenas and VM v3 arenas are aligned to
+Struct return functions receive a hidden first result pointer. The parameter
+table grows dynamically, including the receiver slot for instance methods.
+The hidden result pointer is independent of the source parameters. Native frame arenas are aligned to
 16 bytes. SSA operations 70–72 represent frame addresses, copying and clearing;
 the machine backend consumes them directly. Optimizations that would invalidate
 aggregate frame lifetimes do not inline or eliminate these frames.
 
 Wide integer values also use 16-byte inline storage, value copies and hidden
-result pointers. Each native or VM wide operation uses temporary storage in its
-current call frame; repeated arithmetic does not allocate a new persistent heap
-object. VM v6 records this value convention. Published v1–v5 bytecode retains its
-original convention when read.
+result pointers. Each wide operation uses temporary storage in the current
+call frame. Repeated arithmetic reuses that storage.
 
 The `struct` constraint accepts struct values; `unmanaged` also examines nested
 fields and rejects managed references, strings and dynamic arrays. Pointers,
@@ -133,7 +131,7 @@ of one compilation. Namespace imports and relative `import "file.krt"` paths
 preserve their layouts and value semantics. The multi-file packet probes create
 and return a nested packet, copy its fixed buffer through generic `T`, mutate the
 original through `ref`, and use `System.Console` to print the saved values. Native
-O0/O2 and VM O2 produce the same output and independent snapshots.
+O0 and O2 produce the same output and independent snapshots.
 
 This source-library workflow merges the sources into one compilation. For
 independently compiled native objects, ordinary public functions can consume and
@@ -148,15 +146,15 @@ strong-definition rules and checks before output publication.
 ## Verification and remaining boundaries
 
 [test_struct_values.py](../../Test/SelfHost/test_struct_values.py) exercises native
-O0–O3 and VM execution, physical layout, wide fields, overlapping copies, hidden
+O0–O3 execution, physical layout, wide fields, overlapping copies, hidden
 result arguments, generic layouts, construction, readonly receivers and invalid
 operations. The [HTTP server](../../examples/http-server/README.md) uses the real
 socket structure and Linux syscalls; its test sends actual loopback requests.
 
 [test_fixed_generic_values.py](../../Test/SelfHost/test_fixed_generic_values.py)
 checks fixed `T` identity, parameter and return copies, `ref`, pointers, nested
-fixed fields, dynamic rows and generic-owner indirect calls in native O0–O3 and
-VM execution. [test_function_containers.py](../../Test/SelfHost/test_function_containers.py)
+fixed fields, dynamic rows and generic-owner indirect calls in native O0–O3.
+[test_function_containers.py](../../Test/SelfHost/test_function_containers.py)
 checks indexed callback calls and rejects treating arrays or pointers as scalar
 callbacks. [test_value_programs.py](../../Test/SelfHost/test_value_programs.py)
 adds packet snapshots, argument ordering, mismatched array shapes and deep
@@ -164,7 +162,7 @@ inheritance overload selection.
 [test_aggregate_conditions.py](../../Test/SelfHost/test_aggregate_conditions.py)
 checks the rejection of complete inline conditions and logical operands, and
 preserves side effects in valid scalar, boolean, reference and dynamic-array
-conditions across native and VM O0–O3. The read-only source-library audit is recorded
+conditions across native O0–O3. The read-only source-library audit is recorded
 in `build/selfhost-next-struct/isolated-report.json`, including compiler/source
 hashes, exact commands and the independent expected results.
 
@@ -190,7 +188,7 @@ foreign-function ABI.
 [test_struct_linkage.py](../../Test/SelfHost/test_struct_linkage.py) exercises
 independent objects, value/ref/hidden-result calls, typed callbacks, concrete
 generic layouts, exact mismatch rejection, malformed manifests and preserved
-outputs. These gates are separate from the source-library and VM tests.
+outputs. These gates are separate from the source-library tests.
 
 [test_boxing.py](../../Test/SelfHost/test_boxing.py),
 [test_module_abi.py](../../Test/SelfHost/test_module_abi.py) and

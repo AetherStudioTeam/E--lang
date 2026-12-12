@@ -59,19 +59,108 @@ class NativeLinkingTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return target
 
+    def assert_relocations(self, header, symbols, relocations, user_targets=()):
+        # Runtime storage references share the text relocation table. Keep the
+        # exact user calls and validate every additional reference and binding.
+        self.assertEqual(header[14], sum(header[8:11]))
+        self.assertEqual(len(relocations), header[8])
+        runtime = [(name, symbol) for name, symbol in symbols
+                   if name.startswith(('_KRT_MANAGED', '_KRT_RUNTIME'))]
+        self.assertTrue(runtime)
+        for name, symbol in runtime:
+            if name.startswith(('_KRT_MANAGED9_FN_', '_KRT_RUNTIME9_L_')):
+                self.assertEqual(symbol[3:6], (1, 2, 1))
+                self.assertLessEqual(symbol[1] + symbol[2], header[4])
+            else:
+                self.assertTrue(name.startswith(('_KRT_RUNTIME9_G_', '_KRT_RUNTIME9_J_')), name)
+                self.assertEqual(symbol[3:6], (3, 2, 2))
+                self.assertLessEqual(symbol[1] + symbol[2], header[6])
+        runtime_names = {name for name, _ in runtime}
+        for part in ('G', 'J', 'L'):
+            self.assertIn(f'_KRT_RUNTIME9_{part}___KrtManagedGateWaiters', runtime_names)
+        for offset, symbol, kind, addend in relocations:
+            self.assertLessEqual(offset + 4, header[4])
+            self.assertLess(symbol, len(symbols))
+            self.assertEqual((kind, addend), (3, 0))
+            name, item = symbols[symbol]
+            if name in user_targets:
+                self.assertEqual(item[3:6], (0, 1, 1))
+            else:
+                self.assertIn(name, runtime_names)
+
     def test_separate_function_has_real_undefined_symbol_and_pc32_relocation(self):
         library = self.object('math', 'int32 add(int32 a,int32 b){return a+b;}')
         caller = self.object('main', 'extern int32 add(int32 x,int32 y); int32 main(){return add(19,23);}')
         header, symbols, relocations = read_object(caller)
         external = [(index, name) for index, (name, item) in enumerate(symbols) if item[3] == 0]
-        self.assertEqual(external, [(1, '_KRT1$add$i32;i32;$i32')])
-        self.assertEqual(len(relocations), 1)
-        offset, symbol, kind, addend = relocations[0]
+        self.assertEqual([name for _, name in external], ['_KRT1$add$i32;i32;$i32'])
+        calls = [item for item in relocations if item[1] == external[0][0]]
+        self.assertEqual(len(calls), 1)
+        self.assert_relocations(header, symbols, relocations, (external[0][1],))
+        offset, symbol, kind, addend = calls[0]
         self.assertLessEqual(offset + 4, header[4])
         self.assertEqual((symbol, kind, addend), (external[0][0], 3, 0))
         self.assertIn(external[0][1], [name for name, item in read_object(library)[1] if item[3] == 1])
         self.execute([caller, library])
         self.execute([library, caller])
+
+
+    def test_transitive_source_dependencies_share_implementations_and_storage(self):
+        kernel_source = """namespace Dep;
+public struct Packet{public int64 count;public byte bytes[3];}
+public int32 initializations=0;
+public int32 MakeSeed(){initializations++;return 19;}
+public int32 seed=MakeSeed();
+public Packet Change(Packet value){value.count+=4;value.bytes[2]++;return value;}
+public Packet Apply(fn(Packet)->Packet callback,Packet value){return callback(value);}
+public class Worker{public virtual int32 Read(){return seed;}}
+public class Box<T>{public T value;public static int32 reads;
+public Box(T initial){value=initial;}public T Read(){reads++;return value;}}
+"""
+        facade_source = 'import "Kernel.krt";using Dep;namespace Facade;Packet Route(Packet value){return Apply(&Change,Change(value));}'
+        root_source = """import "Facade.krt";using Dep;using Facade;namespace Api;
+int64 NAME(){Packet packet=default(Packet);packet.count=15;packet.bytes[2]=7;
+Packet result=Route(packet);Box<int64> box=new Box<int64>(result.count);Worker worker=new Worker();
+int64 total=box.Read()+worker.Read();delete worker;delete box;
+return packet.count==15&&packet.bytes[2]==7&&result.bytes[2]==9?total:-1;}
+"""
+        consumer = """using Dep;using Api;
+int32 main(){if(Left()!=42||Right()!=42||initializations!=1||seed!=19||Box<int64>.reads!=2){return 1;}return 42;}
+"""
+        for level in range(4):
+            with self.subTest(optimization=level):
+                kernel = self.work / 'Kernel.krt'; kernel.write_text(kernel_source)
+                facade = self.work / 'Facade.krt'; facade.write_text(facade_source)
+                first = self.object(f'dependency-left-o{level}', root_source.replace('NAME', 'Left'), level)
+                second = self.object(f'dependency-right-o{level}', root_source.replace('NAME', 'Right'), level)
+                symbols = read_object(first)[1]
+                methods = [(name, symbol) for name, symbol in symbols
+                           if name.startswith('_KRT2$Dep.Change$') or
+                              name == '_KRT1$Dep.MakeSeed$$i32' or
+                              name.startswith('_KRT4$Dep.Worker.Read$') or
+                              (name.startswith('_KRT4$Dep.Box.') and '.Read$' in name)]
+                self.assertEqual(len(methods), 4)
+                self.assertTrue(all(symbol[3] == 1 and symbol[4] == 2 for _, symbol in methods))
+                storage = [symbol for name, symbol in symbols if name.startswith('_KRTG3$')]
+                self.assertGreaterEqual(len(storage), 3)
+                self.assertTrue(all(symbol[3] == 3 and symbol[4] == 2 for symbol in storage))
+                self.assertTrue(any(name == '_KRT1$Api.Left$$i64' and symbol[3:6] == (1, 1, 1)
+                                    for name, symbol in symbols))
+                # The same physical file remains a strong implementation when
+                # explicitly supplied as a root; dependency status is per build.
+                strong = self.work / f'explicit-kernel-o{level}.kro'
+                self.ok(self.invoke(kernel, f'-O{level}', '-c', '-o', strong))
+                strong_symbols = dict(read_object(strong)[1])
+                for name, _ in methods:
+                    if name.startswith('_KRT4$Dep.Box.'): continue
+                    self.assertEqual(strong_symbols[name][3:6], (1, 1, 1))
+                for source in (kernel, facade, first.with_suffix('.krt'), second.with_suffix('.krt')):
+                    archive = source.with_name(source.name + f'.o{level}.source-archive')
+                    archive.write_bytes(source.read_bytes()); source.unlink()
+                caller = self.object(f'dependency-consumer-o{level}', consumer, level, (first, second))
+                for objects in ((caller, first, second), (second, first, caller)):
+                    self.execute(objects)
+
 
     def test_namespace_overloads_are_stable_across_separate_libraries(self):
         first = self.object('first', 'namespace A; int32 choose(int32 x){return x+1;}')
@@ -101,7 +190,15 @@ class NativeLinkingTests(unittest.TestCase):
         caller = self.object('main', '''extern int64 twice(int64 x);
             extern int64 apply(fn(int64)->int64 callback,int64 x);
             int32 main(){fn(int64)->int64 f=&twice;if(f(21)!=42 || apply(f,21)!=42){return 1;}return 42;}''')
-        self.assertEqual(len(read_object(caller)[2]), 2)
+        header, symbols, relocations = read_object(caller)
+        targets = {index for index, (name, symbol) in enumerate(symbols)
+                   if name in ('_KRT1$twice$i64;$i64', '_KRT1$apply$fn2(i64;)>i64;i64;$i64')}
+        self.assertEqual(len(targets), 2)
+        references = [item for item in relocations if item[1] in targets]
+        self.assertEqual(len(references), 2)
+        self.assertEqual({item[1] for item in references}, targets)
+        self.assert_relocations(header, symbols, relocations,
+                                ('_KRT1$twice$i64;$i64', '_KRT1$apply$fn2(i64;)>i64;i64;$i64'))
         self.execute([caller, library])
 
     def test_library_can_call_another_library_and_ignore_unused_prototypes(self):
@@ -114,7 +211,13 @@ class NativeLinkingTests(unittest.TestCase):
     def test_matching_prototypes_merge_with_definition_and_conflicts_fail(self):
         caller = self.object('main', '''extern long value(int x); extern int64 value(int32 other);
             int64 value(int32 x){return x+2;} int32 main(){return (int32)value(40);}''')
-        self.assertEqual(read_object(caller)[0][8], 0)
+        header, symbols, relocations = read_object(caller)
+        definitions = [(index, symbol) for index, (name, symbol) in enumerate(symbols)
+                       if name == '_KRT1$value$i32;$i64']
+        self.assertEqual(len(definitions), 1)
+        self.assertEqual(definitions[0][1][3:6], (1, 1, 1))
+        self.assertFalse(any(item[1] == definitions[0][0] for item in relocations))
+        self.assert_relocations(header, symbols, relocations)
         self.execute([caller])
         source = self.work / 'bad.krt'
         source.write_text('extern int32 same(int32 x); int64 same(int32 x){return x;} int32 main(){return 0;}')
@@ -156,7 +259,7 @@ int32 result=apply(&Read,same);delete value;return result;}
             library = self.object(f'class-provider-o{level}', provider, level)
             caller = self.object(f'class-consumer-o{level}', consumer, level)
             symbols = read_object(library)[1]
-            self.assertTrue(any(name.startswith('_KRT3$Contracts.consume$') and symbol[4] == 1
+            self.assertTrue(any(name.startswith('_KRT4$Contracts.consume$') and symbol[4] == 1
                                 for name, symbol in symbols))
             for objects in ((caller, library), (library, caller)):
                 self.execute(objects)
@@ -213,11 +316,11 @@ return Box<int32>.calls==2&&Box<string>.calls==2&&Box<int64>.calls==1?42:3;}'''
             methods = [(name, symbol) for name, symbol in read_object(library)[1] if '.value$' in name]
             self.assertEqual(len(methods), 2)
             self.assertEqual(len({name for name, _ in methods}), 2)
-            self.assertTrue(all(name.startswith('_KRT3$') and symbol[4] == 1 for name, symbol in methods))
+            self.assertTrue(all(name.startswith('_KRT4$') and symbol[4] == 1 for name, symbol in methods))
             caller = self.object(f'generic-consumer-o{level}', consumer, level, (library,))
             imported = [(name, symbol) for name, symbol in read_object(caller)[1] if '.value$' in name]
             self.assertEqual(len(imported), 3)
-            self.assertTrue(all(name.startswith('_KRT3$') and symbol[4] == 2 for name, symbol in imported))
+            self.assertTrue(all(name.startswith('_KRT4$') and symbol[4] == 2 for name, symbol in imported))
             for objects in ((caller, library), (library, caller)):
                 self.execute(objects)
 

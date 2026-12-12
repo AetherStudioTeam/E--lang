@@ -1,0 +1,73 @@
+// Natural loops are identified by dominator-backed back edges. Register
+// allocation uses their nesting to estimate the cost of spilling SSA uses.
+class KrtSsaLoopWeightPlan { public int32[] weights; public bool[] headers; }
+
+KrtSsaLoopWeightPlan KrtSsaLoopWeights(KrtSsaModule ssa,int32 function_index){
+    int32 first=ssa.function_blocks[function_index];int32 blocks=ssa.function_block_counts[function_index];
+    int32[] weights=new int32[blocks];int32 block=0;
+    KrtSsaLoopWeightPlan plan=new KrtSsaLoopWeightPlan();plan.weights=weights;plan.headers=new bool[blocks];
+    while(block<blocks){weights[block]=1;block++;}
+    int32 words=(blocks+63)/64;
+    if((int64)blocks*words>4194304){return plan;}
+    int32[] heads=new int32[blocks];int32[] next=new int32[blocks*2];int32[] predecessors=new int32[blocks*2];
+    block=0;while(block<blocks){heads[block]=-1;block++;}
+    int32 edges=0;block=0;
+    while(block<blocks){
+        int32 side=0;
+        while(side<2){
+            int32 target=side==0?ssa.block_left[first+block]:ssa.block_right[first+block];
+            if(target>=first&&target<first+blocks&&(side==0||target!=ssa.block_left[first+block])){
+                int32 relative=target-first;predecessors[edges]=block;next[edges]=heads[relative];heads[relative]=edges;edges++;
+            }
+            side++;
+        }
+        block++;
+    }
+    uint64[] dominators=new uint64[blocks*words];block=0;
+    while(block<blocks){
+        int32 word=0;while(word<words){dominators[block*words+word]=block==0?(word==0?(uint64)1:(uint64)0):~(uint64)0;word++;}
+        block++;
+    }
+    bool changed=true;
+    while(changed){
+        changed=false;block=1;
+        while(block<blocks){
+            int32 word=0;
+            while(word<words){
+                uint64 value=heads[block]<0?(uint64)0:~(uint64)0;int32 edge=heads[block];
+                while(edge>=0){value=value&dominators[predecessors[edge]*words+word];edge=next[edge];}
+                if(word==block/64){value=value|((uint64)1<<(block%64));}
+                int32 cell=block*words+word;if(dominators[cell]!=value){dominators[cell]=value;changed=true;}
+                word++;
+            }
+            block++;
+        }
+    }
+    bool[] visited=new bool[blocks];int32[] queue=new int32[blocks];int32 header=0;
+    while(header<blocks){
+        block=0;while(block<blocks){visited[block]=false;block++;}
+        int32 tail=0;int32 edge=heads[header];visited[header]=true;
+        while(edge>=0){
+            int32 predecessor=predecessors[edge];
+            if((dominators[predecessor*words+header/64]&((uint64)1<<(header%64)))!=0){
+                if(tail==0){queue[tail]=header;tail++;}
+                if(!visited[predecessor]){visited[predecessor]=true;queue[tail]=predecessor;tail++;}
+            }
+            edge=next[edge];
+        }
+        int32 head=1;
+        while(head<tail){
+            edge=heads[queue[head]];
+            while(edge>=0){
+                int32 predecessor=predecessors[edge];
+                if(!visited[predecessor]){visited[predecessor]=true;queue[tail]=predecessor;tail++;}
+                edge=next[edge];
+            }
+            head++;
+        }
+        if(tail>0){plan.headers[header]=true;}
+        head=0;while(head<tail){block=queue[head];if(weights[block]<1024){weights[block]*=8;}head++;}
+        header++;
+    }
+    delete visited;delete queue;delete dominators;delete heads;delete next;delete predecessors;return plan;
+}

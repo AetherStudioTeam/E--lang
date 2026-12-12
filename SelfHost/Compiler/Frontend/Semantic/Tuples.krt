@@ -1,0 +1,116 @@
+// Reuse one anonymous value type per ordered field signature. Keeping the
+// descriptors off the declaration list prevents them from entering name lookup.
+bool KrtNativeDescribeTuple(KrtAstNode node, KrtAstNode fields, KrtAstNode module, int64 source) {
+    if (fields == null || fields.next == null) { return false; }
+    KrtAstNode type = module.native_tuple_types;
+    while (type != null && !KrtNativeTypeListEqual(type.body,fields)) { type = type.next; }
+    if (type == null) {
+        type = KrtAstMake(KrtAstKind.TupleType,node.start,0);
+        type.value = 2; type.syntax_modifiers = 1;
+        type.body = fields; type.native_inheritance_state = 2;
+        type.next = module.native_tuple_types; module.native_tuple_types = type;
+    }
+    if (!KrtNativeLayoutProbe && !KrtNativeResolveLayout(type,module,source)) { return false; }
+    node.native_type = type; node.native_width = 8;
+    KrtNativeDescribeAggregate(node);
+    return true;
+}
+
+bool KrtNativeAnnotateTuple(KrtAstNode node, KrtAstNode module, int64 source, int64 start, int64 length) {
+    KrtAstNode syntax = KrtNativeTypeSyntax(source,start,length);
+    if (syntax == null || syntax.op != 2) { return false; }
+    KrtAstNode item = syntax.left;
+    KrtAstNode first = null; KrtAstNode last = null;
+    while (item != null) {
+        KrtAstNode field = KrtAstMake(KrtAstKind.Variable,item.start,item.length);
+        field.native_context = node.native_context; field.native_scope = node.native_scope;
+        field.native_using_scope = node.native_using_scope;
+        field.type_start = item.type_start; field.type_length = item.type_length;
+        if (KrtNativeIsInferredType(field,source) ||
+            !KrtNativeAnnotateType(field,module,source,item.type_start,item.type_length) || KrtNativeVoidValue(field)) { return false; }
+        if (first == null) { first = field; } else { last.next = field; }
+        last = field; item = item.next;
+    }
+    return KrtNativeDescribeTuple(node,first,module,source) && KrtNativeApplySourceTypeSuffix(node,syntax);
+}
+
+bool KrtNativeTupleNeedsContext(KrtAstNode node, KrtNativeBinding binding) {
+    KrtAstNode item = node.left;
+    while (item != null) {
+        if (item.kind == KrtAstKind.Null || KrtNativeMethodGroupNeedsContext(item,binding) ||
+            (item.kind == KrtAstKind.ArrayLiteral && !KrtNativeArrayLiteralHasTypedElement(item)) ||
+            (item.kind == KrtAstKind.Tuple && KrtNativeTupleNeedsContext(item,binding))) { return true; }
+        item = item.next;
+    }
+    return false;
+}
+
+// A literal can adapt to a parameter's numeric widths, but an existing
+// struct or tuple variable must retain its complete stored representation.
+int64 KrtNativeTupleArgumentScore(KrtAstNode tuple, KrtAstNode expected, KrtNativeBinding binding) {
+    KrtAstNode field = expected.native_type.body; KrtAstNode item = tuple.left;
+    int64 score = 39 * KrtNativeRankingUnit;
+    while (field != null && item != null) {
+        int64 part = KrtNativeArgumentTypeScore(item,field,false,binding);
+        if (part < 0) { return -1; }
+        if (part < score) { score = part; }
+        item = item.next; field = field.next;
+    }
+    return field == null && item == null ? score : -1;
+}
+
+bool KrtNativeBindTuple(KrtAstNode node, KrtAstNode expected, KrtNativeBinding binding) {
+    if (node.native_bound && (expected == null || node.native_type == expected.native_type)) { return true; }
+    KrtAstNode value = node.left; KrtAstNode field = null;
+    KrtAstNode first = null; KrtAstNode last = null;
+    bool borrowed = false;
+    if (expected != null) { field = expected.native_type.body; }
+    while (value != null) {
+        if (expected == null) {
+            if (!KrtNativeBindExpression(value,binding)) { return false; }
+            if (KrtNativeVoidValue(value) || value.kind == KrtAstKind.Null) { return KrtNativeBindingError(binding,value); }
+            field = KrtAstMake(KrtAstKind.Variable,value.start,0);
+            KrtNativeCopyType(field,value); field.native_stack_borrow = false;
+            if (first == null) { first = field; } else { last.next = field; }
+            last = field;
+        } else {
+            if (field == null) { return KrtNativeBindingError(binding,value); }
+            if ((!node.native_bound || value.kind == KrtAstKind.Tuple) &&
+                !KrtNativeBindContextExpression(value,field,binding)) { return false; }
+            if (!KrtNativeCompatibleValue(field,value)) { return KrtNativeBindingError(binding,value); }
+            field = field.next;
+        }
+        borrowed = borrowed || value.native_stack_borrow;
+        value = value.next;
+    }
+    if (expected == null) {
+        if (!KrtNativeDescribeTuple(node,first,binding.module,binding.source)) { return KrtNativeBindingError(binding,node); }
+    } else {
+        if (field != null) { return KrtNativeBindingError(binding,node); }
+        if (node.native_bound) { node.native_frame_offset = -1; }
+        KrtNativeCopyType(node,expected);
+    }
+    node.native_stack_borrow = borrowed;
+    if (!KrtNativeBindAggregateFrame(node,binding)) { return false; }
+    node.native_bound = true; return true;
+}
+
+bool KrtNativeBindTupleItem(KrtAstNode node, KrtAstNode type, KrtNativeBinding binding) {
+    int64 index = 0; int64 current = 0;
+    if (node.name_length < 1) { return KrtNativeBindingError(binding,node); }
+    unsafe(using krt.mem;) {
+        while (current < node.name_length) {
+            byte digit = ((byte*)binding.source)[node.name_start + current];
+            if (digit < 48 || digit > 57 || index > 16777216) { return KrtNativeBindingError(binding,node); }
+            index = index * 10 + (int64)digit - 48; current = current + 1;
+        }
+    }
+    KrtAstNode field = type.body;
+    while (field != null && index > 0) { field = field.next; index = index - 1; }
+    if (field == null) { return KrtNativeBindingError(binding,node); }
+    KrtNativeCopyType(node,field);
+    KrtNativeInheritStackBorrow(node,node.left);
+    node.native_readonly = node.left.native_readonly;
+    node.native_offset = field.native_offset; node.element_width = node.native_width; node.native_width = 8;
+    return KrtNativeCheckValueAccess(node,binding);
+}

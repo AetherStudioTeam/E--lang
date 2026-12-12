@@ -22,6 +22,7 @@ int64 lexer_at(KrtLexer lexer, int64 offset) {
 }
 
 bool lexer_letter(int64 value) { return (value >= 65 && value <= 90) || (value >= 97 && value <= 122) || value == 95; }
+
 bool lexer_digit(int64 value) { return value >= 48 && value <= 57; }
 
 int64 lexer_hex_digit(int64 value) {
@@ -60,82 +61,7 @@ void lexer_skip(KrtLexer lexer, KrtToken token) {
     }
 }
 
-void KrtLexerNext(KrtLexer lexer, KrtToken token) {
-    // An invalid token is recoverable; never leave the cursor stuck on it.
-    lexer_mark(lexer, token);
-    lexer_skip(lexer, token);
-    if (token.kind == KrtTokenKind.Invalid) { return; }
-    lexer_mark(lexer, token); int64 first = lexer_at(lexer, 0);
-    if (first < 0) { return; }
-    if (lexer_letter(first)) {
-        token.SetKind(KrtTokenKind.Identifier);
-        while (lexer_letter(lexer_at(lexer, 0)) || lexer_digit(lexer_at(lexer, 0))) { lexer_advance(lexer); }
-    } else if (lexer_digit(first) || (first == 46 && lexer_digit(lexer_at(lexer, 1)))) {
-        token.SetKind(KrtTokenKind.Number);
-        if (first == 48 && (lexer_at(lexer, 1) == 120 || lexer_at(lexer, 1) == 88)) {
-            lexer_advance(lexer); lexer_advance(lexer);
-            int64 digits_start = lexer.position;
-            while (lexer_hex_digit(lexer_at(lexer, 0)) >= 0) { lexer_advance(lexer); }
-            if (lexer.position == digits_start) { token.SetError(5); }
-        } else if (first == 48 && (lexer_at(lexer, 1) == 98 || lexer_at(lexer, 1) == 66)) {
-            lexer_advance(lexer); lexer_advance(lexer);
-            int64 digits_start = lexer.position;
-            while (lexer_at(lexer, 0) == 48 || lexer_at(lexer, 0) == 49) { lexer_advance(lexer); }
-            if (lexer.position == digits_start || lexer_digit(lexer_at(lexer, 0)) || lexer_letter(lexer_at(lexer, 0))) {
-                token.SetError(5);
-                while (lexer_digit(lexer_at(lexer, 0)) || lexer_letter(lexer_at(lexer, 0))) { lexer_advance(lexer); }
-            }
-        } else {
-            while (lexer_digit(lexer_at(lexer, 0))) { lexer_advance(lexer); }
-            if (lexer_at(lexer, 0) == 46 && (lexer_digit(lexer_at(lexer, 1)) || !lexer_letter(lexer_at(lexer, 1)) || lexer_at(lexer, 1) == 101 || lexer_at(lexer, 1) == 69 || lexer_at(lexer, 1) == 102 || lexer_at(lexer, 1) == 70 || lexer_at(lexer, 1) == 100 || lexer_at(lexer, 1) == 68)) {
-                token.SetCategory(KrtTokenCategory.Floating); lexer_advance(lexer);
-                while (lexer_digit(lexer_at(lexer, 0))) { lexer_advance(lexer); }
-            }
-            if (lexer_at(lexer, 0) == 101 || lexer_at(lexer, 0) == 69) {
-                token.SetCategory(KrtTokenCategory.Floating); lexer_advance(lexer);
-                if (lexer_at(lexer, 0) == 43 || lexer_at(lexer, 0) == 45) { lexer_advance(lexer); }
-                if (!lexer_digit(lexer_at(lexer, 0))) { token.SetError(5); }
-                while (lexer_digit(lexer_at(lexer, 0))) { lexer_advance(lexer); }
-            }
-            if (lexer_at(lexer, 0) == 102 || lexer_at(lexer, 0) == 70 || lexer_at(lexer, 0) == 100 || lexer_at(lexer, 0) == 68) {
-                if (token.kind != KrtTokenKind.Invalid) { token.SetCategory(KrtTokenCategory.Floating); }
-                lexer_advance(lexer);
-            }
-        }
-        if (lexer_letter(lexer_at(lexer, 0))) { token.SetError(5); }
-    } else if (first == 34 || first == 39) {
-        int64 quote = first; token.SetKind(quote == 39 ? KrtTokenKind.CharLiteral : KrtTokenKind.String); lexer_advance(lexer);
-        int64 count = 0;
-        while (lexer_at(lexer, 0) >= 0 && lexer_at(lexer, 0) != quote) {
-            if (lexer_at(lexer, 0) == 92) {
-                lexer_advance(lexer);
-                if (lexer_at(lexer, 0) == 120 || lexer_at(lexer, 0) == 88) {
-                    lexer_advance(lexer);
-                    int32 digits = 0;
-                    while (digits < 2 && lexer_hex_digit(lexer_at(lexer, 0)) >= 0) {
-                        lexer_advance(lexer); digits = digits + 1;
-                    }
-                } else {
-                    lexer_advance(lexer);
-                }
-            } else {
-                lexer_advance(lexer);
-            }
-            count = count + 1;
-        }
-        if (lexer_at(lexer, 0) < 0) { token.SetError(3); }
-        else { lexer_advance(lexer); if (quote == 39 && count != 1) { token.SetError(6); } }
-    } else {
-        int32 punctuation_length = 1;
-        KrtTokenKind punctuation = KrtLexerPunctuationKind(lexer, ref punctuation_length);
-        token.SetKind(punctuation);
-        if (punctuation == KrtTokenKind.Unknown) { token.SetError(1); }
-        int32 consumed = 0;
-        while (consumed < punctuation_length) { lexer_advance(lexer); consumed = consumed + 1; }
-    }
-    token.SetLength(lexer.position - token.start);
-    if (token.category == KrtTokenCategory.Identifier) { token.SetKind(KrtLexerWordKind(lexer.source, token.start, token.length)); }
-}
+void KrtLexerNext(KrtLexer lexer, KrtToken token) { KrtLexerNextMode(lexer, token, true); }
 
 // Semantic precision follows every canonical even-width integer spelling.
 int32 lexer_integer_type_bits(int64 source, int64 start, int64 length) {
@@ -400,6 +326,7 @@ KrtTokenKind KrtLexerWordKind(int64 source, int64 start, int64 length) {
             if (KrtLexerWordEqual(source, start, length, "namespace", 9)) { return KrtTokenKind.Namespace; }
         }
         if (first == 111) {
+            if (KrtLexerWordEqual(source, start, length, "object", 6)) { return KrtTokenKind.Object; }
             if (KrtLexerWordEqual(source, start, length, "override", 8)) { return KrtTokenKind.Override; }
             if (KrtLexerWordEqual(source, start, length, "orderby", 7)) { return KrtTokenKind.Orderby; }
             if (KrtLexerWordEqual(source, start, length, "on", 2)) { return KrtTokenKind.On; }
@@ -598,300 +525,307 @@ enum KrtTokenKind {
     String = 3,
     CharLiteral = 4,
     TypeString = 5,
-    Plus = 6,
-    Minus = 7,
-    Multiply = 8,
-    Divide = 9,
-    Modulo = 10,
-    Assign = 11,
-    Equal = 12,
-    NotEqual = 13,
-    Less = 14,
-    Greater = 15,
-    LessEqual = 16,
-    GreaterEqual = 17,
-    LeftParen = 18,
-    RightParen = 19,
-    LeftBrace = 20,
-    RightBrace = 21,
-    LeftBracket = 22,
-    RightBracket = 23,
-    Comma = 24,
-    Semicolon = 25,
-    Colon = 26,
-    DoubleColon = 27,
-    Dot = 28,
-    Arrow = 29,
-    Pipe = 30,
-    Dollar = 31,
-    Function = 32,
-    Fn = 33,
-    Var = 34,
-    Let = 35,
-    If = 36,
-    Else = 37,
-    While = 38,
-    Do = 39,
-    For = 40,
-    Foreach = 41,
-    In = 42,
-    Return = 43,
-    Print = 44,
-    True = 45,
-    False = 46,
-    Null = 47,
-    Underscore = 48,
-    Fixed = 49,
-    Async = 50,
-    Await = 51,
-    And = 52,
-    Or = 53,
-    Not = 54,
-    New = 55,
-    Delete = 56,
-    Class = 57,
-    Struct = 58,
-    Interface = 59,
-    Enum = 60,
-    Namespace = 61,
-    This = 62,
-    Base = 63,
-    Public = 64,
-    Private = 65,
-    Protected = 66,
-    Static = 67,
-    Virtual = 68,
-    Abstract = 69,
-    Override = 70,
-    Using = 71,
-    Console = 72,
-    Increment = 73,
-    Decrement = 74,
-    PlusAssign = 75,
-    MinusAssign = 76,
-    MulAssign = 77,
-    DivAssign = 78,
-    ModAssign = 79,
-    Int2 = 80,
-    Int4 = 81,
-    Int6 = 82,
-    Int8 = 83,
-    Int10 = 84,
-    Int12 = 85,
-    Int14 = 86,
-    Int16 = 87,
-    Int18 = 88,
-    Int20 = 89,
-    Int22 = 90,
-    Int24 = 91,
-    Int26 = 92,
-    Int28 = 93,
-    Int30 = 94,
-    Int32 = 95,
-    Int34 = 96,
-    Int36 = 97,
-    Int38 = 98,
-    Int40 = 99,
-    Int42 = 100,
-    Int44 = 101,
-    Int46 = 102,
-    Int48 = 103,
-    Int50 = 104,
-    Int52 = 105,
-    Int54 = 106,
-    Int56 = 107,
-    Int58 = 108,
-    Int60 = 109,
-    Int62 = 110,
-    Int64 = 111,
-    Int66 = 112,
-    Int68 = 113,
-    Int70 = 114,
-    Int72 = 115,
-    Int74 = 116,
-    Int76 = 117,
-    Int78 = 118,
-    Int80 = 119,
-    Int82 = 120,
-    Int84 = 121,
-    Int86 = 122,
-    Int88 = 123,
-    Int90 = 124,
-    Int92 = 125,
-    Int94 = 126,
-    Int96 = 127,
-    Int98 = 128,
-    Int100 = 129,
-    Int102 = 130,
-    Int104 = 131,
-    Int106 = 132,
-    Int108 = 133,
-    Int110 = 134,
-    Int112 = 135,
-    Int114 = 136,
-    Int116 = 137,
-    Int118 = 138,
-    Int120 = 139,
-    Int122 = 140,
-    Int124 = 141,
-    Int126 = 142,
-    Int128 = 143,
-    Uint2 = 144,
-    Uint4 = 145,
-    Uint6 = 146,
-    Uint8 = 147,
-    Uint10 = 148,
-    Uint12 = 149,
-    Uint14 = 150,
-    Uint16 = 151,
-    Uint18 = 152,
-    Uint20 = 153,
-    Uint22 = 154,
-    Uint24 = 155,
-    Uint26 = 156,
-    Uint28 = 157,
-    Uint30 = 158,
-    Uint32 = 159,
-    Uint34 = 160,
-    Uint36 = 161,
-    Uint38 = 162,
-    Uint40 = 163,
-    Uint42 = 164,
-    Uint44 = 165,
-    Uint46 = 166,
-    Uint48 = 167,
-    Uint50 = 168,
-    Uint52 = 169,
-    Uint54 = 170,
-    Uint56 = 171,
-    Uint58 = 172,
-    Uint60 = 173,
-    Uint62 = 174,
-    Uint64 = 175,
-    Uint66 = 176,
-    Uint68 = 177,
-    Uint70 = 178,
-    Uint72 = 179,
-    Uint74 = 180,
-    Uint76 = 181,
-    Uint78 = 182,
-    Uint80 = 183,
-    Uint82 = 184,
-    Uint84 = 185,
-    Uint86 = 186,
-    Uint88 = 187,
-    Uint90 = 188,
-    Uint92 = 189,
-    Uint94 = 190,
-    Uint96 = 191,
-    Uint98 = 192,
-    Uint100 = 193,
-    Uint102 = 194,
-    Uint104 = 195,
-    Uint106 = 196,
-    Uint108 = 197,
-    Uint110 = 198,
-    Uint112 = 199,
-    Uint114 = 200,
-    Uint116 = 201,
-    Uint118 = 202,
-    Uint120 = 203,
-    Uint122 = 204,
-    Uint124 = 205,
-    Uint126 = 206,
-    Uint128 = 207,
-    Float32 = 208,
-    Float64 = 209,
-    Bool = 210,
-    Char = 211,
-    Void = 212,
-    Tilde = 213,
-    BitwiseAnd = 214,
-    BitwiseOr = 215,
-    BitwiseXor = 216,
-    Lshift = 217,
-    Rshift = 218,
-    Unsafe = 219,
-    Point = 220,
-    Power = 221,
-    Try = 222,
-    Catch = 223,
-    Finally = 224,
-    Throw = 225,
-    Exception = 226,
-    Template = 227,
-    Typename = 228,
-    Where = 229,
-    Question = 230,
-    QuestionColon = 231,
-    NullCoalescing = 232,
-    QuestionDot = 233,
-    Switch = 234,
-    Case = 235,
-    Break = 236,
-    Continue = 237,
-    Default = 238,
-    Get = 239,
-    Set = 240,
-    From = 241,
-    Select = 242,
-    Orderby = 243,
-    Group = 244,
-    By = 245,
-    Join = 246,
-    On = 247,
-    Equals = 248,
-    Into = 249,
-    Lambda = 250,
-    Attribute = 251,
-    Is = 252,
-    As = 253,
-    Const = 254,
-    Extern = 255,
-    Yield = 256,
-    Lock = 257,
-    Match = 258,
-    With = 259,
-    When = 260,
-    Params = 261,
-    Operator = 262,
-    Delegate = 263,
-    Sizeof = 264,
-    Stackalloc = 265,
-    OpAddition = 266,
-    OpSubtraction = 267,
-    OpMultiply = 268,
-    OpDivision = 269,
-    OpModulo = 270,
-    OpEquality = 271,
-    OpInequality = 272,
-    OpLess = 273,
-    OpGreater = 274,
-    OpLessEqual = 275,
-    OpGreaterEqual = 276,
-    OpBitwiseAnd = 277,
-    OpBitwiseOr = 278,
-    OpBitwiseXor = 279,
-    OpLeftShift = 280,
-    OpRightShift = 281,
-    OpUnaryPlus = 282,
-    OpUnaryMinus = 283,
-    OpLogicalNot = 284,
-    OpBitwiseNot = 285,
-    OpIncrement = 286,
-    OpDecrement = 287,
-    OpTrue = 288,
-    OpFalse = 289,
-    OpImplicit = 290,
-    OpExplicit = 291,
-    Auto = 292,
-    AndAssign = 293,
-    OrAssign = 294,
-    XorAssign = 295,
-    LshiftAssign = 296,
-    RshiftAssign = 297,
-    Unknown = 298,
-    Integer = 2, Character = 4, Floating = 2, Invalid = 298
+    Object = 6,
+    Plus = 7,
+    Minus = 8,
+    Multiply = 9,
+    Divide = 10,
+    Modulo = 11,
+    Assign = 12,
+    Equal = 13,
+    NotEqual = 14,
+    Less = 15,
+    Greater = 16,
+    LessEqual = 17,
+    GreaterEqual = 18,
+    LeftParen = 19,
+    RightParen = 20,
+    LeftBrace = 21,
+    RightBrace = 22,
+    LeftBracket = 23,
+    RightBracket = 24,
+    Comma = 25,
+    Semicolon = 26,
+    Colon = 27,
+    DoubleColon = 28,
+    Dot = 29,
+    Arrow = 30,
+    Pipe = 31,
+    Dollar = 32,
+    Function = 33,
+    Fn = 34,
+    Var = 35,
+    Let = 36,
+    If = 37,
+    Else = 38,
+    While = 39,
+    Do = 40,
+    For = 41,
+    Foreach = 42,
+    In = 43,
+    Return = 44,
+    Print = 45,
+    True = 46,
+    False = 47,
+    Null = 48,
+    Underscore = 49,
+    Fixed = 50,
+    Async = 51,
+    Await = 52,
+    And = 53,
+    Or = 54,
+    Not = 55,
+    New = 56,
+    Delete = 57,
+    Class = 58,
+    Struct = 59,
+    Interface = 60,
+    Enum = 61,
+    Namespace = 62,
+    This = 63,
+    Base = 64,
+    Public = 65,
+    Private = 66,
+    Protected = 67,
+    Static = 68,
+    Virtual = 69,
+    Abstract = 70,
+    Override = 71,
+    Using = 72,
+    Console = 73,
+    Increment = 74,
+    Decrement = 75,
+    PlusAssign = 76,
+    MinusAssign = 77,
+    MulAssign = 78,
+    DivAssign = 79,
+    ModAssign = 80,
+    Int2 = 81,
+    Int4 = 82,
+    Int6 = 83,
+    Int8 = 84,
+    Int10 = 85,
+    Int12 = 86,
+    Int14 = 87,
+    Int16 = 88,
+    Int18 = 89,
+    Int20 = 90,
+    Int22 = 91,
+    Int24 = 92,
+    Int26 = 93,
+    Int28 = 94,
+    Int30 = 95,
+    Int32 = 96,
+    Int34 = 97,
+    Int36 = 98,
+    Int38 = 99,
+    Int40 = 100,
+    Int42 = 101,
+    Int44 = 102,
+    Int46 = 103,
+    Int48 = 104,
+    Int50 = 105,
+    Int52 = 106,
+    Int54 = 107,
+    Int56 = 108,
+    Int58 = 109,
+    Int60 = 110,
+    Int62 = 111,
+    Int64 = 112,
+    Int66 = 113,
+    Int68 = 114,
+    Int70 = 115,
+    Int72 = 116,
+    Int74 = 117,
+    Int76 = 118,
+    Int78 = 119,
+    Int80 = 120,
+    Int82 = 121,
+    Int84 = 122,
+    Int86 = 123,
+    Int88 = 124,
+    Int90 = 125,
+    Int92 = 126,
+    Int94 = 127,
+    Int96 = 128,
+    Int98 = 129,
+    Int100 = 130,
+    Int102 = 131,
+    Int104 = 132,
+    Int106 = 133,
+    Int108 = 134,
+    Int110 = 135,
+    Int112 = 136,
+    Int114 = 137,
+    Int116 = 138,
+    Int118 = 139,
+    Int120 = 140,
+    Int122 = 141,
+    Int124 = 142,
+    Int126 = 143,
+    Int128 = 144,
+    Uint2 = 145,
+    Uint4 = 146,
+    Uint6 = 147,
+    Uint8 = 148,
+    Uint10 = 149,
+    Uint12 = 150,
+    Uint14 = 151,
+    Uint16 = 152,
+    Uint18 = 153,
+    Uint20 = 154,
+    Uint22 = 155,
+    Uint24 = 156,
+    Uint26 = 157,
+    Uint28 = 158,
+    Uint30 = 159,
+    Uint32 = 160,
+    Uint34 = 161,
+    Uint36 = 162,
+    Uint38 = 163,
+    Uint40 = 164,
+    Uint42 = 165,
+    Uint44 = 166,
+    Uint46 = 167,
+    Uint48 = 168,
+    Uint50 = 169,
+    Uint52 = 170,
+    Uint54 = 171,
+    Uint56 = 172,
+    Uint58 = 173,
+    Uint60 = 174,
+    Uint62 = 175,
+    Uint64 = 176,
+    Uint66 = 177,
+    Uint68 = 178,
+    Uint70 = 179,
+    Uint72 = 180,
+    Uint74 = 181,
+    Uint76 = 182,
+    Uint78 = 183,
+    Uint80 = 184,
+    Uint82 = 185,
+    Uint84 = 186,
+    Uint86 = 187,
+    Uint88 = 188,
+    Uint90 = 189,
+    Uint92 = 190,
+    Uint94 = 191,
+    Uint96 = 192,
+    Uint98 = 193,
+    Uint100 = 194,
+    Uint102 = 195,
+    Uint104 = 196,
+    Uint106 = 197,
+    Uint108 = 198,
+    Uint110 = 199,
+    Uint112 = 200,
+    Uint114 = 201,
+    Uint116 = 202,
+    Uint118 = 203,
+    Uint120 = 204,
+    Uint122 = 205,
+    Uint124 = 206,
+    Uint126 = 207,
+    Uint128 = 208,
+    Float32 = 209,
+    Float64 = 210,
+    Bool = 211,
+    Char = 212,
+    Void = 213,
+    Tilde = 214,
+    BitwiseAnd = 215,
+    BitwiseOr = 216,
+    BitwiseXor = 217,
+    Lshift = 218,
+    Rshift = 219,
+    Unsafe = 220,
+    Point = 221,
+    Power = 222,
+    Try = 223,
+    Catch = 224,
+    Finally = 225,
+    Throw = 226,
+    Exception = 227,
+    Template = 228,
+    Typename = 229,
+    Where = 230,
+    Question = 231,
+    QuestionColon = 232,
+    NullCoalescing = 233,
+    QuestionDot = 234,
+    Switch = 235,
+    Case = 236,
+    Break = 237,
+    Continue = 238,
+    Default = 239,
+    Get = 240,
+    Set = 241,
+    From = 242,
+    Select = 243,
+    Orderby = 244,
+    Group = 245,
+    By = 246,
+    Join = 247,
+    On = 248,
+    Equals = 249,
+    Into = 250,
+    Lambda = 251,
+    Attribute = 252,
+    Is = 253,
+    As = 254,
+    Const = 255,
+    Extern = 256,
+    Yield = 257,
+    Lock = 258,
+    Match = 259,
+    With = 260,
+    When = 261,
+    Params = 262,
+    Operator = 263,
+    Delegate = 264,
+    Sizeof = 265,
+    Stackalloc = 266,
+    OpAddition = 267,
+    OpSubtraction = 268,
+    OpMultiply = 269,
+    OpDivision = 270,
+    OpModulo = 271,
+    OpEquality = 272,
+    OpInequality = 273,
+    OpLess = 274,
+    OpGreater = 275,
+    OpLessEqual = 276,
+    OpGreaterEqual = 277,
+    OpBitwiseAnd = 278,
+    OpBitwiseOr = 279,
+    OpBitwiseXor = 280,
+    OpLeftShift = 281,
+    OpRightShift = 282,
+    OpUnaryPlus = 283,
+    OpUnaryMinus = 284,
+    OpLogicalNot = 285,
+    OpBitwiseNot = 286,
+    OpIncrement = 287,
+    OpDecrement = 288,
+    OpTrue = 289,
+    OpFalse = 290,
+    OpImplicit = 291,
+    OpExplicit = 292,
+    Auto = 293,
+    AndAssign = 294,
+    OrAssign = 295,
+    XorAssign = 296,
+    LshiftAssign = 297,
+    RshiftAssign = 298,
+    Unknown = 299,
+    Integer = 2, Character = 4, Floating = 2, Invalid = 299
+}
+
+// The seed reserves the token number but permits "object" as a contextual
+// variable or member name in otherwise unambiguous identifier positions.
+bool KrtTokenCanName(KrtTokenKind kind) {
+    return kind == KrtTokenKind.Identifier || kind == KrtTokenKind.Object;
 }
 
 // Identifier covers identifier-shaped words; kind distinguishes reserved words.
@@ -942,10 +876,129 @@ void Reset(KrtToken token, int64 source_start, int64 source_line, int64 source_c
     token.start = source_start; token.length = 0; token.line = source_line; token.column = source_column;
     token.error = 0; token.kind = KrtTokenKind.Eof; token.category = KrtTokenCategory.Eof;
 }
+
 void SetKind(KrtToken token, KrtTokenKind value) { token.kind = value; token.category = KrtTokenCategoryForKind(value); }
+
 void SetCategory(KrtToken token, KrtTokenCategory value) {
     token.category = value;
     if (value == KrtTokenCategory.Floating) { token.kind = KrtTokenKind.Number; }
 }
+
 void SetError(KrtToken token, int32 value) { token.error = value; token.kind = KrtTokenKind.Unknown; token.category = KrtTokenCategory.Invalid; }
+
 void SetLength(KrtToken token, int64 value) { token.length = value; }
+
+// Source literals and configuration strings use different Unicode grammars.
+// The data-language parser validates its own contents after raw tokenization.
+// Keep the string as a single token for declaration and import lookahead.
+// Inside a hole the ordinary lexer handles comments, quoted braces and nested
+// strings. Only literal spans are subject to string escape validation.
+int32 KrtLexerInterpolation(KrtLexer lexer, int32 depth) {
+    lexer_advance(lexer);
+    if (depth >= 64) { return 7; }
+    int64 start = lexer.position;
+    KrtToken inner = new KrtToken();
+    try {
+        while (lexer.position < lexer.length) {
+            int64 current = lexer_at(lexer,0);
+            if (current == 92) { lexer_advance(lexer); lexer_advance(lexer); continue; }
+            if ((current == 123 || current == 125) && lexer_at(lexer,1) == current) {
+                lexer_advance(lexer); lexer_advance(lexer); continue;
+            }
+            if (current == 125) { lexer_advance(lexer); return 7; }
+            if (current != 34 && current != 123) { lexer_advance(lexer); continue; }
+            int32 error = KrtLiteralValidate(lexer.source,start,lexer.position,false);
+            lexer_advance(lexer);
+            if (error != 0 || current == 34) { return error; }
+            int32 braces = 1;
+            while (braces > 0) {
+                KrtLexerNextAtDepth(lexer,inner,true,depth+1);
+                if (inner.kind == KrtTokenKind.Eof || inner.kind == KrtTokenKind.Invalid) { return 3; }
+                if (inner.kind == KrtTokenKind.LeftBrace) { braces++; }
+                if (inner.kind == KrtTokenKind.RightBrace) { braces--; }
+            }
+            start = lexer.position;
+        }
+    } finally { delete inner; }
+    return 3;
+}
+
+void KrtLexerNextMode(KrtLexer lexer, KrtToken token, bool source_literals) {
+    KrtLexerNextAtDepth(lexer,token,source_literals,0);
+}
+
+void KrtLexerNextAtDepth(KrtLexer lexer, KrtToken token, bool source_literals, int32 depth) {
+    // An invalid token is recoverable; never leave the cursor stuck on it.
+    lexer_mark(lexer, token);
+    lexer_skip(lexer, token);
+    if (token.kind == KrtTokenKind.Invalid) { return; }
+    lexer_mark(lexer, token); int64 first = lexer_at(lexer, 0);
+    if (first < 0) { return; }
+    if (lexer_letter(first)) {
+        token.SetKind(KrtTokenKind.Identifier);
+        while (lexer_letter(lexer_at(lexer, 0)) || lexer_digit(lexer_at(lexer, 0))) { lexer_advance(lexer); }
+    } else if (lexer_digit(first) || (first == 46 && lexer_digit(lexer_at(lexer, 1)))) {
+        token.SetKind(KrtTokenKind.Number);
+        if (first == 48 && (lexer_at(lexer, 1) == 120 || lexer_at(lexer, 1) == 88)) {
+            lexer_advance(lexer); lexer_advance(lexer);
+            int64 digits_start = lexer.position;
+            while (lexer_hex_digit(lexer_at(lexer, 0)) >= 0) { lexer_advance(lexer); }
+            if (lexer.position == digits_start) { token.SetError(5); }
+        } else if (first == 48 && (lexer_at(lexer, 1) == 98 || lexer_at(lexer, 1) == 66 ||
+                   (source_literals && (lexer_at(lexer, 1) == 111 || lexer_at(lexer, 1) == 79)))) {
+            int64 last = (lexer_at(lexer, 1) == 98 || lexer_at(lexer, 1) == 66) ? 49 : 55;
+            lexer_advance(lexer); lexer_advance(lexer);
+            int64 digits_start = lexer.position;
+            while (lexer_at(lexer, 0) >= 48 && lexer_at(lexer, 0) <= last) { lexer_advance(lexer); }
+            if (lexer.position == digits_start || lexer_digit(lexer_at(lexer, 0)) || lexer_letter(lexer_at(lexer, 0))) {
+                token.SetError(5);
+                while (lexer_digit(lexer_at(lexer, 0)) || lexer_letter(lexer_at(lexer, 0))) { lexer_advance(lexer); }
+            }
+        } else {
+            while (lexer_digit(lexer_at(lexer, 0))) { lexer_advance(lexer); }
+            if (lexer_at(lexer, 0) == 46 && (lexer_digit(lexer_at(lexer, 1)) || !lexer_letter(lexer_at(lexer, 1)) || lexer_at(lexer, 1) == 101 || lexer_at(lexer, 1) == 69 || lexer_at(lexer, 1) == 102 || lexer_at(lexer, 1) == 70 || lexer_at(lexer, 1) == 100 || lexer_at(lexer, 1) == 68)) {
+                token.SetCategory(KrtTokenCategory.Floating); lexer_advance(lexer);
+                while (lexer_digit(lexer_at(lexer, 0))) { lexer_advance(lexer); }
+            }
+            if (lexer_at(lexer, 0) == 101 || lexer_at(lexer, 0) == 69) {
+                token.SetCategory(KrtTokenCategory.Floating); lexer_advance(lexer);
+                if (lexer_at(lexer, 0) == 43 || lexer_at(lexer, 0) == 45) { lexer_advance(lexer); }
+                if (!lexer_digit(lexer_at(lexer, 0))) { token.SetError(5); }
+                while (lexer_digit(lexer_at(lexer, 0))) { lexer_advance(lexer); }
+            }
+            if (lexer_at(lexer, 0) == 102 || lexer_at(lexer, 0) == 70 || lexer_at(lexer, 0) == 100 || lexer_at(lexer, 0) == 68) {
+                if (token.kind != KrtTokenKind.Invalid) { token.SetCategory(KrtTokenCategory.Floating); }
+                lexer_advance(lexer);
+            }
+        }
+        if (lexer_letter(lexer_at(lexer, 0))) { token.SetError(5); }
+    } else if (source_literals && first == 34 && lexer_at(lexer,-1) == 36) {
+        token.SetKind(KrtTokenKind.String);
+        int32 error = KrtLexerInterpolation(lexer,depth);
+        if (error != 0) { token.SetError(error); }
+    } else if (first == 34 || first == 39) {
+        int64 quote = first; token.SetKind(quote == 39 ? KrtTokenKind.CharLiteral : KrtTokenKind.String); lexer_advance(lexer);
+        int64 count = 0;
+        while (lexer_at(lexer, 0) >= 0 && lexer_at(lexer, 0) != quote) {
+            if (lexer_at(lexer, 0) == 92) { lexer_advance(lexer); }
+            lexer_advance(lexer); count++;
+        }
+        if (lexer_at(lexer, 0) < 0) { token.SetError(3); }
+        else {
+            int64 end = lexer.position; lexer_advance(lexer);
+            if (source_literals) {
+                int32 error = KrtLiteralValidate(lexer.source, token.start + 1, end, quote == 39);
+                if (error != 0) { token.SetError(error); }
+            } else if (quote == 39 && count != 1) { token.SetError(6); }
+        }
+    } else {
+        int32 punctuation_length = 1;
+        KrtTokenKind punctuation = KrtLexerPunctuationKind(lexer, ref punctuation_length);
+        token.SetKind(punctuation);
+        if (punctuation == KrtTokenKind.Unknown) { token.SetError(1); }
+        int32 consumed = 0;
+        while (consumed < punctuation_length) { lexer_advance(lexer); consumed = consumed + 1; }
+    }
+    token.SetLength(lexer.position - token.start);
+    if (token.category == KrtTokenCategory.Identifier) { token.SetKind(KrtLexerWordKind(lexer.source, token.start, token.length)); }
+}

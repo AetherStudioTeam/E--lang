@@ -1,0 +1,7 @@
+// Compiler-host services are supplied by the selected host runtime.
+// These ordinary calls also remain usable by the original Stage 0 seed.
+int64 KrtHostThreadIdentity(){return __KrtHostThreadIdentity();}
+
+void KrtHostWaitAddress(int64 address,int64 expected){__KrtHostWaitAddress(address,expected);}
+
+void KrtHostWakeAddress(int64 address){__KrtHostWakeAddress(address);}

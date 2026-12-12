@@ -1,0 +1,29 @@
+bool KrtNativeLowerForeignVariadicCall(KrtAstNode expression,KrtAstNode ast,KrtNativeModule module,int64 source){
+    KrtAstNode target=expression.native_target;
+    if(target==null||!target.syntax_foreign_c||!target.syntax_foreign_variadic||expression.parameter_count<target.parameter_count){return false;}
+    bool inline_result=KrtNativeInlineValue(expression);
+    if(inline_result&&!KrtNativeLowerAggregateFrame(expression,module)){return false;}
+    KrtForeignShape[] arguments=new KrtForeignShape[expression.parameter_count];KrtAstNode argument=expression.right;int32 index=0;
+    while(argument!=null){
+        KrtAstNode expected=KrtAstMake(KrtAstKind.Type,argument.start,0);bool reference=false;
+        if(index<target.parameter_count){if(!KrtNativeSignatureType(expected,target,index,ast,source)){return false;}reference=target.parameter_refs[index];expected.native_ref=reference;}
+        else{expected=KrtNativeForeignPromotion(argument);}
+        arguments[index]=KrtForeignShapeFromType(expected,0);
+        if(KrtNativeInlineValue(expected)&&!reference){if(!KrtNativeLowerAggregateArgument(argument,expected,ast,module,source)){return false;}}
+        else{
+            if(!KrtNativeLowerExpression(argument,ast,module,source)){return false;}
+            if(!reference&&(!KrtNativeLowerArrayData(argument,module)||
+               !KrtNativeConvertValue(module,argument,expected))){return false;}
+        }
+        index++;argument=argument.next;
+    }
+    KrtForeignCallPlan plan=KrtForeignPlan(arguments,index,KrtForeignShapeFromType(expression,0),KrtDriverPlatformTarget==1?KrtForeignAbi.Windows:KrtForeignAbi.SystemV,true,target.parameter_count);
+    if(!plan.ok){return false;}int32 call=KrtNativeEmit(module,(int32)KrtNativeOp.Call,target.value,index+(inline_result?1:0));if(call<0){return false;}
+    if(module.foreign_call_plans==null||module.foreign_call_plan_capacity<module.capacity){
+        KrtForeignCallPlan[] expanded=new KrtForeignCallPlan[module.capacity];
+        if(module.foreign_call_plans!=null){int32 copied=0;while(copied<module.foreign_call_plan_capacity){expanded[copied]=module.foreign_call_plans[copied];copied++;}delete module.foreign_call_plans;}
+        module.foreign_call_plans=expanded;module.foreign_call_plan_capacity=module.capacity;
+    }
+    module.foreign_call_plans[call]=plan;
+    return inline_result||(KrtNativeEmit(module,(int32)KrtNativeOp.Cast,KrtNativeValueWidth(expression),0)>=0);
+}

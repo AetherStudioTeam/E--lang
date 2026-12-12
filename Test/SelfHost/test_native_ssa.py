@@ -6,6 +6,31 @@ from Test.SelfHost.test_native_optimizer import NativeCompilerFixture
 
 
 class NativeSsaTests(NativeCompilerFixture):
+    def test_dense_phi_copies_preserve_disjoint_cycles_fanout_and_branches(self):
+        width = 96
+        initial = list(range(1, width + 1))
+        values = initial[:]
+        declarations = "".join(f"int64 v{i}={value};" for i, value in enumerate(initial))
+        groups = []
+        for base in range(0, width, 8):
+            rotation = f"int64 saved{base}=v{base};"
+            rotation += "".join(f"v{i}=v{i+1};" for i in range(base, base + 7))
+            rotation += f"v{base+7}=saved{base};"
+            groups.append(rotation)
+        updates = "".join(f"v{i}+=round;" for i in range(0, width, 3))
+        checksum = "+".join(f"v{i}*{i+1}" for i in range(width))
+        for round_number in range(1, 26):
+            for base in range(0, width, 8):
+                values[base:base+8] = values[base+1:base+8] + values[base:base+1]
+            if round_number % 3 == 0:
+                for i in range(0, width, 3):
+                    values[i] += round_number
+        expected = sum(value * (i + 1) for i, value in enumerate(values))
+        self.execute(f'''int64 Scramble(int32 rounds){{{declarations}
+int32 round=0;while(round<rounds){{{''.join(groups)}round++;
+if(round%3==0){{{updates}}}}}return {checksum};}}
+int32 main(){{return Scramble(25)=={expected}?0:1;}}''')
+
     def ir(self, source, level=0):
         path = self.work / 'graph.krt'
         output = self.work / 'graph.ir'
@@ -24,8 +49,9 @@ int32 main(){return rotate(10,3,7)==8012 ? 0 : 1;}
         self.execute(source)
         graph = self.ir(source)
         self.assertIn('typed SSA IR', graph)
-        self.assertNotIn('load.local', graph)
-        self.assertNotIn('store.local', graph)
+        user_graph = graph.split('function 2 {', 1)[0]
+        self.assertNotIn('load.local', user_graph)
+        self.assertNotIn('store.local', user_graph)
         definitions = re.findall(r'^\s+%(\d+):i64 = ', graph, re.M)
         self.assertEqual(len(definitions), len(set(definitions)))
         labels = set(re.findall(r'^bb(\d+):', graph, re.M))

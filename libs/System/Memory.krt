@@ -1,6 +1,6 @@
 using System.Sys;
 
-/** Linux x86-64 byte operations for caller-owned, accessible address ranges. */
+/** Platform byte operations for caller-owned, accessible address ranges. */
 public static class Memory {
     public const int64 SYS_mmap = 9;
     public const int64 SYS_munmap = 11;
@@ -11,7 +11,7 @@ public static class Memory {
             if (size <= 0 || size > 9223372036854771712) {
                 return (void*)0;
             }
-            int64 allocation = Sys.Syscall(SYS_mmap, 0, size, 3, 0x22, -1, 0);
+            int64 allocation = Sys.Map(size);
             if (allocation < 0) {
                 return (void*)0;
             }
@@ -52,7 +52,7 @@ public static class Memory {
             if (((uint64)address & 4095) != 0) {
                 return false;
             }
-            return Sys.Syscall(SYS_munmap, (int64)address, size, 0, 0, 0, 0) == 0;
+            return Sys.Unmap((int64)address, size) == 0;
         }
     }
 

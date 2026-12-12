@@ -1,5 +1,6 @@
 #include "KroWriter.h"
 #include "../Core/Utils/KrtCommon.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,6 +39,11 @@ typedef struct KROWriter {
     KROSymbol* symbols;
     uint32_t sym_capacity;
     uint32_t sym_count;
+
+    // Slots hold one-based ordinals, never pointers into growable tables.
+    uint32_t* symbol_slots;
+    size_t slot_capacity;
+    uint32_t indexed_count;
 
     RelocList text_relocs;
     RelocList data_relocs;
@@ -143,6 +149,7 @@ void kro_writer_destroy(KROWriter* writer) {
     free(writer->data);
     free(writer->rodata);
     free(writer->symbols);
+    free(writer->symbol_slots);
     free(writer->text_relocs.relocs);
     free(writer->data_relocs.relocs);
     free(writer->rodata_relocs.relocs);
@@ -290,7 +297,11 @@ static int64_t add_string(KROWriter* writer, const char* str) {
         return -1;
     }
 
-    uint32_t len = (uint32_t)strlen(str) + 1;
+    size_t length = strlen(str);
+    if (length >= UINT32_MAX - writer->string_size) {
+        return -1;
+    }
+    uint32_t len = (uint32_t)length + 1;
     uint32_t new_size = writer->string_size + len;
 
     if (new_size > writer->string_capacity) {
@@ -321,46 +332,57 @@ static int64_t add_string(KROWriter* writer, const char* str) {
     return (int64_t)offset;
 }
 
-int kro_add_symbol(KROWriter* writer, const char* name, uint8_t type, uint8_t bind, uint32_t sec_idx, uint64_t value) {
+static int append_symbol(KROWriter* writer, const char* name, uint8_t type, uint8_t bind, uint32_t sec_idx,
+                         uint64_t value, const char* module) {
     if (!writer || !name) {
         return -1;
     }
-
-    if (writer->sym_count >= writer->sym_capacity) {
-        uint32_t new_capacity =
-            writer->sym_capacity <= UINT32_MAX / 2 ? writer->sym_capacity * 2 : writer->sym_count + 1;
-        KROSymbol* new_symbols = (KROSymbol*)realloc(writer->symbols, new_capacity * sizeof(KROSymbol));
-        if (!new_symbols) {
-            return -1;
-        }
-
-        writer->symbols = new_symbols;
-        writer->sym_capacity = new_capacity;
-    }
-
-    uint32_t index = writer->sym_count++;
-    KROSymbol* sym = &writer->symbols[index];
-
-    memset(sym, 0, sizeof(KROSymbol));
-
-    int64_t name_offset = add_string(writer, name);
-    if (name_offset < 0) {
-        writer->error_count++;
-        return -1;
-    }
-    sym->name_offset = (uint32_t)name_offset;
-    sym->binding = bind;
-    sym->section = sec_idx;
     if (value > UINT32_MAX) {
         writer->error_count++;
         KrtError("KRO symbol value exceeds 32 bits: %s", name);
         return -1;
     }
-    sym->value = (uint32_t)value;
-    sym->size = 0;
-    sym->type = type;
+    if (writer->sym_count >= INT_MAX) {
+        writer->error_count++;
+        return -1;
+    }
+    if (writer->sym_count >= writer->sym_capacity) {
+        uint32_t capacity = writer->sym_capacity <= INT_MAX / 2 ? 2 * writer->sym_capacity : INT_MAX;
+        if (sizeof(KROSymbol) > SIZE_MAX / capacity) {
+            writer->error_count++;
+            return -1;
+        }
+        KROSymbol* symbols = (KROSymbol*)realloc(writer->symbols, capacity * sizeof(KROSymbol));
+        if (!symbols) {
+            writer->error_count++;
+            return -1;
+        }
+        writer->symbols = symbols;
+        writer->sym_capacity = capacity;
+    }
+    uint32_t previous_size = writer->string_size;
+    int64_t name_offset = add_string(writer, name);
+    int64_t module_offset = module && name_offset >= 0 ? add_string(writer, module) : 0;
+    if (name_offset < 0 || module_offset < 0) {
+        writer->string_size = previous_size;
+        writer->error_count++;
+        return -1;
+    }
 
+    uint32_t index = writer->sym_count++;
+    KROSymbol* sym = &writer->symbols[index];
+    memset(sym, 0, sizeof(KROSymbol));
+    sym->name_offset = (uint32_t)name_offset;
+    sym->binding = bind;
+    sym->section = sec_idx;
+    sym->value = (uint32_t)value;
+    sym->type = type;
+    sym->flags = (uint32_t)module_offset;
     return (int)index;
+}
+
+int kro_add_symbol(KROWriter* writer, const char* name, uint8_t type, uint8_t bind, uint32_t sec_idx, uint64_t value) {
+    return append_symbol(writer, name, type, bind, sec_idx, value, NULL);
 }
 
 int kro_add_undefined_symbol(KROWriter* writer, const char* name) {
@@ -368,56 +390,69 @@ int kro_add_undefined_symbol(KROWriter* writer, const char* name) {
 }
 
 int kro_add_import_symbol(KROWriter* writer, const char* name, const char* module) {
-    if (!writer || !name || !module) {
-        return -1;
-    }
+    return module ? append_symbol(writer, name, KRO_SYM_NOTYPE, KRO_BIND_GLOBAL, 0, 0, module) : -1;
+}
 
-    if (writer->sym_count >= writer->sym_capacity) {
-        uint32_t new_capacity =
-            writer->sym_capacity <= UINT32_MAX / 2 ? writer->sym_capacity * 2 : writer->sym_count + 1;
-        KROSymbol* new_symbols = (KROSymbol*)realloc(writer->symbols, new_capacity * sizeof(KROSymbol));
-        if (!new_symbols) {
-            return -1;
+static size_t symbol_slot(const KROWriter* writer, const char* name) {
+    uint32_t hash = 2166136261u;
+    for (const unsigned char* p = (const unsigned char*)name; *p; ++p) {
+        hash = (hash ^ *p) * 16777619u;
+    }
+    size_t mask = writer->slot_capacity - 1;
+    size_t slot = hash & mask;
+    while (writer->symbol_slots[slot]) {
+        uint32_t index = writer->symbol_slots[slot] - 1;
+        if (!strcmp(writer->strings + writer->symbols[index].name_offset, name)) {
+            break;
         }
-
-        writer->symbols = new_symbols;
-        writer->sym_capacity = new_capacity;
+        slot = (slot + 1) & mask;
     }
+    return slot;
+}
 
-    uint32_t index = writer->sym_count++;
-    KROSymbol* sym = &writer->symbols[index];
-
-    memset(sym, 0, sizeof(KROSymbol));
-
-    int64_t name_offset = add_string(writer, name);
-    int64_t module_offset = add_string(writer, module);
-    if (name_offset < 0 || module_offset < 0) {
-        writer->error_count++;
-        return -1;
+// Index only symbols appended since the last query. Insertion order and the
+// first definition of a duplicate name must agree with the serialized table.
+static bool sync_symbol_index(KROWriter* writer) {
+    size_t capacity = writer->slot_capacity ? writer->slot_capacity : 128;
+    while (writer->sym_count > capacity - capacity / 4) {
+        if (capacity > SIZE_MAX / 2 / sizeof(uint32_t)) {
+            return false;
+        }
+        capacity *= 2;
     }
-    sym->name_offset = (uint32_t)name_offset;
-    sym->binding = KRO_BIND_GLOBAL;
-    sym->section = 0;
-    sym->value = 0;
-    sym->flags = (uint32_t)module_offset;
-
-    return (int)index;
+    if (writer->slot_capacity != capacity) {
+        uint32_t* slots = (uint32_t*)calloc(capacity, sizeof(uint32_t));
+        if (!slots) {
+            return false;
+        }
+        free(writer->symbol_slots);
+        writer->symbol_slots = slots;
+        writer->slot_capacity = capacity;
+        writer->indexed_count = 0;
+    }
+    while (writer->indexed_count < writer->sym_count) {
+        uint32_t index = writer->indexed_count++;
+        size_t slot = symbol_slot(writer, writer->strings + writer->symbols[index].name_offset);
+        if (!writer->symbol_slots[slot]) {
+            writer->symbol_slots[slot] = index + 1;
+        }
+    }
+    return true;
 }
 
 int kro_find_symbol(KROWriter* writer, const char* name) {
     if (!writer || !name) {
         return -1;
     }
-
+    if (writer->sym_count >= 32 && sync_symbol_index(writer)) {
+        return (int)writer->symbol_slots[symbol_slot(writer, name)] - 1;
+    }
+    // Very small modules and allocation failures share the complete fallback.
     for (uint32_t i = 0; i < writer->sym_count; i++) {
-        if (writer->symbols[i].name_offset < writer->string_size) {
-            const char* sym_name = writer->strings + writer->symbols[i].name_offset;
-            if (strcmp(sym_name, name) == 0) {
-                return (int)i;
-            }
+        if (!strcmp(writer->strings + writer->symbols[i].name_offset, name)) {
+            return (int)i;
         }
     }
-
     return -1;
 }
 

@@ -1,0 +1,147 @@
+// A sole adjacent int32/uint32 cast observes only the producer's low 32 bits.
+// These integer operations commute with that truncation. Write its allocated
+// home or proved adjacent call/return destination directly. Restore its word when
+// any actual use can observe it; low-word-only uses may retain its 32-bit bits.
+// SSA operands are already evaluated; only their register/frame reads move.
+bool KrtKroSsaNarrowInput(KrtSsaModule ssa,int32 value){
+    if(!KrtSsaPureScalar(ssa,value)){return false;}
+    int64 width=ssa.semantic_widths[value];
+    return width==1||width==-1||width==2||width==-2||width==4||width==-4||width==8||width==-8;
+}
+
+int32 KrtKroSsaNarrowRegister(KrtSsaAllocation allocation,int32 value){
+    if(allocation.rax_values!=null&&allocation.rax_values[value]){return 0;}
+    if(KrtKroSsaPair(allocation,value)||(KrtKroSsaSlice(allocation,value)&&
+        (allocation.packed_exclusive==null||!allocation.packed_exclusive[value]))){return -1;}
+    int32 register_index=allocation.registers[value];return register_index>0?11+register_index:-1;
+}
+
+bool KrtKroSsaNarrowPrefix(KrtKroObject output,ref int32 pc,int32 reg,int32 rm,bool wide){
+    int32 prefix=64+(wide?8:0)+(reg>=8?4:0)+(rm>=8?1:0);
+    return prefix==64||KrtKroNativeByte(output,ref pc,prefix);
+}
+
+bool KrtKroSsaNarrowOperand(KrtKroObject output,ref int32 pc,int32 reg,int32 rm,int32 slot){
+    if(rm>=0){return KrtKroNativeByte(output,ref pc,192+(reg&7)*8+(rm&7));}
+    int32 displacement=-8*(slot+1);
+    if(displacement>=-128&&displacement<=127){
+        return KrtKroNativeByte(output,ref pc,69+(reg&7)*8)&&KrtKroNativeByte(output,ref pc,displacement);
+    }
+    return KrtKroNativeByte(output,ref pc,133+(reg&7)*8)&&KrtKroNativeU32(output,ref pc,displacement);
+}
+
+bool KrtKroSsaNarrowRead(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtKroObject output,ref int32 pc,int32 value,int32 target){
+    if(KrtKroSsaSlice(allocation,value)&&(allocation.packed_exclusive==null||!allocation.packed_exclusive[value])){
+        return KrtKroSsaSliceReadInto(ssa,allocation,output,ref pc,value,target);}
+    if(ssa.ops[value]==1){
+        return KrtKroSsaNarrowPrefix(output,ref pc,0,target,false)&&KrtKroNativeByte(output,ref pc,184+(target&7))&&
+            KrtKroNativeU32(output,ref pc,(int32)ssa.args[value]);
+    }
+    int32 incoming=KrtKroSsaNarrowRegister(allocation,value);
+    if(incoming==target){return true;}
+    return KrtKroSsaNarrowPrefix(output,ref pc,target,incoming,false)&&KrtKroNativeByte(output,ref pc,139)&&
+        KrtKroSsaNarrowOperand(output,ref pc,target,incoming,allocation.spills[value]);
+}
+
+bool KrtKroSsaNarrowLea(KrtKroObject output,ref int32 pc,int32 target,int32 incoming,int32 displacement){
+    if(!KrtKroSsaNarrowPrefix(output,ref pc,target,incoming,false)||!KrtKroNativeByte(output,ref pc,141)){return false;}
+    bool small=displacement>=-128&&displacement<=127;
+    if(!KrtKroNativeByte(output,ref pc,(small?64:128)+(target&7)*8+(incoming&7))){return false;}
+    if((incoming&7)==4&&!KrtKroNativeByte(output,ref pc,36)){return false;}
+    return small?KrtKroNativeByte(output,ref pc,displacement):KrtKroNativeU32(output,ref pc,displacement);
+}
+
+bool KrtKroSsaNarrowFinish(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtKroObject output,ref int32 pc,int32 cast,int32 target){
+    bool low32=allocation.low32_values!=null&&allocation.low32_values[cast];
+    if(ssa.args[cast]==4&&!low32&&(!KrtKroSsaNarrowPrefix(output,ref pc,target,target,true)||
+        !KrtKroNativeByte(output,ref pc,99)||!KrtKroSsaNarrowOperand(output,ref pc,target,target,0))){return false;}
+    if(KrtKroSsaReturnProduced(ssa,cast)||KrtKroSsaCallTransferRegister(allocation,cast)==target){return true;}
+    if(KrtKroSsaSlice(allocation,cast)){
+        int32 physical=KrtKroSsaLocationRegister(allocation,cast);
+        if(allocation.packed_exclusive!=null&&allocation.packed_exclusive[cast]&&target==physical){return true;}
+        return target==0&&KrtKroSsaSliceStore(allocation,output,ref pc,cast);
+    }
+    int32 bank=KrtKroSsaLocationRegister(allocation,cast);
+    if(bank>=0){return bank==target||KrtForeignMove(output,ref pc,bank,target);}
+    return target==0&&KrtKroNativeFrameStore(output,ref pc,allocation.spills[cast]);
+}
+
+int32 KrtKroSsaNarrowArithmeticCast(KrtSsaModule ssa,int32 value){
+    int32 cast=KrtKroSsaResultCast(ssa,value);
+    if(cast<0||(ssa.args[cast]!=4&&ssa.args[cast]!=-4)||ssa.uses[cast]==0||!KrtKroSsaNarrowInput(ssa,value)){return -1;}
+    int32 op=ssa.ops[value];int32 count=ssa.operand_counts[value];
+    bool unary=op==14||op==15;
+    if(unary?count!=1:(count!=2||!(op==4||op==5||op==6||op==9||op==10||op==11))){return -1;}
+    int32 start=ssa.operand_starts[value];int32 left=ssa.operands[start];int32 right=unary?-1:ssa.operands[start+1];
+    if(!KrtKroSsaNarrowInput(ssa,left)||(!unary&&!KrtKroSsaNarrowInput(ssa,right))){return -1;}
+    return cast;
+}
+
+bool KrtKroSsaNarrowArithmetic(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtKroObject output,ref int32 pc,int32 value,ref bool emitted){
+    emitted=false;int32 cast=KrtKroSsaNarrowArithmeticCast(ssa,value);if(cast<0){return true;}
+    int32 op=ssa.ops[value];bool unary=op==14||op==15;
+    int32 start=ssa.operand_starts[value];int32 left=ssa.operands[start];int32 right=unary?-1:ssa.operands[start+1];
+    int32 target=KrtKroSsaCallTransferRegister(allocation,cast);
+    if(target<0){target=KrtKroSsaReturnProduced(ssa,cast)?0:KrtKroSsaNarrowRegister(allocation,cast);}if(target<0){target=0;}
+    // A full result bank may reuse several dying slices. Capture operands in
+    // scratch first, so direct writes cannot destroy another source field.
+    if(target>=12&&((KrtKroSsaSlice(allocation,left)&&(allocation.packed_exclusive==null||!allocation.packed_exclusive[left]))||
+        (!unary&&KrtKroSsaSlice(allocation,right)&&(allocation.packed_exclusive==null||!allocation.packed_exclusive[right])))){target=0;}
+    if(!unary&&op!=5&&ssa.ops[right]!=1&&KrtKroSsaNarrowRegister(allocation,right)==target&&
+        (ssa.ops[left]==1||KrtKroSsaNarrowRegister(allocation,left)!=target)){
+        int32 previous=left;left=right;right=previous;
+    }
+    emitted=true;
+    if(unary){
+        if(!KrtKroSsaNarrowRead(ssa,allocation,output,ref pc,left,target)||
+            !KrtKroSsaNarrowPrefix(output,ref pc,0,target,false)||!KrtKroNativeByte(output,ref pc,247)||
+            !KrtKroSsaNarrowOperand(output,ref pc,op==14?3:2,target,0)){return false;}
+    }else if(ssa.ops[right]==1){
+        int32 immediate=(int32)ssa.args[right];int32 incoming=ssa.ops[left]==1?-1:KrtKroSsaNarrowRegister(allocation,left);
+        if((op==4||op==5)&&incoming>=0&&incoming!=target){
+            int32 displacement=op==5?(int32)(-(int64)immediate):immediate;
+            if(!KrtKroSsaNarrowLea(output,ref pc,target,incoming,displacement)){return false;}
+        }else if(op==6&&ssa.ops[left]!=1&&!KrtKroSsaSlice(allocation,left)){
+            if(!KrtKroSsaNarrowPrefix(output,ref pc,target,incoming,false)||!KrtKroNativeByte(output,ref pc,105)||
+                !KrtKroSsaNarrowOperand(output,ref pc,target,incoming,allocation.spills[left])||
+                !KrtKroNativeU32(output,ref pc,immediate)){return false;}
+        }else{
+            int32 extension=op==4?0:op==5?5:op==9?4:op==10?1:6;
+            if(!KrtKroSsaNarrowRead(ssa,allocation,output,ref pc,left,target)){return false;}
+            if(op==6){
+                if(!KrtKroSsaNarrowPrefix(output,ref pc,target,target,false)||!KrtKroNativeByte(output,ref pc,105)||
+                    !KrtKroSsaNarrowOperand(output,ref pc,target,target,0)||!KrtKroNativeU32(output,ref pc,immediate)){return false;}
+            }else{
+                bool small=immediate>=-128&&immediate<=127;
+                if(!KrtKroSsaNarrowPrefix(output,ref pc,0,target,false)||!KrtKroNativeByte(output,ref pc,small?131:129)||
+                    !KrtKroSsaNarrowOperand(output,ref pc,extension,target,0)||
+                    !(small?KrtKroNativeByte(output,ref pc,immediate):KrtKroNativeU32(output,ref pc,immediate))){return false;}
+            }
+        }
+    }else{
+        int32 incoming=KrtKroSsaNarrowRegister(allocation,right);
+        // sub must consume a right operand which shares the result's bank
+        // before copying a different left operand into that same bank.
+        if(op==5&&incoming==target&&(ssa.ops[left]==1||KrtKroSsaNarrowRegister(allocation,left)!=target)){
+            if(!KrtKroSsaNarrowRead(ssa,allocation,output,ref pc,right,0)){return false;}incoming=0;
+        }
+        if(KrtKroSsaSlice(allocation,right)&&(allocation.packed_exclusive==null||!allocation.packed_exclusive[right])){
+            incoming=target==1?2:1;
+            if(!KrtKroSsaSliceReadInto(ssa,allocation,output,ref pc,right,incoming)){return false;}
+        }
+        if(!KrtKroSsaNarrowRead(ssa,allocation,output,ref pc,left,target)){return false;}
+        if(op==6){
+            if(!KrtKroSsaNarrowPrefix(output,ref pc,target,incoming,false)||!KrtKroNativeCode(output,ref pc,0xaf0f,2)||
+                !KrtKroSsaNarrowOperand(output,ref pc,target,incoming,allocation.spills[right])){return false;}
+        }else if(incoming>=0){
+            int32 code=op==4?1:op==5?41:op==9?33:op==10?9:49;
+            if(!KrtKroSsaNarrowPrefix(output,ref pc,incoming,target,false)||!KrtKroNativeByte(output,ref pc,code)||
+                !KrtKroSsaNarrowOperand(output,ref pc,incoming,target,0)){return false;}
+        }else{
+            int32 code=op==4?3:op==5?43:op==9?35:op==10?11:51;
+            if(!KrtKroSsaNarrowPrefix(output,ref pc,target,-1,false)||!KrtKroNativeByte(output,ref pc,code)||
+                !KrtKroSsaNarrowOperand(output,ref pc,target,-1,allocation.spills[right])){return false;}
+        }
+    }
+    return KrtKroSsaNarrowFinish(ssa,allocation,output,ref pc,cast,target);
+}

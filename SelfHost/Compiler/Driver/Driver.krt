@@ -1,4 +1,4 @@
-// Native pre-link ABI2/ABI3 validation. KRO payloads remain normal linker inputs;
+// Native pre-link ABI2/ABI3/ABI4 validation. KRO payloads remain normal linker inputs;
 // their exact contracts are checked before any executable is published.
 class KrtDriverAbiRecord {
     public int64 path;
@@ -10,16 +10,21 @@ class KrtDriverAbiRecord {
     public bool defined;
     public int32 kind;
     public bool weak;
+    public KrtAbiBytes owned_contract;
     public uint64 hash;
     public int64 definition_path;
     public KrtDriverAbiRecord hash_next;
     public KrtDriverAbiRecord next;
 }
+
 class KrtDriverAbiMapping {
     public int64 data;
     public int64 length;
+    public KrtDriverBuffer buffer;
+    public KrtDriverWeakRelocations weak_relocations;
     public KrtDriverAbiMapping next;
 }
+
 class KrtDriverAbiState {
     public KrtDriverAbiRecord records;
     public KrtDriverAbiRecord tail;
@@ -27,27 +32,36 @@ class KrtDriverAbiState {
     public int32 capacity;
     public int32 count;
     public KrtDriverAbiMapping mappings;
+    public int32 runtime_protocol;
+    public int64 runtime_path;
+    public bool local_validation;
+    public KrtDriverAbiState validated_next;
 }
+
 int64 KrtDriverAbiWord(int64 data,int64 offset){unsafe(using krt.mem;){byte* bytes=(byte*)data;return(int64)bytes[offset]|((int64)bytes[offset+1]<<8)|((int64)bytes[offset+2]<<16)|((int64)bytes[offset+3]<<24);}}
+
 bool KrtDriverAbiRange(int64 offset,int64 size,int64 length){return offset>=0&&size>=0&&offset<=length&&size<=length-offset;}
+
 bool KrtDriverAbiEqual(int64 left,int64 left_length,int64 right,int64 right_length){if(left_length!=right_length){return false;}unsafe(using krt.mem;){byte* first=(byte*)left;byte* second=(byte*)right;int64 index=0;while(index<left_length){if(first[index]!=second[index]){return false;}index=index+1;}}return true;}
+
 uint64 KrtDriverAbiHash(int64 data,int64 length){uint64 hash=14695981039346656037;unsafe(using krt.mem;){byte* bytes=(byte*)data;int64 index=0;while(index<length){hash=(hash^(uint64)bytes[index])*1099511628211;index=index+1;}}return hash;}
+
 bool KrtDriverAbiFailure(string code,int64 path,string message){KrtDriverError(code,(string)KrtDriverConcat(KrtDriverConcat(path,(int64)": "),(int64)message));return false;}
+
 int64 KrtDriverAbiSymbolName(KrtDriverBuffer object,int64 symbols,int64 strings,int64 string_length,int64 index){
     int64 offset=KrtDriverAbiWord(object.data,symbols+index*32);if(offset>=string_length){return 0;}
     unsafe(using krt.mem;){byte* bytes=(byte*)(object.data+strings);int64 length=0;while(length<string_length-offset&&bytes[offset+length]!=0){length=length+1;}if(length==string_length-offset){return 0;}return object.data+strings+offset;}
 }
+
 // Objects use a checked mapping, independently of the source-reader budget.
 bool KrtDriverAbiReadBinary(int64 path,KrtDriverBuffer buffer){
-    int64 descriptor=KrtPlatformCall(2,path,0,0,0,0,0);if(descriptor<0){return false;}
-    int64 length=KrtPlatformCall(8,descriptor,0,2,0,0,0);
-    if(length<=0||length>1073741824){KrtPlatformCall(3,descriptor,0,0,0,0,0);return false;}
-    int64 data=KrtPlatformCall(9,0,length,1,2,descriptor,0);KrtPlatformCall(3,descriptor,0,0,0,0,0);
-    if(data<0&&data>=-4095){return false;}buffer.data=data;buffer.length=length;buffer.ok=true;return true;
+    int64 length=0;int64 data=__KrtHostMapFile(path,ref length);if(data==0){return false;}
+    buffer.data=data;buffer.length=length;buffer.ok=true;return true;
 }
+
 bool KrtDriverAbiInsert(KrtDriverAbiState state,KrtDriverAbiRecord record){
     if(state.capacity==0){state.capacity=256;state.buckets=new KrtDriverAbiRecord[256];}
-    if(state.count>=state.capacity*3/4&&state.capacity<1048576){
+    if((int64)state.count>=(int64)state.capacity*3/4&&state.capacity<1073741824){
         state.capacity=state.capacity*2;KrtDriverAbiRecord[] buckets=new KrtDriverAbiRecord[state.capacity];
         KrtDriverAbiRecord existing=state.records;
         while(existing!=null){int32 slot=(int32)(existing.hash&(uint64)(state.capacity-1));existing.hash_next=buckets[slot];buckets[slot]=existing;existing=existing.next;}
@@ -58,24 +72,30 @@ bool KrtDriverAbiInsert(KrtDriverAbiState state,KrtDriverAbiRecord record){
     while(existing!=null){
         if(record.hash==existing.hash&&KrtDriverAbiEqual(record.nominal,record.nominal_length,existing.nominal,existing.nominal_length)){
             if(!KrtDriverAbiEqual(record.contract,record.contract_length,existing.contract,existing.contract_length)){
-                return KrtDriverAbiFailure("E_ABI_LAYOUT",record.path,(string)KrtDriverConcat((int64)"contract conflicts with ",existing.path));
+                return KrtDriverAbiFailure(state.local_validation?"E_ABI_MANIFEST":"E_ABI_LAYOUT",record.path,(string)KrtDriverConcat((int64)"contract conflicts with ",existing.path));
             }
             if(record.kind!=existing.kind){return KrtDriverAbiFailure("E_ABI_MANIFEST",record.path,"ABI record kinds disagree");}
-            if(record.kind!=2&&record.defined&&existing.defined&&!record.weak&&!existing.weak){return KrtDriverAbiFailure("E_ABI_SYMBOL",record.path,(string)KrtDriverConcat((int64)"duplicate public native definition in ",existing.definition_path));}
-            if(record.defined&&(!existing.defined||existing.weak)){existing.defined=true;existing.weak=record.weak;existing.definition_path=record.path;}delete record;return true;
+            if(state.local_validation&&record.kind==2){return KrtDriverAbiFailure("E_ABI_MANIFEST",record.path,"duplicate type contract record");}
+            if(record.kind!=2&&record.defined&&existing.defined&&!record.weak&&!existing.weak){
+                int64 detail=KrtDriverConcat((int64)"duplicate public native definition: ",record.name);
+                detail=KrtDriverConcat(detail,KrtDriverConcat((int64)" in ",existing.definition_path));
+                return KrtDriverAbiFailure(state.local_validation?"E_ABI_MANIFEST":"E_ABI_SYMBOL",record.path,(string)detail);
+            }
+            if(record.defined&&(!existing.defined||existing.weak)){existing.defined=true;existing.weak=record.weak;existing.definition_path=record.path;}KrtDriverAbiDeleteRecord(record);return true;
         }
         existing=existing.hash_next;
     }
-    if(state.count>=1048576){return KrtDriverAbiFailure("E_ABI_MANIFEST",record.path,"ABI contract index exceeds 1048576 entries");}
+    if(state.count>=2147483646){return KrtDriverAbiFailure("E_ABI_MANIFEST",record.path,"ABI contract index exceeds the signed 32-bit format");}
     if(record.defined){record.definition_path=record.path;}
     record.hash_next=state.buckets[slot];state.buckets[slot]=record;state.count=state.count+1;
     if(state.records==null){state.records=record;}else{state.tail.next=record;}state.tail=record;return true;
 }
+
 bool KrtDriverAbiReadManifest(int64 path,KrtDriverAbiState state,KrtDriverBuffer object,int64 symbols,int64 strings,int64 string_length,int64 count,int64 text,int64 manifest,int64 manifest_size,int32 version,bool types,bool[] required,bool[] recorded){
     if(manifest_size<16||KrtDriverAbiWord(object.data,manifest)!=0x32494241){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"invalid ABI manifest header");}
     if(KrtDriverAbiWord(object.data,manifest+4)!=version){return KrtDriverAbiFailure("E_ABI_VERSION",path,"unsupported ABI manifest version");}
     int64 records=KrtDriverAbiWord(object.data,manifest+8);int64 length=KrtDriverAbiWord(object.data,manifest+12);
-    if(length!=manifest_size||records>(types?1048576:count)){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"invalid ABI manifest record count or length");}
+    if(length!=manifest_size||records>(types?(length-16)/16:count)){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"invalid ABI manifest record count or length");}
     int64 position=16;int64 record_index=0;
     while(record_index<records){
         if(!KrtDriverAbiRange(position,16,length)){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"truncated ABI record header");}
@@ -94,7 +114,7 @@ bool KrtDriverAbiReadManifest(int64 path,KrtDriverAbiState state,KrtDriverBuffer
             if(!KrtDriverAbiInsert(state,record)){return false;}
             position=position+nominal_length+contract_length;record_index=record_index+1;continue;
         }
-        if(symbol>=count||(defined!=0&&defined!=1&&(defined!=5||version!=3))||!required[(int32)symbol]||recorded[(int32)symbol]||nominal_length<6||contract_length<nominal_length+18||
+        if(symbol>=count||(defined!=0&&defined!=1&&(defined!=5||version<3))||!required[(int32)symbol]||recorded[(int32)symbol]||nominal_length<6||contract_length<nominal_length+18||
            !KrtDriverAbiRange(position,nominal_length+contract_length,length)){
             return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"invalid or duplicate ABI record");
         }
@@ -108,12 +128,14 @@ bool KrtDriverAbiReadManifest(int64 path,KrtDriverAbiState state,KrtDriverBuffer
         KrtDriverAbiRecord record=new KrtDriverAbiRecord();record.path=path;record.defined=defined==1||defined==5;record.weak=defined==5;
         record.nominal=object.data+manifest+position;record.nominal_length=nominal_length;record.contract=record.nominal+nominal_length;record.contract_length=contract_length;
         record.name=KrtDriverAbiSymbolName(object,symbols,strings,string_length,symbol);
-        bool named=KrtDriverStartsWith(record.name,"_KRT3$");
-        if((named&&version!=3)||!KrtDriverAbiEqual(record.nominal,6,(int64)"_KRT1$",6)||!KrtDriverAbiEqual(record.contract,7,(int64)(named?"KRTABI3":"KRTABI2"),7)||
+        int32 protocol=KrtDriverStartsWith(record.name,"_KRT4$")?4:(KrtDriverStartsWith(record.name,"_KRT3$")?3:2);
+        string contract_magic=protocol==4?"KRTABI4":(protocol==3?"KRTABI3":"KRTABI2");
+        string symbol_prefix=protocol==4?"_KRT4$":(protocol==3?"_KRT3$":"_KRT2$");
+        if(protocol>version||!KrtDriverAbiEqual(record.nominal,6,(int64)"_KRT1$",6)||!KrtDriverAbiEqual(record.contract,7,(int64)contract_magic,7)||
            !KrtDriverAbiEqual(record.contract+7,nominal_length,record.nominal,nominal_length)){
             return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"invalid canonical contract identity");
         }
-        KrtLinkName expected=KrtLinkNameNew();KrtLinkText(expected,named?"_KRT3$":"_KRT2$");
+        KrtLinkName expected=KrtLinkNameNew();KrtLinkText(expected,symbol_prefix);
         unsafe(using krt.mem;){byte* nominal=(byte*)record.nominal;int64 character=6;while(character<nominal_length){if(nominal[character]==0){expected.valid=false;break;}KrtLinkByte(expected,nominal[character]);character=character+1;}}
         KrtLinkText(expected,"$H");KrtAbiHex(expected,KrtDriverAbiHash(record.contract,contract_length));
         if(!expected.valid||KrtDriverStringLength(record.name)!=expected.length){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"invalid ABI symbol name");}
@@ -127,6 +149,7 @@ bool KrtDriverAbiReadManifest(int64 path,KrtDriverAbiState state,KrtDriverBuffer
     if(position!=length){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"trailing ABI record bytes");}
     return true;
 }
+
 bool KrtDriverAbiReadStorage(int64 path,KrtDriverAbiState state,KrtDriverBuffer object,int64 symbols,int64 strings,int64 string_length,int64 index,int64 text,int64 data){
     int64 name=KrtDriverAbiSymbolName(object,symbols,strings,string_length,index);
     if(!KrtDriverStartsWith(name,"_KRTG3$")&&!KrtDriverStartsWith(name,"_KRTJ3$")&&!KrtDriverStartsWith(name,"_KRTL3$")){return true;}
@@ -142,26 +165,32 @@ bool KrtDriverAbiReadStorage(int64 path,KrtDriverAbiState state,KrtDriverBuffer 
 }
 
 bool KrtDriverAbiRead(int64 path,KrtDriverAbiState state){
-    KrtDriverBuffer object=new KrtDriverBuffer();if(!KrtDriverAbiReadBinary(path,object)){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"unable to map object contracts (object budget: 1 GiB)");}
-    KrtDriverAbiMapping mapping=new KrtDriverAbiMapping();mapping.data=object.data;mapping.length=object.length;mapping.next=state.mappings;state.mappings=mapping;
+    KrtDriverBuffer object=new KrtDriverBuffer();if(!KrtDriverAbiReadBinary(path,object)){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"unable to map object contracts within the unsigned 32-bit KRO format");}
+    KrtDriverAbiMapping mapping=new KrtDriverAbiMapping();mapping.data=object.data;mapping.length=object.length;mapping.buffer=object;mapping.next=state.mappings;state.mappings=mapping;
+    int32 native_kind=KrtDriverNativeObjectKind(object);
+    if(native_kind!=0){return KrtDriverNativeObjectValid(path,object,native_kind);}
     if(object.length<64||KrtDriverAbiWord(object.data,0)!=5198411||KrtDriverAbiWord(object.data,4)!=2){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"invalid KRO header");}
     int64 text=KrtDriverAbiWord(object.data,16);int64 rodata=KrtDriverAbiWord(object.data,20);int64 data=KrtDriverAbiWord(object.data,24);
     int64 count=KrtDriverAbiWord(object.data,48);int64 string_length=KrtDriverAbiWord(object.data,52);int64 relocations=KrtDriverAbiWord(object.data,56);
     int64 relocation_sum=KrtDriverAbiWord(object.data,32)+KrtDriverAbiWord(object.data,36)+KrtDriverAbiWord(object.data,40);
     int64 rodata_start=64+text;int64 symbols=rodata_start+rodata+data;int64 strings=symbols+count*32+relocations*16;
-    if(count>1048576||relocations>4194304||relocations!=relocation_sum||!KrtDriverAbiRange(64,text+rodata+data,object.length)||
+    if(count>2147483646||relocations!=relocation_sum||!KrtDriverAbiRange(64,text+rodata+data,object.length)||
        !KrtDriverAbiRange(symbols,count*32+relocations*16,object.length)||!KrtDriverAbiRange(strings,string_length,object.length)){
         return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"KRO tables exceed object bounds");
     }
-    int64[] manifests=new int64[3];int64[] sizes=new int64[3];int32 marker=0;
-    while(marker<3){manifests[marker]=-1;marker=marker+1;}
+    int64[] manifests=new int64[5];int64[] sizes=new int64[5];int32 marker=0;
+    while(marker<5){manifests[marker]=-1;marker=marker+1;}
     bool[] required=new bool[(int32)count];bool[] recorded=new bool[(int32)count];int64 index=0;
+    KrtDriverWeakRelocations weak_relocations=null;
     while(index<count){
         int64 name=KrtDriverAbiSymbolName(object,symbols,strings,string_length,index);if(name==0){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"invalid symbol string");}
+        if(!KrtDriverAbiCheckRuntime(state,path,name)){return false;}
         marker=-1;
         if(KrtDriverStringEqual(name,(int64)"_KRT_ABI2_MANIFEST")){marker=0;}
         else if(KrtDriverStringEqual(name,(int64)"_KRT_ABI3_MANIFEST")){marker=1;}
         else if(KrtDriverStringEqual(name,(int64)"_KRT_ABI3_TYPES")){marker=2;}
+        else if(KrtDriverStringEqual(name,(int64)"_KRT_ABI4_MANIFEST")){marker=3;}
+        else if(KrtDriverStringEqual(name,(int64)"_KRT_ABI4_TYPES")){marker=4;}
         if(marker>=0){
             int64 offset=KrtDriverAbiWord(object.data,symbols+index*32+4);int64 size=KrtDriverAbiWord(object.data,symbols+index*32+8);
             if(manifests[marker]>=0||KrtDriverAbiWord(object.data,symbols+index*32+12)!=2||KrtDriverAbiWord(object.data,symbols+index*32+16)!=0||KrtDriverAbiWord(object.data,symbols+index*32+20)!=2||!KrtDriverAbiRange(offset,size,rodata)){
@@ -169,36 +198,60 @@ bool KrtDriverAbiRead(int64 path,KrtDriverAbiState state){
             }
             manifests[marker]=rodata_start+offset;sizes[marker]=size;
         }
-        if(KrtDriverStartsWith(name,"_KRT2$")||KrtDriverStartsWith(name,"_KRT3$")){required[(int32)index]=true;}
+        if(KrtDriverStartsWith(name,"_KRT2$")||KrtDriverStartsWith(name,"_KRT3$")||KrtDriverStartsWith(name,"_KRT4$")){required[(int32)index]=true;}
+        if(KrtDriverWeakRuntimeName(name)&&KrtDriverAbiWord(object.data,symbols+index*32+12)!=0&&KrtDriverAbiWord(object.data,symbols+index*32+16)==2){
+            if(weak_relocations==null){weak_relocations=KrtDriverWeakRelocationsNew(object,symbols,count,(int32)KrtDriverAbiWord(object.data,32),(int32)KrtDriverAbiWord(object.data,36));mapping.weak_relocations=weak_relocations;}
+            if(weak_relocations==null||!weak_relocations.ok){return KrtDriverAbiFailure("E_ABI_LAYOUT",path,"runtime descriptor relocation table contains invalid or overlapping entries");}
+            if(!KrtDriverAbiReadWeakRuntime(path,state,object,symbols,strings,string_length,count,index,rodata_start,rodata,weak_relocations)){return false;}
+        }
         index=index+1;
     }
-    marker=0;while(marker<3){
-        if(manifests[marker]>=0&&!KrtDriverAbiReadManifest(path,state,object,symbols,strings,string_length,count,text,manifests[marker],sizes[marker],marker==0?2:3,marker==2,required,recorded)){return false;}
+    marker=0;while(marker<5){
+        if(manifests[marker]>=0&&!KrtDriverAbiReadManifest(path,state,object,symbols,strings,string_length,count,text,manifests[marker],sizes[marker],marker==0?2:(marker<3?3:4),marker==2||marker==4,required,recorded)){return false;}
         marker=marker+1;
     }
     index=0;while(index<count){if(!KrtDriverAbiReadStorage(path,state,object,symbols,strings,string_length,index,text,data)){return false;}index=index+1;}
     index=0;while(index<count){if(required[(int32)index]&&!recorded[(int32)index]){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"native ABI symbol is missing its contract record");}index=index+1;}
+    delete manifests;delete sizes;delete required;delete recorded;
     return true;
 }
+
 void KrtDriverAbiDispose(KrtDriverAbiState state){
-    KrtDriverAbiRecord record=state.records;while(record!=null){KrtDriverAbiRecord next=record.next;delete record;record=next;}
-    KrtDriverAbiMapping mapping=state.mappings;while(mapping!=null){KrtDriverAbiMapping next=mapping.next;KrtPlatformCall(11,mapping.data,mapping.length,0,0,0,0);delete mapping;mapping=next;}
+    KrtDriverAbiRecord record=state.records;while(record!=null){KrtDriverAbiRecord next=record.next;KrtDriverAbiDeleteRecord(record);record=next;}
+    KrtDriverAbiMapping mapping=state.mappings;while(mapping!=null){KrtDriverAbiMapping next=mapping.next;
+        if(mapping.weak_relocations!=null){if(mapping.weak_relocations.order!=null){delete mapping.weak_relocations.order;}delete mapping.weak_relocations;}
+        __KrtHostUnmapFile(mapping.data,mapping.length);delete mapping.buffer;delete mapping;mapping=next;}
     if(state.buckets!=null){delete state.buckets;}delete state;
 }
+
 bool KrtDriverAbiCheckContracts(KrtDriverPath objects,bool require_definitions){
-    KrtDriverAbiState state=new KrtDriverAbiState();KrtDriverPath object=objects;
-    while(object!=null){if(!KrtDriverAbiRead(object.value,state)){KrtDriverAbiDispose(state);return false;}object=object.next;}
+    KrtDriverAbiState validated=null;KrtDriverAbiState tail=null;KrtDriverPath object=objects;
+    // Validate every complete object before comparing any pair. A corrupt
+    // manifest must report its own schema error in either input order.
+    while(object!=null){
+        KrtDriverAbiState local=new KrtDriverAbiState();local.local_validation=true;
+        if(!KrtDriverAbiRead(object.value,local)){KrtDriverAbiDispose(local);KrtDriverAbiDisposeValidated(validated);return false;}
+        if(validated==null){validated=local;}else{tail.validated_next=local;}tail=local;object=object.next;
+    }
+    KrtDriverAbiState state=new KrtDriverAbiState();KrtDriverAbiState local=validated;
+    while(local!=null){
+        if(!KrtDriverAbiMergeValidated(state,local)){KrtDriverAbiDispose(state);KrtDriverAbiDisposeValidated(validated);return false;}
+        local=local.validated_next;
+    }
+    KrtDriverAbiDisposeValidated(validated);
     KrtDriverAbiRecord record=state.records;
     while(record!=null){
-        if(require_definitions&&!record.defined){KrtDriverAbiFailure("E_ABI_SYMBOL",record.path,(string)KrtDriverConcat((int64)(record.kind==1?"missing native storage or initializer definition: ":(KrtDriverStartsWith(record.name,"_KRT2$")?"missing public ABI2 definition: ":"missing public ABI3 definition: ")),record.name));KrtDriverAbiDispose(state);return false;}
+        if(require_definitions&&!record.defined){KrtDriverAbiFailure("E_ABI_SYMBOL",record.path,(string)KrtDriverConcat((int64)(record.kind==1?"missing native storage or initializer definition: ":(KrtDriverStartsWith(record.name,"_KRT2$")?"missing public ABI2 definition: ":(KrtDriverStartsWith(record.name,"_KRT4$")?"missing public ABI4 definition: ":"missing public ABI3 definition: "))),record.name));KrtDriverAbiDispose(state);return false;}
         record=record.next;
     }
     KrtDriverAbiDispose(state);return true;
 }
+
 bool KrtDriverAbiValidate(KrtDriverPath objects){return KrtDriverAbiCheckContracts(objects,true);}
 
 // Text artifacts are emitted directly by the native compiler.
 static int32 KrtDriverArtifactTarget = 0;
+
 // Output ABI is independent of the platform running this compiler.
 static int32 KrtDriverPlatformTarget = 0;
 
@@ -235,6 +288,14 @@ string KrtArtifactOp(int32 op) {
     if (op == 73) { return "closure.environment"; }
     if (op == 74) { return "type.descriptor"; }
     if (op == 75) { return "global.guard.enter"; } if (op == 76) { return "global.guard.finish"; }
+    if (op == 77) { return "monitor.enter"; } if (op == 78) { return "monitor.exit"; }
+    if (op == 79) { return "heap.pin"; } if (op == 80) { return "heap.unpin"; }
+    if (op == 81) { return "heap.finalizer"; } if (op == 82) { return "class.field.address"; }
+    if (op == 83) { return "atomic.compare.exchange"; }
+    if (op == 84) { return "foreign.callback.address"; }
+    if (op == 85) { return "gc.caller.stack"; }
+    if (op == 87) { return "heap.owner.pin"; } if (op == 88) { return "heap.owner.unpin"; }
+    if (op == 89) { return "gc.saved.registers"; } if (op == 90) { return "gc.saved.register.bytes"; }
     return "unknown";
 }
 
@@ -266,9 +327,9 @@ bool KrtArtifactWriteIr(KrtNativeModule module, int64 descriptor) {
 }
 
 bool KrtArtifactIr(KrtNativeModule module, int64 path) {
-    int64 descriptor = KrtPlatformCall(2,path,577,420,0,0,0); if (descriptor < 0) { return false; }
+    int64 descriptor = __KrtHostOpen(path,577,420); if (descriptor < 0) { return false; }
     bool result = KrtArtifactWriteIr(module,descriptor);
-    if (KrtPlatformCall(3,descriptor,0,0,0,0,0) != 0) { result = false; }
+    if (__KrtHostClose(descriptor) != 0) { result = false; }
     return result;
 }
 
@@ -290,58 +351,32 @@ int64 KrtArtifactSymbol(KrtKroObject object, int32 symbol_index) {
     return name;
 }
 
-bool KrtArtifactAssembly(KrtKroObject object, KrtNativeModule module, int64 path) {
-    if (object == null || module == null || object.text_words == null) { return false; }
-    int64 descriptor = KrtPlatformCall(2,path,577,420,0,0,0); if (descriptor < 0) { return false; }
-    bool ok = KrtArtifactText(descriptor,"# Kairote x86-64 native code; assemble with GNU as.\n.section .text\n");
-    int32[] labels = new int32[object.text_size+1]; int32 function_index = 0;
-    while (function_index < module.function_count) {
-        int32 offset = module.function_offsets[function_index];
-        if (offset < 0 || offset >= object.text_size) { ok = false; break; }
-        labels[offset] = function_index+1; function_index = function_index+1;
-    }
-    int32 position = 0; int32 relocation = 0; int32 next_relocation = -1;
-    if (object.text_reloc_count > 0) { next_relocation = KrtArtifactWord(object.text_relocation_bytes,0); }
-    unsafe(using krt.mem;) {
-        byte* line = stackalloc byte[128]; byte* digits = (byte*)(int64)"0123456789abcdef";
-        while (position < object.text_size && ok) {
-            if (labels[position] > 0) {
-                function_index = labels[position]-1;
-                int64 label = KrtDriverConcat((int64)".Lkrt_function_",KrtDriverNumber(function_index));
-                ok = KrtArtifactText(descriptor,(string)label) && KrtArtifactText(descriptor,":\n");
-                if (function_index == module.entry) { ok = ok && KrtArtifactText(descriptor,".global _start\n.global main\n_start:\nmain:\n"); }
-                if (object.symbol_bytes != null) {
-                    int64 name = KrtArtifactSymbol(object,function_index);
-                    if (name != 0 && !KrtDriverWord(name,"main") && KrtArtifactWord(object.symbol_bytes,function_index*32+16) != 0) {
-                        ok = ok && KrtArtifactText(descriptor,".global \"") && KrtArtifactText(descriptor,(string)name) && KrtArtifactText(descriptor,"\"\n\"") && KrtArtifactText(descriptor,(string)name) && KrtArtifactText(descriptor,"\":\n");
-                    }
-                }
-                if (!ok) { break; }
-            }
-            if (position == next_relocation) {
-                int32 symbol_index = KrtArtifactWord(object.text_relocation_bytes,relocation*16+4);
-                int64 name = KrtArtifactSymbol(object,symbol_index);
-                if (name == 0 || KrtArtifactWord(object.text_relocation_bytes,relocation*16+8) != 3) { ok = false; break; }
-                ok = KrtArtifactText(descriptor,".long \"") && KrtArtifactText(descriptor,(string)name) && KrtArtifactText(descriptor,"\" - . - 4\n");
-                position = position+4; relocation = relocation+1; next_relocation = -1;
-                if (relocation < object.text_reloc_count) { next_relocation = KrtArtifactWord(object.text_relocation_bytes,relocation*16); }
-                continue;
-            }
-            line[0]=46; line[1]=98; line[2]=121; line[3]=116; line[4]=101; line[5]=32;
-            int32 length = 6; int32 count = 0;
-            while (position < object.text_size && count < 16 && position != next_relocation) {
-                if (count > 0 && labels[position] > 0) { break; }
-                if (count > 0) { line[length]=44; length=length+1; }
-                int32 value = (object.text_words[position/4] >> ((position%4)*8)) & 255;
-                line[length]=48; line[length+1]=120; line[length+2]=digits[value/16]; line[length+3]=digits[value%16]; length=length+4;
-                position=position+1; count=count+1;
-            }
-            line[length]=10; length=length+1;
-            ok = KrtDriverWriteAll(descriptor,(int64)line,length);
+bool KrtArtifactAssembly(KrtKroObject object,KrtNativeModule module,int64 path) {
+    if(object==null||!KrtKroObjectIsValid(object)||object.symbol_count>67108863||object.total_reloc_count>134217727||
+        object.text_reloc_count>object.total_reloc_count||object.rodata_reloc_count>object.total_reloc_count-object.text_reloc_count||
+        object.data_reloc_count!=object.total_reloc_count-object.text_reloc_count-object.rodata_reloc_count){return false;}
+    if(object.symbol_count>0&&object.symbol_bytes==null){return false;}
+    int32 symbol_index=0;
+    while(symbol_index<object.symbol_count){int32 row=symbol_index*32;
+        if(KrtArtifactWord(object.symbol_bytes,row+20)==3&&KrtArtifactWord(object.symbol_bytes,row+16)==2){
+            KrtDriverError("E_ASM_COMMON","GNU assembly cannot represent weak COMMON linkage");return false;
         }
+        symbol_index++;
     }
-    delete labels; if (KrtPlatformCall(3,descriptor,0,0,0,0,0) != 0) { ok=false; }
-    return ok;
+    int64 descriptor=__KrtHostOpen(path,577,420);if(descriptor<0){return false;}
+    bool ok=KrtArtifactText(descriptor,"# Kairote x86-64 native code; assemble with GNU as.\n")&&
+        KrtArtifactAssemblySymbols(object,descriptor)&&
+        KrtArtifactAssemblySection(object,descriptor,1,object.text_size,0,object.text_reloc_count)&&
+        KrtArtifactAssemblySection(object,descriptor,2,object.rodata_size,object.text_reloc_count,object.rodata_reloc_count)&&
+        KrtArtifactAssemblySection(object,descriptor,3,object.data_size,object.text_reloc_count+object.rodata_reloc_count,object.data_reloc_count);
+    int32 alignment=object.bss_align==0?1:object.bss_align;
+    if(alignment<=0||(alignment&(alignment-1))!=0){ok=false;}
+    if(ok){ok=KrtArtifactText(descriptor,".section .bss\n.balign ")&&KrtArtifactAssemblyNumber(descriptor,alignment)&&
+        KrtArtifactText(descriptor,"\n.Lkrt_bss:\n.zero ")&&KrtArtifactAssemblyNumber(descriptor,object.bss_size)&&KrtArtifactText(descriptor,"\n");}
+    if(ok&&module!=null&&module.entry>=0){ok=object.entry_point>=0&&object.entry_point<object.text_size&&
+        KrtArtifactText(descriptor,".global _start\n.set _start,.Lkrt_text + ")&&KrtArtifactAssemblyNumber(descriptor,object.entry_point)&&KrtArtifactText(descriptor,"\n");}
+    if(ok){ok=KrtArtifactText(descriptor,".section .note.GNU-stack,\"\",@progbits\n");}
+    if(__KrtHostClose(descriptor)!=0){ok=false;}return ok;
 }
 
 // Application entry, options and compilation orchestration are self-hosted.
@@ -373,26 +408,44 @@ class KrtDriverOptions {
     public bool kro_executable;
     public bool keep_temp;
     public bool show_ir;
+    public int32 platform;
+    public bool shared;
+    public bool debug;
+    public bool compat_rekrtc;
+    public int64 source_limit;
+    public int32 diagnostic_limit;
+    public int64 package_registry;
+    public bool package_locked;
+    public bool compile_worker;
+    public int64 project_context;
+    public int64 project_authority;
 }
 
 bool KrtDriverWord(int64 word, string expected) { return KrtDriverStringEqual(word, (int64)expected); }
 
 bool KrtDriverProjectCommand(int64 word) {
     return KrtDriverWord(word,"new") || KrtDriverWord(word,"build") || KrtDriverWord(word,"check") ||
-        KrtDriverWord(word,"clean") || KrtDriverWord(word,"project-info");
+        KrtDriverWord(word,"clean") || KrtDriverWord(word,"project-info") || KrtDriverWord(word,"pkg");
 }
 
 bool KrtDriverParseArguments(KrtDriverPath arguments, KrtDriverOptions options) {
     int64 repository = KrtDriverRepository();
     options.compiler = KrtDriverExecutablePath();
     options.optimization = 2;
+    options.platform=__krt_target_windows()?1:(__krt_target_minios()?2:0);
     options.jobs = 8;
+    options.source_limit = 2147483646; options.diagnostic_limit = 256;
     options.library_root = KrtDriverJoinPath(repository,(int64)"libs");
-    options.linker = KrtDriverJoinPath(repository,(int64)"build/ArkLink/ArkLink");
-    if (!KrtDriverFileExists(options.linker)) { options.linker = KrtDriverJoinPath(repository,(int64)"ArkLink/build/ArkLink"); }
+    if (__krt_target_minios()) {
+        options.linker = (int64)"/bin/ArkLink";
+        if (!KrtDriverFileExists(options.linker)) { options.linker = (int64)"/bin/arklink"; }
+    } else {
+        options.linker = KrtDriverJoinPath(repository,(int64)"build/ArkLink/ArkLink");
+        if(__krt_target_windows()){options.linker=KrtDriverConcat(options.linker,(int64)".exe");}
+        if (!KrtDriverFileExists(options.linker)) { options.linker = KrtDriverJoinPath(repository,__krt_target_windows()?(int64)"ArkLink/build/ArkLink.exe":(int64)"ArkLink/build/ArkLink"); }
+    }
     options.configuration = KrtDriverGetEnv("KRT_CONFIG");
     if (KrtDriverStringLength(options.configuration) == 0) { options.configuration = (int64)"release"; }
-    KrtDriverPlatformTarget = __krt_target_minios() ? 2 : 0;
     bool literal = false;
     while (arguments != null) {
         int64 word = arguments.value;
@@ -401,11 +454,21 @@ bool KrtDriverParseArguments(KrtDriverPath arguments, KrtDriverOptions options) 
         if (!literal && (KrtDriverWord(word,"version") || KrtDriverWord(word,"--version"))) { options.version = true; arguments = arguments.next; continue; }
         if (!literal && (KrtDriverWord(word,"--show-ir") || KrtDriverWord(word,"--ir"))) { options.show_ir = true; arguments = arguments.next; continue; }
         if (!literal && KrtDriverWord(word,"--keep-temp")) { options.keep_temp = true; arguments = arguments.next; continue; }
+        if (!literal && KrtDriverWord(word,"--shared")) { options.shared = true; arguments = arguments.next; continue; }
+        if (!literal && KrtDriverWord(word,"--compat-rekrtc")) { options.compat_rekrtc = true; arguments = arguments.next; continue; }
+        if (!literal && KrtDriverWord(word,"--locked")) { options.package_locked = true; arguments = arguments.next; continue; }
+        if (!literal && (KrtDriverWord(word,"--debug") || KrtDriverWord(word,"-g"))) { options.debug = true; arguments = arguments.next; continue; }
         if (!literal && (KrtDriverWord(word,"-c") || KrtDriverWord(word,"--object") || KrtDriverWord(word,"--emit-kro"))) { options.object_mode = true; options.target = 1; options.target_set = true; options.kro_executable = false; arguments = arguments.next; continue; }
         if (!literal && KrtDriverWord(word,"--check")) { options.check = true; arguments = arguments.next; continue; }
         if (!literal && KrtDriverWord(word,"--rebuild")) { options.rebuild = true; arguments = arguments.next; continue; }
         if (!literal && KrtDriverWord(word,"--list-sources")) { options.list_sources = true; arguments = arguments.next; continue; }
         if (!literal && KrtDriverWord(word,"--emit-source")) { options.emit_source = true; arguments = arguments.next; continue; }
+        if (!literal && KrtDriverWord(word,"--compile-worker")) { options.compile_worker = true; arguments = arguments.next; continue; }
+        if (!literal && KrtDriverWord(word,"--source-prefix-map")) {
+            if(arguments.next==null||arguments.next.next==null){KrtDriverError("E_OPTION","--source-prefix-map expects physical and identity prefixes");return false;}
+            if(!KrtSourcesRegisterIdentity(arguments.next.value,arguments.next.next.value)){return false;}
+            arguments=arguments.next.next.next;continue;
+        }
         if (!literal && KrtDriverStartsWith(word,"-j") && KrtDriverStringLength(word) > 2) {
             int32 jobs = KrtDriverJobs(word + 2); if (jobs == 0) { KrtDriverError("E_OPTION","jobs must be between 1 and 256"); return false; }
             options.jobs = jobs; arguments = arguments.next; continue;
@@ -417,14 +480,6 @@ bool KrtDriverParseArguments(KrtDriverPath arguments, KrtDriverOptions options) 
                 options.optimization = level; options.optimization_set = true;
             } arguments = arguments.next; continue;
         }
-        if (!literal && KrtDriverWord(word,"--platform")) {
-            if (arguments.next == null) { KrtDriverError("E_OPTION","expected a platform"); return false; }
-            arguments = arguments.next;
-            if (KrtDriverWord(arguments.value,"minios-x64")) { KrtDriverPlatformTarget = 2; }
-            else if (KrtDriverWord(arguments.value,"linux-x64")) { KrtDriverPlatformTarget = 0; }
-            else { KrtDriverError("E_OPTION","platform must be linux-x64 or minios-x64"); return false; }
-            arguments = arguments.next; continue;
-        }
         bool output = !literal && (KrtDriverWord(word,"-o") || KrtDriverWord(word,"--output") || KrtDriverWord(word,"output"));
         bool include = !literal && (KrtDriverWord(word,"-I") || KrtDriverWord(word,"--include"));
         bool compiler = !literal && KrtDriverWord(word,"--compiler");
@@ -434,7 +489,13 @@ bool KrtDriverParseArguments(KrtDriverPath arguments, KrtDriverOptions options) 
         bool optimization = !literal && KrtDriverWord(word,"-O");
         bool target = !literal && (KrtDriverWord(word,"target") || KrtDriverWord(word,"--target"));
         bool jobs = !literal && (KrtDriverWord(word,"-j") || KrtDriverWord(word,"--jobs"));
-        if (output || include || compiler || linker || configuration || name || optimization || target || jobs) {
+        bool platform = !literal && KrtDriverWord(word,"--platform");
+        bool source_limit = !literal && KrtDriverWord(word,"--source-limit");
+        bool diagnostic_limit = !literal && KrtDriverWord(word,"--diagnostic-limit");
+        bool registry = !literal && KrtDriverWord(word,"--registry");
+        bool project_context = !literal && KrtDriverWord(word,"--project-context");
+        bool project_authority = !literal && KrtDriverWord(word,"--project-authority");
+        if (output || include || compiler || linker || configuration || name || optimization || target || jobs || platform || source_limit || diagnostic_limit || registry || project_context || project_authority) {
             if (arguments.next == null) { KrtDriverError("E_OPTION","expected a value after option"); return false; }
             arguments = arguments.next; int64 value = arguments.value;
             if (output) { options.output = KrtDriverAbsolutePath(value); }
@@ -443,7 +504,21 @@ bool KrtDriverParseArguments(KrtDriverPath arguments, KrtDriverOptions options) 
             if (linker) { options.linker = KrtDriverAbsolutePath(value); }
             if (configuration) { options.configuration = value; }
             if (name) { options.name = value; }
+            if(registry){options.package_registry=value;}
+            if(project_context){options.project_context=KrtDriverAbsolutePath(value);}
+            if(project_authority){options.project_authority=KrtDriverAbsolutePath(value);}
             if (jobs) { int32 count = KrtDriverJobs(value); if (count == 0) { KrtDriverError("E_OPTION","jobs must be between 1 and 256"); return false; } options.jobs = count; }
+            if(platform){
+                if(KrtDriverWord(value,"linux-x64")||KrtDriverWord(value,"linux")){options.platform=0;}
+                else if(KrtDriverWord(value,"windows-x64")||KrtDriverWord(value,"windows")){options.platform=1;}
+                else if(KrtDriverWord(value,"minios-x64")||KrtDriverWord(value,"minios")){options.platform=2;}
+                else{KrtDriverError("E_OPTION","platform must be linux-x64, windows-x64 or minios-x64");return false;}
+            }
+            if(source_limit||diagnostic_limit){
+                int64 budget=KrtDriverPositiveDecimal(value);
+                if(budget<=0||budget>2147483646){KrtDriverError("E_OPTION","budget must be between 1 and 2147483646");return false;}
+                if(source_limit){options.source_limit=budget;}else{options.diagnostic_limit=(int32)budget;}
+            }
             if (optimization) {
                 if (KrtDriverStringLength(value) != 1) { KrtDriverError("E_OPTION","optimization level must be 0, 1, 2 or 3"); return false; }
                 unsafe(using krt.mem;) { int32 level = (int32)((byte*)value)[0]-48;
@@ -473,6 +548,8 @@ bool KrtDriverParseArguments(KrtDriverPath arguments, KrtDriverOptions options) 
         else { options.sources = KrtDriverAppend(options.sources,word); }
         arguments = arguments.next;
     }
+    if(options.project_context!=0&&options.project_authority==0){KrtDriverError("E_PROJECT_CONTEXT","project context requires an initialization authority");return false;}
+    if(options.shared&&(options.object_mode||options.target>=2)){KrtDriverError("E_OPTION","--shared requires a native image target without -c");return false;}
     return true;
 }
 
@@ -486,8 +563,11 @@ int32 KrtDriverJobs(int64 value) {
 }
 
 void KrtDriverUsage() {
-    KrtDriverPrint("Usage: KrtProject [options] source.krt ...\n       KrtProject new TYPE DIRECTORY [--name NAME]\n       KrtProject build|check|clean [PROJECT] [--config NAME]\n\nhelp / --help    version / --version\n-O0 / -O1 / -O2 / -O3  Optimization level, default -O2\ntarget exe|ir|asm|kro   -o / output PATH   -c Emit KRO object\n-j N / --jobs N  Parallel project compilation, default 8\n--keep-temp  Preserve intermediate files    --show-ir / --ir\n--check  Validate only    -I PATH  Module directory\n--linker PATH    --compiler PATH    --rebuild\n--platform linux-x64|minios-x64  Native output syscall ABI\n");
+    KrtDriverPrint("Usage: KrtProject [options] source.krt ...\n       KrtProject new TYPE DIRECTORY [--name NAME]\n       KrtProject build|check|clean [PROJECT] [--config NAME]\n\nhelp / --help    version / --version\n-O0 / -O1 / -O2 / -O3  Optimization level, default -O2\ntarget exe|ir|asm|kro   -o / output PATH   -c Emit KRO object\n-j N / --jobs N  Parallel project compilation, default 8\n--keep-temp  Preserve intermediate files    --show-ir / --ir\n--check  Validate only    -I PATH  Module directory\n--linker PATH    --compiler PATH    --rebuild\n");
+    KrtDriverPrint("--platform linux-x64|windows-x64|minios-x64    --shared    --debug / -g\n--source-limit BYTES    --diagnostic-limit N\n--source-prefix-map FROM TO    stable source identity prefix\nKrtProject pkg pack|restore|list [DIRECTORY] [--registry PATH|HTTPS-URL] [--locked]\n");
+    KrtDriverPrint("--compat-rekrtc    Accept legacy Re.KrtC source conventions\n");
 }
+
 bool KrtDriverIsProjectPath(int64 path) {
     if (KrtDriverIsDirectory(path)) { return true; }
     if (KrtDriverStringEqual(KrtProjectName(path),(int64)"project.krt")) { return true; }
@@ -495,22 +575,37 @@ bool KrtDriverIsProjectPath(int64 path) {
 }
 
 int32 KrtDriverMain() {
-    KrtDriverPlatformTarget = __krt_target_minios() ? 2 : 0;
+    if (!__krt_target_windows() && !__krt_target_minios()) {
+        int64 scratch = KrtDriverGetEnv("KAIROTE_HEAP_FILE");
+        if (KrtDriverStringLength(scratch) > 0 && __KrtHostConfigureHeap(scratch) != 0) {
+            KrtDriverError("E_HEAP","cannot create a private compiler scratch file");
+            return 1;
+        }
+    }
     KrtDriverPath arguments = KrtDriverArguments();
     if (arguments == null) { KrtDriverError("E_DRIVER","unable to read process arguments"); return 1; }
     // Keep the original object contract available to native test harnesses.
     if (arguments.next == null) {
+        KrtDriverPlatformTarget=__krt_target_windows()?1:(__krt_target_minios()?2:0);
         if (KrtDriverFileExists((int64)"program.krt")) { return KrtCompilePath("program.krt","stage1-probe.kro") ? 0 : 1; }
         KrtDriverUsage(); return 0;
     }
     KrtDriverOptions options = new KrtDriverOptions();
     if (!KrtDriverParseArguments(arguments.next,options)) { return 1; }
+    KrtDriverCompatReKrtC = options.compat_rekrtc;
     if (options.help) {
         KrtDriverUsage();
         return 0;
     }
     if (options.version) { KrtDriverPrint("Kairote Lang Compiler Version: 0.00.0006cc (SelfHost native)\n"); return 0; }
+    if(options.compile_worker){
+        KrtDriverLastErrorCode=0;
+        int32 status=KrtDriverCompile(options);
+        if(status==0&&KrtDriverFileExists(options.output)){return 0;}
+        return options.project_context==0&&status!=0&&KrtDriverDeferredCode(KrtDriverLastErrorCode)?1:2;
+    }
     if (options.command != 0) {
+        if(KrtDriverWord(options.command,"pkg")){return KrtPackageMain(options);}
         if ((KrtDriverWord(options.command,"build") || KrtDriverWord(options.command,"check")) && options.sources != null && !KrtDriverIsProjectPath(options.sources.value)) {
             options.check = KrtDriverWord(options.command,"check"); return KrtDriverCompile(options);
         }
@@ -541,9 +636,9 @@ bool KrtModulesAppend(KrtSourceBundle bundle,int64 object_path,int64 path_data,i
         }
         return true;
     }
-    if(bundle.count>=4096||length>16777216-bundle.total_bytes-12){return KrtModulesFailure(object_path,"module interfaces exceed the source compilation budget");}
+    if(bundle.count>=2147483646||length>KrtDriverSourceLimit-bundle.total_bytes-12){return KrtModulesFailure(object_path,"module interfaces exceed the configured --source-limit budget");}
     int64 data=KrtModulesCopy(source,length);if(data<=0){return KrtModulesFailure(object_path,"unable to allocate module interface");}
-    KrtSourceFile file=new KrtSourceFile();file.path=path;file.original=data;file.transformed=data;file.length=length;
+    KrtSourceFile file=new KrtSourceFile();file.path=path;file.identity_path=path;file.original=data;file.transformed=data;file.length=length;
     file.imported_metadata=true;file.module_authority=object_path;file.state=2;file.lexical_error=-1;
     if(bundle.count>0){bundle.total_bytes=bundle.total_bytes+12;}
     if(bundle.files==null){bundle.files=file;}else{bundle.order_tail.order_next=file;}
@@ -553,11 +648,13 @@ bool KrtModulesAppend(KrtSourceBundle bundle,int64 object_path,int64 path_data,i
 }
 
 bool KrtModulesReadMapped(KrtSourceBundle bundle,int64 path,KrtDriverBuffer object){
+    int32 native_kind=KrtDriverNativeObjectKind(object);
+    if(native_kind!=0){return KrtDriverNativeObjectValid(path,object,native_kind);}
     if(object.length<64||KrtDriverAbiWord(object.data,0)!=5198411||KrtDriverAbiWord(object.data,4)!=2){return KrtModulesFailure(path,"invalid KRO header");}
     int64 text=KrtDriverAbiWord(object.data,16);int64 rodata=KrtDriverAbiWord(object.data,20);int64 data=KrtDriverAbiWord(object.data,24);
     int64 count=KrtDriverAbiWord(object.data,48);int64 strings_length=KrtDriverAbiWord(object.data,52);int64 relocations=KrtDriverAbiWord(object.data,56);
     int64 symbols=64+text+rodata+data;int64 strings=symbols+count*32+relocations*16;
-    if(count>1048576||relocations>4194304||!KrtDriverAbiRange(64,text+rodata+data,object.length)||
+    if(count>2147483646||!KrtDriverAbiRange(64,text+rodata+data,object.length)||
        !KrtDriverAbiRange(symbols,count*32+relocations*16,object.length)||!KrtDriverAbiRange(strings,strings_length,object.length)){
         return KrtModulesFailure(path,"KRO tables exceed object bounds");
     }
@@ -574,25 +671,35 @@ bool KrtModulesReadMapped(KrtSourceBundle bundle,int64 path,KrtDriverBuffer obje
         index=index+1;
     }
     if(metadata<0){return true;}
-    if(size<16||size>16777216||KrtDriverAbiWord(metadata,0)!=0x33444f4d||KrtDriverAbiWord(metadata,12)!=size){return KrtModulesFailure(path,"invalid module interface header");}
-    if(KrtDriverAbiWord(metadata,4)!=3){return KrtModulesFailure(path,"unsupported module interface version");}
-    int64 files=KrtDriverAbiWord(metadata,8);if(files>4096){return KrtModulesFailure(path,"module interface has too many files");}
+    if(size<16||size>2147483646||KrtDriverAbiWord(metadata,0)!=0x33444f4d||KrtDriverAbiWord(metadata,12)!=size){return KrtModulesFailure(path,"invalid module interface header");}
+    int32 protocol=(int32)KrtDriverAbiWord(metadata,4);
+    if(protocol!=3&&protocol!=4){return KrtModulesFailure(path,"unsupported module interface version");}
+    int64 files=KrtDriverAbiWord(metadata,8);if(files>(size-16)/8){return KrtModulesFailure(path,"module interface file count exceeds metadata bounds");}
     int64 position=16;index=0;
     while(index<files){
         if(!KrtDriverAbiRange(position,8,size)){return KrtModulesFailure(path,"truncated module interface record");}
         int64 path_length=KrtDriverAbiWord(metadata,position);int64 length=KrtDriverAbiWord(metadata,position+4);position=position+8;
-        if(path_length>4096||!KrtDriverAbiRange(position,path_length+length,size)){return KrtModulesFailure(path,"module interface record exceeds metadata bounds");}
+        if(!KrtDriverAbiRange(position,path_length+length,size)){return KrtModulesFailure(path,"module interface record exceeds metadata bounds");}
         unsafe(using krt.mem;){byte* name=(byte*)(metadata+position);int64 character=0;while(character<path_length){if(name[character]==0){return KrtModulesFailure(path,"module interface provenance contains a null byte");}character=character+1;}}
         if(!KrtModulesAppend(bundle,path,metadata+position,path_length,metadata+position+path_length,length)){return false;}
+        KrtSourceFile added=KrtSourcesFindFile(bundle,path_length>0?KrtModulesCopy(metadata+position,path_length):KrtDriverConcat(path,(int64)"::interface"));
+        if(added!=null&&KrtDriverProjectContext!=0&&KrtDriverStringEqual(path,KrtDriverProjectContext)){
+            added.context_order=(int32)index+1;added.context_length=length;added.module_authority=KrtDriverProjectContext;
+        }
+        if(added!=null&&added.imported_metadata){
+            if(added.metadata_protocol!=0&&added.metadata_protocol!=protocol){return KrtModulesFailure(path,"repeated module interface producer protocols disagree");}
+            added.metadata_protocol=protocol;
+        }
         position=position+path_length+length;index=index+1;
     }
     if(position!=size){return KrtModulesFailure(path,"trailing module interface bytes");}
-    return true;
+    return KrtSourcesReadProvenance(bundle,path,object,symbols,strings,strings_length,count,text,rodata)&&
+        KrtSourceImportsRead(bundle,path,object,symbols,strings,strings_length,count,text,rodata);
 }
 
 bool KrtModulesRead(KrtSourceBundle bundle,int64 path){
     KrtDriverBuffer object=new KrtDriverBuffer();if(!KrtDriverAbiReadBinary(path,object)){delete object;return KrtModulesFailure(path,"unable to map object interface");}
-    bool ok=KrtModulesReadMapped(bundle,path,object);KrtPlatformCall(11,object.data,object.length,0,0,0,0);delete object;return ok;
+    bool ok=KrtModulesReadMapped(bundle,path,object);__KrtHostUnmapFile(object.data,object.length);delete object;return ok;
 }
 
 bool KrtModulesRebuild(KrtSourceBundle bundle){
@@ -614,12 +721,16 @@ bool KrtModulesImport(KrtSourceBundle bundle,KrtDriverPath objects){
     if(!KrtDriverAbiCheckContracts(objects,false)){return false;}
     KrtDriverPath object=objects;bool changed=false;int32 count=bundle.count;
     while(object!=null){if(!KrtModulesRead(bundle,object.value)){return false;}object=object.next;}
-    changed=bundle.count!=count;return !changed||bundle.data==0||KrtModulesRebuild(bundle);
+    if(!KrtSourceImportsValidate(bundle)){return false;}
+    changed=bundle.count!=count;
+    if(!KrtProjectContextOrder(bundle)){return false;}
+    return (!changed&&KrtDriverProjectContext==0)||bundle.data==0||KrtModulesRebuild(bundle);
 }
 
 class KrtModuleImportedType {
     public KrtAstNode declaration;
     public KrtLinkName name;
+    public int32 arity;
     public uint64 hash;
     public KrtModuleImportedType next;
 }
@@ -633,7 +744,6 @@ bool KrtModulesTemplateEqual(KrtAstNode first,KrtAstNode second,int64 source){
         if(a.kind==KrtTokenKind.Eof){return true;}
         if(!KrtDriverAbiEqual(source+first.start+a.start,a.length,source+second.start+b.start,b.length)){return false;}
     }
-    return false;
 }
 
 // Imported public declarations describe the same nominal type independently
@@ -647,19 +757,22 @@ bool KrtModulesMergeImportedAst(KrtAstNode unit,int64 source){
     KrtModuleImportedType[] buckets=new KrtModuleImportedType[capacity];
     KrtAstNode[] discarded=new KrtAstNode[capacity];type=unit.declarations;
     while(type!=null){
-        if(KrtNativeAccessExported(type)){
-            KrtLinkName name=KrtLinkNameNew();KrtLinkDeclaration(name,type,source);
+        if(KrtNativeAccessExported(type)||KrtNativeNestedExportedFamily(type)){
+            KrtLinkName name=KrtLinkNameNew();KrtLinkNestedDefinition(name,type,source,0);
             if(!name.valid){KrtDriverError("E_MODULE_METADATA","imported nominal name exceeds the supported size");return false;}
             uint64 hash=14695981039346656037;int32 index=0;while(index<name.length){hash=(hash^(uint64)name.bytes[index])*1099511628211;index=index+1;}
+            int32 arity=0;KrtAstNode parameter=type.native_generic_parameters;
+            while(parameter!=null){arity++;parameter=parameter.next;}
+            hash=(hash^(uint64)arity)*1099511628211;
             int32 slot=(int32)(hash&(uint64)(capacity-1));KrtModuleImportedType entry=buckets[slot];
-            while(entry!=null&&(entry.hash!=hash||!KrtLinkNamesEqual(entry.name,name))){entry=entry.next;}
-            if(entry==null){entry=new KrtModuleImportedType();entry.declaration=type;entry.name=name;entry.hash=hash;entry.next=buckets[slot];buckets[slot]=entry;}
+            while(entry!=null&&(entry.hash!=hash||entry.arity!=arity||!KrtLinkNamesEqual(entry.name,name))){entry=entry.next;}
+            if(entry==null){entry=new KrtModuleImportedType();entry.declaration=type;entry.name=name;entry.arity=arity;entry.hash=hash;entry.next=buckets[slot];buckets[slot]=entry;}
             else if(type.native_imported||entry.declaration.native_imported){
                 KrtAstNode previous=entry.declaration;
                 if(previous.value!=type.value||(previous.native_generic_parameters==null)!=(type.native_generic_parameters==null)){
                     KrtDriverError("E_ABI_LAYOUT","repeated imported types have different declaration kinds");return false;
                 }
-                if(type.native_generic_parameters!=null&&!KrtModulesTemplateEqual(previous,type,source)){
+                if(KrtNativeIsTemplate(type)&&!KrtModulesTemplateEqual(previous,type,source)){
                     KrtDriverError("E_MODULE_METADATA","repeated binary generic templates disagree");return false;
                 }
                 KrtAstNode removed=type;
@@ -677,6 +790,7 @@ bool KrtModulesMergeImportedAst(KrtAstNode unit,int64 source){
     while(method!=null){KrtAstNode next=method.next;KrtAstNode owner=method.native_owner;bool removed=false;
         if(owner!=null){int32 slot=(int32)(((uint64)(int64)owner>>3)&(uint64)(capacity-1));while(discarded[slot]!=null&&discarded[slot]!=owner){slot=(slot+1)&(capacity-1);}removed=discarded[slot]==owner;}
         if(removed){if(previous==null){unit.left=next;}else{previous.next=next;}unit.child_count=unit.child_count-1;}else{previous=method;}method=next;}
+    KrtModulesRebindNestedOwners(unit,source);
     int32 slot=0;while(slot<capacity){KrtModuleImportedType entry=buckets[slot];while(entry!=null){KrtModuleImportedType next=entry.next;delete entry.name.bytes;delete entry.name;delete entry;entry=next;}slot=slot+1;}
     delete buckets;delete discarded;return true;
 }
@@ -691,7 +805,7 @@ bool KrtModulesImportedPosition(int64 position){
 int64 KrtModulesSourceAuthority(int64 position){
     if(KrtDriverActiveBundle==null){return 0;}
     KrtSourceFile file=KrtDriverActiveBundle.files;
-    while(file!=null){if(position>=file.start&&position<file.start+file.length){return file.path;}file=file.order_next;}
+    while(file!=null){if(position>=file.start&&position<file.start+file.length){return KrtSourcesIdentityPath(file);}file=file.order_next;}
     return 0;
 }
 
@@ -756,81 +870,62 @@ class KrtDriverCompileTask {
     public int64 log_path;
     public int64 pid;
     public int32 status;
-    public bool defer_failures;
+    public bool running;
     public KrtDriverCompileTask next;
 }
 
 bool KrtDriverDeferredCode(int64 code) {
+    // An optional standalone object can lack a field type from a sibling file.
+    // The combined compilation already validated the full project layout.
     return KrtDriverStringEqual(code,(int64)"E_MODULE") || KrtDriverStringEqual(code,(int64)"E_LOWER") ||
+        KrtDriverStringEqual(code,(int64)"E_LAYOUT") ||
         KrtDriverStringEqual(code,(int64)"E_UNDEFINED_METHOD") || KrtDriverStringEqual(code,(int64)"E_GENERIC_CONSTRAINT") ||
         KrtDriverStringEqual(code,(int64)"E_LIBRARY_SYMBOL") || KrtDriverStringEqual(code,(int64)"E_LIBRARY_DATA") ||
         KrtDriverStringEqual(code,(int64)"E_IMPORT") || KrtDriverStringEqual(code,(int64)"E_LINKAGE");
 }
 
-void KrtDriverCompileWorker(KrtDriverCompileTask task) {
-    int64 log = KrtPlatformCall(2,task.log_path,577,384,0,0,0);
-    if (log < 0) { KrtPlatformCall(60,3,0,0,0,0,0); return; }
-    if (KrtPlatformCall(33,log,2,0,0,0,0) < 0 || KrtPlatformCall(33,log,1,0,0,0,0) < 0) { KrtPlatformCall(60,3,0,0,0,0,0); return; }
-    if (log != 1 && log != 2) { KrtPlatformCall(3,log,0,0,0,0,0); }
-    KrtDriverLastErrorCode = 0; KrtDriverQuiet = false; task.options.quiet = false;
-    int32 status = KrtDriverCompile(task.options); int32 result = 2;
-    if (status == 0 && (task.options.check || KrtDriverFileExists(task.options.output))) { result = 0; }
-    else if (status != 0 && task.defer_failures && KrtDriverDeferredCode(KrtDriverLastErrorCode)) { result = 1; }
-    KrtPlatformCall(60,result,0,0,0,0,0);
-}
-
 void KrtDriverWorkerDiagnostic(KrtDriverCompileTask task) {
     KrtDriverError("E_WORKER",(string)KrtDriverConcat((int64)"compilation worker failed: ",task.source));
-    if (task.status == 3) { KrtDriverError("E_OUTPUT",(string)KrtDriverConcat((int64)"unable to open worker diagnostic output: ",task.log_path)); }
+    if (task.status == 3) { KrtDriverError("E_OUTPUT",(string)KrtDriverConcat((int64)"unable to start worker or open diagnostic output: ",task.log_path)); }
     KrtDriverBuffer log = new KrtDriverBuffer();
     if (KrtDriverReadFile(task.log_path,log) && log.length > 0) { KrtDriverWriteAll(2,log.data,log.length); }
-    if (task.status < 0) { KrtDriverError("E_WORKER",(string)KrtDriverConcat((int64)"worker terminated by signal ",KrtDriverNumber(-task.status))); }
+    if(!__krt_target_windows()&&task.status>=128&&task.status<256){
+        KrtDriverError("E_WORKER",(string)KrtDriverConcat((int64)"worker terminated by signal ",KrtDriverNumber(task.status-128)));
+    }else if(task.status<0||task.status>=128){KrtDriverError("E_WORKER",(string)KrtDriverConcat((int64)"worker terminated with status ",KrtDriverNumber((int64)(uint32)task.status)));}
 }
 
 bool KrtDriverParallelCompile(KrtDriverCompileTask tasks, int32 jobs) {
     if (jobs < 1 || jobs > 256) { KrtDriverError("E_OPTION","jobs must be between 1 and 256"); return false; }
     int32 total = 0; KrtDriverCompileTask task = tasks;
-    while (task != null) { task.status = -1; task.pid = 0; total = total + 1; task = task.next; }
+    while (task != null) { task.status = -1; task.pid = 0; task.running=false; total++; task = task.next; }
     if (total == 0) { return true; }
     if (jobs > total) { jobs = total; }
     int64 message = KrtDriverConcat((int64)"compiling units: ",KrtDriverNumber(total));
     message = KrtDriverConcat(message,KrtDriverConcat((int64)" files, up to ",KrtDriverNumber(jobs)));
     KrtDriverPrint((string)KrtDriverConcat(message,(int64)" jobs\n"));
     KrtDriverCompileTask pending = tasks; int32 active = 0; bool ok = true;
-    while (pending != null || active > 0) {
+    while ((ok&&pending != null) || active > 0) {
         while (ok && pending != null && active < jobs) {
-            int64 pid = KrtPlatformCall(57,0,0,0,0,0,0);
-            if (pid == 0) { KrtDriverCompileWorker(pending); KrtPlatformCall(60,2,0,0,0,0,0); return false; }
-            if (pid < 0) { KrtDriverError("E_WORKER","unable to fork compilation worker"); ok = false; break; }
-            pending.pid = pid; pending.status = -2; pending = pending.next; active = active + 1;
+            pending.pid=KrtDriverProcessStart(pending.options.compiler,KrtDriverWorkerArguments(pending.options),pending.log_path);
+            if(pending.pid<=0){pending.status=3;KrtDriverError("E_WORKER","unable to start compilation worker");ok=false;break;}
+            pending.running=true;pending=pending.next;active++;
         }
-        if (active == 0) { break; }
-        int32 status = 0; int64 waited = 0;
-        unsafe(using krt.mem;) { waited = KrtPlatformCall(61,-1,(int64)&status,0,0,0,0); }
-        if (waited == -4) { continue; }
-        if (waited < 0) { KrtDriverError("E_WORKER","unable to wait for compilation worker"); ok = false; break; }
-        task = tasks; while (task != null && task.pid != waited) { task = task.next; }
-        if (task == null || task.status != -2) { KrtDriverError("E_WORKER","unexpected compilation worker state"); ok = false; continue; }
-        active = active - 1;
-        if ((status & 127) != 0) { task.status = -(status & 127); ok = false; }
-        else { task.status = (status >> 8) & 255; if (task.status > 1) { ok = false; } }
-        if (!ok) { pending = null; }
-    }
-    // Reap every child before a caller can remove its temporary output directory.
-    if (active > 0) {
-        task = tasks;
-        while (task != null) {
-            if (task.status == -2) {
-                int32 status = 0; int64 waited = 0;
-                unsafe(using krt.mem;) { waited = KrtPlatformCall(61,task.pid,(int64)&status,0,0,0,0); while (waited == -4) { waited = KrtPlatformCall(61,task.pid,(int64)&status,0,0,0,0); } }
-                if (waited < 0) { task.status = 2; }
-                else if ((status & 127) != 0) { task.status = -(status & 127); }
-                else { task.status = (status >> 8) & 255; }
+        bool completed=false;task=tasks;
+        while(task!=null){
+            if(task.running){
+                int32 status=2;int32 waited=KrtDriverProcessPoll(task.pid,ref status);
+                if(waited!=0){
+                    KrtDriverProcessClose(task.pid);task.running=false;task.status=waited==1?status:2;
+                    active--;completed=true;if(task.status!=0&&task.status!=1){ok=false;}
+                }
             }
-            task = task.next;
+            task=task.next;
         }
+        // Poll every active child, then pause once. A slow first task cannot
+        // prevent finished tasks from releasing slots for pending work.
+        if(active>0&&!completed){__KrtHostProcessPause();}
     }
-    task = tasks; while (task != null) { if (task.status > 1 || (task.status < 0 && task.pid > 0)) { KrtDriverWorkerDiagnostic(task); } task = task.next; }
+    task=tasks;while(task!=null){if((task.pid!=0||task.status==3)&&task.status!=0&&task.status!=1){KrtDriverWorkerDiagnostic(task);}task=task.next;}
     return ok;
 }
 
@@ -844,13 +939,27 @@ class KrtSourceDirective {
     public int64 position;
     public int64 end;
     public KrtDriverPath files;
+    public bool imported_edges;
+    public int64 source_scope;
+    public int64 alias_name;
+    public bool lexical_type_alias;
+    public bool lexical_alias_scope;
+    public bool deferred_type_alias;
     public KrtSourceDirective next;
 }
 
 class KrtSourceFile {
+    public bool mentions_exception;
+    public int32 context_order;
+    public int64 context_length;
     public bool imported_metadata;
+    public bool explicit_source;
     public int64 module_authority;
+    public int32 metadata_protocol;
+    public KrtSourceProvenance provenance;
+    public KrtSourceLineMap lines;
     public int64 path;
+    public int64 identity_path;
     public int64 original;
     public int64 transformed;
     public int64 length;
@@ -858,6 +967,7 @@ class KrtSourceFile {
     public int64 lexical_error;
     public int32 state;
     public KrtSourceDirective directives;
+    public KrtDriverBuffer import_graph;
     public KrtSourceFile next;
     public KrtSourceFile order_next;
 }
@@ -868,8 +978,10 @@ class KrtSourceName {
 }
 
 class KrtSourceScope {
+    public bool type_scope;
     public int64 name;
     public bool declarations;
+    public KrtAstNode generic_parameters;
     public KrtSourceScope parent;
 }
 
@@ -888,7 +1000,7 @@ class KrtSourceBundle {
 static KrtSourceBundle KrtDriverActiveBundle = null;
 
 void KrtSourcesWrite(string value) {
-    KrtPlatformCall(1, 2, (int64)value, KrtDriverStringLength((int64)value), 0, 0, 0);
+    KrtDriverWriteAll(2,(int64)value,KrtDriverStringLength((int64)value));
 }
 
 void KrtSourcesWriteNumber(int64 value) {
@@ -902,7 +1014,7 @@ void KrtSourcesWriteNumber(int64 value) {
             value = value / 10;
             if (value == 0) { break; }
         }
-        KrtPlatformCall(1, 2, (int64)(digits + index), 24 - index, 0, 0, 0);
+        KrtDriverWriteAll(2,(int64)(digits+index),24-index);
     }
 }
 
@@ -919,13 +1031,17 @@ void KrtSourcesLocation(KrtSourceFile file, int64 position) {
             index = index + 1;
         }
     }
-    KrtPlatformCall(1, 2, file.path, KrtDriverStringLength(file.path), 0, 0, 0);
+    KrtDriverWriteAll(2,file.path,KrtDriverStringLength(file.path));
     KrtSourcesWrite(":"); KrtSourcesWriteNumber(line);
     KrtSourcesWrite(":"); KrtSourcesWriteNumber(column);
 }
 
 bool KrtSourcesFail(KrtSourceFile file, int64 position, string code, string detail) {
     if (KrtDriverQuiet) { return false; }
+    if(KrtDriverLegacyDiagnostics){
+        KrtDiagnosticMessage(code,(int32)KrtDriverStringLength((int64)code),file.start+position,detail);
+        return false;
+    }
     KrtSourcesLocation(file, position);
     KrtSourcesWrite(": "); KrtSourcesWrite(code);
     KrtSourcesWrite(": "); KrtSourcesWrite(detail); KrtSourcesWrite("\n");
@@ -939,14 +1055,14 @@ void KrtSourcesDiagnostic(KrtSourceBundle bundle, string code, int32 code_length
 void KrtSourcesDiagnosticDetails(KrtSourceBundle bundle, string code, int32 code_length, int64 position, string message) {
     KrtSourceFile selected = bundle.files;
     if (selected == null) {
-        KrtPlatformCall(1, 2, (int64)code, code_length, 0, 0, 0);
+        KrtDriverWriteAll(2,(int64)code,code_length);
         KrtSourcesWrite(" at byte "); KrtSourcesWriteNumber(position); KrtSourcesWrite("\n");
         return;
     }
     KrtSourceFile file = selected.order_next;
     while (file != null && file.start <= position) { selected = file; file = file.order_next; }
     KrtSourcesLocation(selected, position - selected.start);
-    KrtSourcesWrite(": "); KrtPlatformCall(1, 2, (int64)code, code_length, 0, 0, 0);
+    KrtSourcesWrite(": ");KrtDriverWriteAll(2,(int64)code,code_length);
     KrtSourcesWrite(": ");
     if (message != null) { KrtSourcesWrite(message); }
     else if (KrtDriverStringEqual((int64)code, (int64)"E_PARSE")) { KrtSourcesWrite("invalid syntax"); }
@@ -965,7 +1081,7 @@ void KrtSourcesDiagnosticDetails(KrtSourceBundle bundle, string code, int32 code
     else if (KrtDriverStringEqual((int64)code, (int64)"E_LIBRARY_DATA")) { KrtSourcesWrite("object data requires a supported scalar constant initializer"); }
     else if (KrtDriverStringEqual((int64)code, (int64)"E_LIBRARY_SYMBOL")) { KrtSourcesWrite("unable to emit library symbols"); }
     else if (KrtDriverStringEqual((int64)code, (int64)"E_LINKAGE")) { KrtSourcesWrite("conflicting or unsupported native function prototype"); }
-    else if (KrtDriverStringEqual((int64)code, (int64)"E_SIZE")) { KrtSourcesWrite("combined source must contain 1 to 16777216 bytes"); }
+    else if (KrtDriverStringEqual((int64)code, (int64)"E_SIZE")) { KrtSourcesWrite("combined source exceeds the configured source budget or 32-bit source format"); }
     else { KrtSourcesWrite("compilation failed"); }
     KrtSourcesWrite(" (combined byte "); KrtSourcesWriteNumber(position); KrtSourcesWrite(")\n");
 }
@@ -1055,16 +1171,22 @@ void KrtSourcesAddNamespace(KrtSourceBundle bundle, int64 value) {
 bool KrtSourcesParseName(KrtSourceFile file, KrtLexer lexer, KrtToken token, KrtSourceDirective result) {
     if (token.category != KrtTokenCategory.Identifier) { return false; }
     unsafe(using krt.mem;) {
-        byte* output = stackalloc byte[4096]; byte* input = (byte*)file.original; int64 length = 0;
+        int64 capacity=64;byte* output=(byte*)KrtDriverAlloc(capacity);
+        if((int64)output<=0){return false;}byte* input = (byte*)file.original; int64 length = 0;
         while (true) {
-            if (length + token.length >= 4096) { return false; }
+            if(token.length>=capacity-length-1){
+                int64 needed=length+token.length+2;if(needed>file.length+1){return false;}
+                int64 expanded=capacity*2;if(expanded<needed){expanded=needed;}
+                byte* replacement=(byte*)KrtDriverAlloc(expanded);if((int64)replacement<=0){return false;}
+                int64 copied=0;while(copied<length){replacement[copied]=output[copied];copied++;}output=replacement;capacity=expanded;
+            }
             int64 index = 0;
             while (index < token.length) { output[length] = input[token.start + index]; length = length + 1; index = index + 1; }
             KrtLexerNext(lexer, token);
             if (!KrtSourcesPunctuation(file, token, 46)) { break; }
             KrtLexerNext(lexer, token);
             if (KrtSourcesPunctuation(file, token, 42)) { result.wildcard = true; KrtLexerNext(lexer, token); break; }
-            if (token.category != KrtTokenCategory.Identifier || length + 1 >= 4096) { return false; }
+            if (token.category != KrtTokenCategory.Identifier || length + 1 >= capacity) { return false; }
             output[length] = 46; length = length + 1;
         }
         result.name = KrtDriverCopyString((int64)output, length);
@@ -1072,13 +1194,16 @@ bool KrtSourcesParseName(KrtSourceFile file, KrtLexer lexer, KrtToken token, Krt
     return result.name > 0;
 }
 
-bool KrtSourcesParseDirective(KrtSourceFile file, KrtLexer lexer, KrtToken token) {
+bool KrtSourcesParseDirective(KrtSourceBundle bundle, KrtSourceFile file, KrtLexer lexer, KrtToken token, int64 current, KrtSourceScope scopes) {
     bool is_import = KrtSourcesWord(file, token, "import"); int64 start = token.start;
-    KrtSourceDirective directive = new KrtSourceDirective(); directive.position = start;
+    KrtSourceDirective directive = new KrtSourceDirective(); directive.position = start; directive.source_scope = current;
     KrtLexerNext(lexer, token);
+    // A resource-management using owns a parenthesized expression. Its inner
+    // tokens are processed by the normal scope scanner and by the parser.
+    if(!is_import&&KrtSourcesPunctuation(file,token,40)){return true;}
     if (is_import && token.category == KrtTokenCategory.String) {
         directive.quoted = true;
-        if (token.length < 3 || token.length > 4097) { return KrtSourcesFail(file, start, "E_IMPORT", "invalid import path"); }
+        if (token.length < 3) { return KrtSourcesFail(file, start, "E_IMPORT", "invalid import path"); }
         unsafe(using krt.mem;) {
             byte* input = (byte*)file.original; int64 index = token.start + 1; int64 end = token.start + token.length - 1;
             while (index < end) { if (input[index] == 92 || input[index] == 0) { return KrtSourcesFail(file, start, "E_IMPORT", "invalid import path"); } index = index + 1; }
@@ -1094,8 +1219,17 @@ bool KrtSourcesParseDirective(KrtSourceFile file, KrtLexer lexer, KrtToken token
                 while (alias[index] != 0) { if (alias[index] == 46) { return KrtSourcesFail(file, start, "E_IMPORT", "invalid using alias"); } index = index + 1; }
             }
             if (directive.wildcard) { return KrtSourcesFail(file, start, "E_IMPORT", "invalid using alias"); }
+            directive.alias_name = directive.name;
+            directive.lexical_alias_scope = KrtSourcesWithinTypeScope(scopes);
             KrtLexerNext(lexer, token);
+            KrtParser alias_parser = KrtSourcesParser(lexer,token); bool builtin=false;
+            try { builtin = KrtParserIsBuiltinType(alias_parser); }
+            finally { delete alias_parser; }
             if (!KrtSourcesParseName(file, lexer, token, directive) || directive.wildcard) { return KrtSourcesFail(file, start, "E_IMPORT", "invalid using alias"); }
+            directive.lexical_type_alias = builtin || KrtSourcesTypeParameter(file,scopes,directive.name);
+            // Qualified builtin-looking prefixes are names, not scalar aliases.
+            if (builtin) { unsafe(using krt.mem;) { byte* spelling=(byte*)directive.name; int64 index=0; while(spelling[index]!=0){if(spelling[index]==46){directive.lexical_type_alias=false;}index++;} } }
+            KrtSourcesAddName(bundle,KrtSourcesQualifiedName(current,directive.alias_name));
         }
     }
     if (!KrtSourcesPunctuation(file, token, 59)) { return KrtSourcesFail(file, start, "E_IMPORT", "expected ';' after source directive"); }
@@ -1116,20 +1250,22 @@ bool KrtSourcesScan(KrtSourceBundle bundle, KrtSourceFile file) {
     unsafe(using krt.mem;) { if (!KrtLexerInit(lexer, (byte*)file.original, file.length)) { return false; } }
     KrtLexerNext(lexer, token); file.lexical_error = -1;
     int64 current = (int64)""; bool declarations = true; int32 parentheses = 0; KrtSourceScope scopes = null;
+    int64 pending_type = 0; KrtAstNode pending_parameters = null; bool header = true;
     while (token.kind != KrtTokenKind.Eof) {
-        // Keep source inspection possible for malformed files. Compilation
-        // validates each unit before bundling can join unfinished literals.
+        // Compilation validates malformed syntax; indexing preserves source
+        // offsets and can continue far enough to retain deterministic errors.
         if (token.kind == KrtTokenKind.Invalid) {
             if (file.lexical_error < 0) { file.lexical_error = token.start; }
             KrtLexerNext(lexer, token); continue;
         }
+        if (KrtDriverCompatReKrtC && KrtSourcesWord(file,token,"Exception")) { file.mentions_exception = true; }
         if (parentheses == 0 && (KrtSourcesWord(file, token, "using") || KrtSourcesWord(file, token, "import"))) {
-            if (!KrtSourcesParseDirective(file, lexer, token)) { return false; }
-            continue;
+            if (!KrtSourcesParseDirective(bundle,file,lexer,token,current,scopes)) { return false; }
+            pending_type = 0; pending_parameters = null; header = true; continue;
         }
         if (declarations && parentheses == 0 && KrtSourcesWord(file, token, "namespace")) {
             KrtLexerNext(lexer, token);
-            if (KrtSourcesPunctuation(file, token, 59)) { current = (int64)""; KrtLexerNext(lexer, token); continue; }
+            if (KrtSourcesPunctuation(file, token, 59)) { current = (int64)""; KrtLexerNext(lexer, token); header = true; continue; }
             KrtSourceDirective name = new KrtSourceDirective();
             if (!KrtSourcesParseName(file, lexer, token, name) || name.wildcard) { continue; }
             int64 previous = current; current = KrtSourcesQualifiedName(current, name.name); KrtSourcesAddNamespace(bundle, current);
@@ -1137,21 +1273,40 @@ bool KrtSourcesScan(KrtSourceBundle bundle, KrtSourceFile file) {
                 KrtSourceScope scope = new KrtSourceScope(); scope.name = previous; scope.declarations = declarations; scope.parent = scopes; scopes = scope;
                 KrtLexerNext(lexer, token);
             } else if (KrtSourcesPunctuation(file, token, 59)) { KrtLexerNext(lexer, token); }
-            continue;
+            pending_type = 0; pending_parameters = null; header = true; continue;
         }
         if (declarations && parentheses == 0 && (KrtSourcesWord(file, token, "class") || KrtSourcesWord(file, token, "struct") ||
             KrtSourcesWord(file, token, "enum") || KrtSourcesWord(file, token, "interface"))) {
             KrtLexerNext(lexer, token);
-            if (token.category == KrtTokenCategory.Identifier) {
+            if (KrtTokenCanName(token.kind)) {
                 int64 name = KrtDriverCopyString(file.original + token.start, token.length);
-                KrtSourcesAddName(bundle, KrtSourcesQualifiedName(current, name));
+                pending_type = KrtSourcesQualifiedName(current,name); KrtSourcesAddName(bundle,pending_type);
+                KrtLexerNext(lexer,token);
+                KrtParser parser = KrtSourcesParser(lexer,token);
+                try {
+                    KrtParser probe = KrtParserFork(parser);
+                    try {
+                        pending_parameters = KrtParserTypeParameters(probe);
+                        if (probe.errors == 0) { KrtParserCommit(parser,probe); }
+                        else { pending_parameters = null; }
+                    } finally { KrtParserReleaseFork(probe); }
+                } finally { delete parser; }
             }
-            continue;
+            header = false; continue;
         }
+        if (header && parentheses == 0) { pending_parameters = KrtSourcesFunctionParameters(lexer,token); header = false; }
         if (KrtSourcesPunctuation(file, token, 123)) {
-            KrtSourceScope scope = new KrtSourceScope(); scope.name = current; scope.declarations = declarations; scope.parent = scopes; scopes = scope; declarations = false;
+            KrtSourceScope scope = new KrtSourceScope(); scope.name = current; scope.declarations = declarations;
+            scope.type_scope = pending_type > 0;
+            scope.generic_parameters = pending_parameters; scope.parent = scopes; scopes = scope;
+            declarations = pending_type > 0;
+            if (pending_type > 0) { current = pending_type; }
+            pending_type = 0; pending_parameters = null; header = true;
         } else if (KrtSourcesPunctuation(file, token, 125) && scopes != null) {
             current = scopes.name; declarations = scopes.declarations; scopes = scopes.parent;
+            pending_type = 0; pending_parameters = null; header = true;
+        } else if (KrtSourcesPunctuation(file, token, 59) && parentheses == 0) {
+            pending_type = 0; pending_parameters = null; header = true;
         } else if (KrtSourcesPunctuation(file, token, 40)) { parentheses = parentheses + 1; }
         else if (KrtSourcesPunctuation(file, token, 41) && parentheses > 0) { parentheses = parentheses - 1; }
         KrtLexerNext(lexer, token);
@@ -1169,8 +1324,9 @@ bool KrtSourcesValidate(KrtSourceBundle bundle) {
 }
 
 KrtSourceFile KrtSourcesFindFile(KrtSourceBundle bundle, int64 path) {
+    int64 identity=KrtSourcesIdentity(path);
     KrtSourceFile file = bundle.loaded;
-    while (file != null) { if (KrtDriverStringEqual(file.path, path)) { return file; } file = file.next; }
+    while (file != null) { if (KrtDriverStringEqual(file.path, path)||KrtDriverStringEqual(KrtSourcesIdentityPath(file),identity)) { return file; } file = file.next; }
     return null;
 }
 
@@ -1179,18 +1335,21 @@ KrtSourceFile KrtSourcesLoad(KrtSourceBundle bundle, int64 path) {
     if (path <= 0) { return null; }
     KrtSourceFile file = KrtSourcesFindFile(bundle, path);
     if (file != null) { return file; }
-    file = new KrtSourceFile(); file.path = path;
+    file = new KrtSourceFile(); file.path = path;file.identity_path=KrtSourcesIdentity(path);
     KrtDriverBuffer input = new KrtDriverBuffer();
     KrtDriverReadFile(path, input);
     if (!input.ok) { KrtSourcesFail(file, 0, "E_INPUT", "unable to read source file"); return null; }
     file.original = input.data; file.length = input.length;
+    if(file.length>KrtDriverSourceLimit-bundle.total_bytes-(bundle.count>0?12:0)){
+        KrtSourcesFail(file,0,"E_SOURCE_BUDGET",(string)KrtDriverConcat((int64)"combined source exceeds --source-limit ",KrtProjectDecimal(KrtDriverSourceLimit)));return null;
+    }
     bundle.total_bytes = bundle.total_bytes + file.length;
     if (bundle.count > 0) { bundle.total_bytes = bundle.total_bytes + 12; }
     bundle.count = bundle.count + 1;
-    if (bundle.total_bytes > 16777216) { KrtSourcesFail(file, 0, "E_SIZE", "combined source exceeds 16777216 bytes"); return null; }
     int64 invalid_utf8 = KrtSourcesUtf8Error(input.data, input.length);
     if (invalid_utf8 >= 0) {
-        KrtSourcesLocation(file, invalid_utf8); KrtSourcesWrite(": E_ENCODING: invalid UTF-8 at byte "); KrtSourcesWriteNumber(invalid_utf8); KrtSourcesWrite("\n"); return null;
+        KrtSourcesFail(file,invalid_utf8,"E_ENCODING",(string)KrtDriverConcat((int64)"invalid UTF-8 at byte ",KrtDriverNumber(invalid_utf8)));
+        return null;
     }
     file.transformed = KrtDriverCopyString(input.data, input.length);
     if (file.transformed <= 0) { KrtSourcesFail(file, 0, "E_MEMORY", "source allocation failed"); return null; }
@@ -1257,34 +1416,54 @@ bool KrtSourcesVisit(KrtSourceBundle bundle, KrtSourceFile file) {
     if (file.state != 0) { return true; }
     file.state = 1;
     KrtSourceDirective directive = file.directives;
+    // Resolve the compatibility prelude through the normal library search
+    // and dependency graph. It has no source span or import metadata of its own.
+    if (file.explicit_source && file.mentions_exception &&
+        !KrtSourcesHasName(bundle,(int64)"Exception") &&
+        !KrtSourcesHasName(bundle,(int64)"System.Exception")) {
+        KrtSourceDirective prelude = new KrtSourceDirective();
+        prelude.name = (int64)"System.Exception";
+        prelude.next = directive;
+        directive = prelude;
+    }
     while (directive != null) {
         int64 relative = KrtSourcesRelativePath(directive);
         int64 local = KrtDriverDirectory(file.path);
-        KrtDriverPath matches = KrtSourcesAtDirectory(local, relative, directive);
+        KrtDriverPath matches = directive.imported_edges?directive.files:(directive.lexical_type_alias?null:KrtSourceImportsResolveAtDirectory(bundle,local,relative,directive));
         KrtDriverPath search = bundle.search;
-        while (matches == null && search != null) {
-            if (!KrtDriverStringEqual(search.value, local)) { matches = KrtSourcesAtDirectory(search.value, relative, directive); }
+        while (matches == null && search != null && !directive.imported_edges && !directive.lexical_type_alias) {
+            if (!KrtDriverStringEqual(search.value, local)) {
+                matches=KrtSourceImportsResolveAtDirectory(bundle,search.value,relative,directive);
+            }
             search = search.next;
         }
-        if (matches == null && (directive.quoted || !KrtSourcesHasName(bundle, directive.name))) {
-            KrtSourcesLocation(file, directive.position); KrtSourcesWrite(": E_IMPORT: cannot find module '");
-            KrtPlatformCall(1, 2, directive.name, KrtDriverStringLength(directive.name), 0, 0, 0);
-            if (directive.wildcard) { KrtSourcesWrite(".*"); }
-            KrtSourcesWrite("' ("); KrtPlatformCall(1, 2, relative, KrtDriverStringLength(relative), 0, 0, 0); KrtSourcesWrite(")\n");
-            return false;
+        // Import resolution keeps its existing priority. A class-local alias
+        // can also denote an inherited type which this lexical index cannot
+        // decide. Only that unresolved alias is deferred to the typed binder.
+        bool declared = matches != null || KrtSourcesDeclaredName(bundle,directive);
+        if (matches == null && !declared && !directive.quoted && !directive.wildcard &&
+            directive.alias_name > 0 && directive.lexical_alias_scope) {
+            directive.deferred_type_alias = true; declared = true;
+        }
+        if (matches == null && (directive.quoted || !declared)) {
+            int64 detail=KrtDriverConcat((int64)"cannot find module '",directive.name);
+            if(directive.wildcard){detail=KrtDriverConcat(detail,(int64)".*");}
+            detail=KrtDriverConcat(detail,(int64)"' (");detail=KrtDriverConcat(detail,relative);
+            detail=KrtDriverConcat(detail,(int64)")");
+            return KrtSourcesFail(file,directive.position,"E_IMPORT",(string)detail);
         }
         // Index every unit in a directory before traversing its edges, so
         // sibling namespaces and type aliases need no corresponding filename.
         KrtDriverPath dependency = matches;
         while (dependency != null) {
-            if (KrtSourcesLoad(bundle, dependency.value) == null) { return false; }
+            if (KrtSourcesFindFile(bundle,dependency.value)==null&&KrtSourcesLoad(bundle,dependency.value)==null) { return false; }
             dependency = dependency.next;
         }
         dependency = matches;
         directive.files = matches;
         while (dependency != null) {
-            int64 normalized = KrtDriverAbsolutePath(dependency.value);
-            KrtSourceFile unit = KrtSourcesFindFile(bundle, normalized);
+            KrtSourceFile unit = KrtSourcesFindFile(bundle,dependency.value);
+            if(unit==null){unit=KrtSourcesFindFile(bundle,KrtDriverAbsolutePath(dependency.value));}
             if (unit == null || !KrtSourcesVisit(bundle, unit)) { return false; }
             dependency = dependency.next;
         }
@@ -1308,13 +1487,18 @@ bool KrtSourcesCollectModules(KrtDriverPath roots, KrtDriverPath include_dirs, i
     path = roots;
     while (path != null) {
         int64 absolute = KrtDriverAbsolutePath(path.value); int64 directory = KrtDriverDirectory(absolute);
+        bool package_ok=true;KrtDriverPath packages=KrtPackageIncludes(directory,ref package_ok);
+        if(!package_ok){return false;}while(packages!=null){KrtSourcesAddSearch(bundle,packages.value);packages=packages.next;}
         KrtSourcesAddSearch(bundle, KrtDriverJoinPath(directory, (int64)"libs")); path = path.next;
     }
     if (library_root > 0) { KrtSourcesAddSearch(bundle, library_root); }
     // Explicit source declarations are visible before the first dependency is
     // resolved. Their order never determines whether a namespace alias binds.
     path = roots;
-    while (path != null) { if (KrtSourcesLoad(bundle, path.value) == null) { return false; } path = path.next; }
+    while (path != null) {
+        KrtSourceFile explicit_file=KrtSourcesLoad(bundle,path.value);
+        if(explicit_file==null){return false;}explicit_file.explicit_source=true;path=path.next;
+    }
     if(!KrtModulesImport(bundle,objects)){return false;}
     path = roots;
     while (path != null) {
@@ -1322,8 +1506,9 @@ bool KrtSourcesCollectModules(KrtDriverPath roots, KrtDriverPath include_dirs, i
         if (file == null || !KrtSourcesVisit(bundle, file)) { return false; }
         path = path.next;
     }
+    if(!KrtProjectContextOrder(bundle)){return false;}
     bundle.length = bundle.total_bytes;
-    if (bundle.length < 0 || bundle.length > 16777216) { return KrtSourcesFail(bundle.files, 0, "E_SIZE", "combined source must contain 0 to 16777216 bytes"); }
+    if (bundle.length < 0 || bundle.length > KrtDriverSourceLimit) { return KrtSourcesFail(bundle.files, 0, "E_SOURCE_BUDGET", "combined source exceeds the configured source budget"); }
     bundle.data = KrtDriverAlloc(bundle.length + 1);
     if (bundle.data <= 0) { return KrtSourcesFail(bundle.files, 0, "E_MEMORY", "combined source allocation failed"); }
     unsafe(using krt.mem;) {
@@ -1343,4 +1528,355 @@ bool KrtSourcesCollectModules(KrtDriverPath roots, KrtDriverPath include_dirs, i
 
 bool KrtSourcesCollect(KrtDriverPath roots,KrtDriverPath include_dirs,int64 library_root,KrtSourceBundle bundle){
     return KrtSourcesCollectModules(roots,include_dirs,library_root,bundle,null);
+}
+
+// Managed helpers and their process-wide storage must share one registry
+// protocol. Nominal type/function ABI versions remain independent of it.
+int32 KrtDriverAbiRuntimeProtocol(int64 name){
+    bool managed=KrtDriverStartsWith(name,"_KRT_MANAGED");
+    if(!managed&&!KrtDriverStartsWith(name,"_KRT_RUNTIME")){return 0;}
+    int32 position=12;int64 protocol=0;bool invalid=false;
+    unsafe(using krt.mem;){byte* bytes=(byte*)name;
+        if(bytes[position]<48||bytes[position]>57){return 0;}
+        if(bytes[position]==48){invalid=true;}
+        while(bytes[position]>=48&&bytes[position]<=57){
+            int32 digit=(int32)bytes[position]-48;
+            if(protocol>214748364||(protocol==214748364&&digit>7)){invalid=true;}
+            if(!invalid){protocol=protocol*10+digit;}position++;
+        }
+    }
+    bool suffix=managed?KrtDriverStartsWith(name+position,"_FN_"):
+        (KrtDriverStartsWith(name+position,"_G_")||KrtDriverStartsWith(name+position,"_J_")||KrtDriverStartsWith(name+position,"_L_"));
+    if(!suffix){return 0;}return invalid?-1:(int32)protocol;
+}
+
+bool KrtDriverAbiRegisterRuntime(KrtDriverAbiState state,int64 path,int32 protocol){
+    if(protocol<0){return KrtDriverAbiFailure("E_RUNTIME_ABI",path,"invalid managed registry protocol");}
+    if(protocol==0){return true;}
+    if(state.runtime_protocol!=0&&state.runtime_protocol!=protocol){
+        return KrtDriverAbiFailure("E_RUNTIME_ABI",path,(string)KrtDriverConcat((int64)"managed registry protocol conflicts with this object; recompile runtime objects: ",state.runtime_path));
+    }
+    state.runtime_protocol=protocol;state.runtime_path=path;return true;
+}
+
+bool KrtDriverAbiCheckRuntime(KrtDriverAbiState state,int64 path,int64 name){
+    return KrtDriverAbiRegisterRuntime(state,path,KrtDriverAbiRuntimeProtocol(name));
+}
+
+// Native objects carry C/system symbols. They do not contain Kairote source
+// interfaces; ArkLink validates their full section, symbol and relocation tables.
+// The driver checks the header and platform before bypassing KRO-only readers.
+int32 KrtDriverNativeObjectKind(KrtDriverBuffer object){
+    if(object.length<4){return 0;}
+    if(KrtDriverAbiWord(object.data,0)==0x464c457f){return 1;}
+    if((KrtDriverAbiWord(object.data,0)&65535)==0x8664){return 2;}
+    return 0;
+}
+
+bool KrtDriverNativeObjectValid(int64 path,KrtDriverBuffer object,int32 kind){
+    unsafe(using krt.mem;){byte* bytes=(byte*)object.data;
+        if(kind==1){
+            if(object.length<64||bytes[4]!=2||bytes[5]!=1||bytes[6]!=1||
+                bytes[16]!=1||bytes[17]!=0||bytes[18]!=62||bytes[19]!=0||KrtDriverAbiWord(object.data,20)!=1){
+                return KrtDriverAbiFailure("E_OBJECT_FORMAT",path,"expected a little-endian x86-64 ELF relocatable object");
+            }
+            if(KrtDriverPlatformTarget!=0&&KrtDriverPlatformTarget!=2){return KrtDriverAbiFailure("E_OBJECT_PLATFORM",path,"ELF object requires --platform linux-x64 or minios-x64");}
+            return true;
+        }
+        if(kind==2){
+            if(object.length<20||(bytes[2]==0&&bytes[3]==0)||bytes[16]!=0||bytes[17]!=0){
+                return KrtDriverAbiFailure("E_OBJECT_FORMAT",path,"expected an x86-64 COFF relocatable object");
+            }
+            if(KrtDriverPlatformTarget!=1){return KrtDriverAbiFailure("E_OBJECT_PLATFORM",path,"COFF object requires --platform windows-x64");}
+            return true;
+        }
+    }
+    return false;
+}
+
+void KrtDriverAbiDisposeValidated(KrtDriverAbiState objects){
+    while(objects!=null){KrtDriverAbiState next=objects.validated_next;KrtDriverAbiDispose(objects);objects=next;}
+}
+
+bool KrtDriverAbiMergeValidated(KrtDriverAbiState state,KrtDriverAbiState object){
+    if(!KrtDriverAbiRegisterRuntime(state,object.runtime_path,object.runtime_protocol)){return false;}
+    // Move mappings before records so every borrowed contract remains mapped
+    // until the combined index is disposed, including a failed merge.
+    while(object.mappings!=null){
+        KrtDriverAbiMapping mapping=object.mappings;object.mappings=mapping.next;
+        mapping.next=state.mappings;state.mappings=mapping;
+    }
+    while(object.records!=null){
+        KrtDriverAbiRecord record=object.records;object.records=record.next;
+        record.next=null;record.hash_next=null;
+        if(!KrtDriverAbiInsert(state,record)){KrtDriverAbiDeleteRecord(record);return false;}
+    }
+    object.tail=null;return true;
+}
+
+// Symbols retain their section offsets and binding independently of source
+// function indices. Runtime descriptors and initializer aliases share labels.
+string KrtArtifactAssemblyBase(int32 section) {
+    if(section==1){return ".Lkrt_text";}if(section==2){return ".Lkrt_rodata";}
+    if(section==3){return ".Lkrt_data";}return ".Lkrt_bss";
+}
+
+bool KrtArtifactAssemblyQuoted(int64 descriptor,int64 name) {
+    if(name==0||!KrtArtifactText(descriptor,"\"")){return false;}
+    unsafe(using krt.mem;){byte* text=(byte*)name;byte* escaped=stackalloc byte[4];int64 index=0;
+        while(text[index]!=0){int32 value=text[index];
+            if(value==34||value==92){escaped[0]=92;escaped[1]=(byte)value;
+                if(!KrtDriverWriteAll(descriptor,(int64)escaped,2)){return false;}}
+            else if(value<32||value>=127){escaped[0]=92;escaped[1]=(byte)(48+(value>>6));escaped[2]=(byte)(48+((value>>3)&7));escaped[3]=(byte)(48+(value&7));
+                if(!KrtDriverWriteAll(descriptor,(int64)escaped,4)){return false;}}
+            else {int64 first=index;
+                while(text[index]>=32&&text[index]<127&&text[index]!=34&&text[index]!=92){index++;}
+                if(!KrtDriverWriteAll(descriptor,(int64)(text+first),index-first)){return false;}continue;
+            }
+            index++;
+        }
+    }
+    return KrtArtifactText(descriptor,"\"");
+}
+
+bool KrtArtifactAssemblyNumber(int64 descriptor,int64 value) {
+    return KrtArtifactText(descriptor,(string)KrtDriverNumber(value));
+}
+
+int32 KrtArtifactAssemblyRelocationWidth(int32 kind) {
+    if(kind==1){return 8;}if(kind==2||kind==3){return 4;}return 0;
+}
+
+void KrtArtifactAssemblyRelocationSift(KrtKroObject object,int32[] order,int32 first,int32 length) {
+    int32 root=first;
+    while(root<length/2){int32 child=root*2+1;
+        if(child+1<length&&KrtArtifactWord(object.text_relocation_bytes,order[child]*16)<KrtArtifactWord(object.text_relocation_bytes,order[child+1]*16)){child++;}
+        if(KrtArtifactWord(object.text_relocation_bytes,order[root]*16)>=KrtArtifactWord(object.text_relocation_bytes,order[child]*16)){return;}
+        int32 temporary=order[root];order[root]=order[child];order[child]=temporary;root=child;
+    }
+}
+
+class KrtArtifactAssemblyOrder { public int32[] values; }
+
+KrtArtifactAssemblyOrder KrtArtifactAssemblyRelocations(KrtKroObject object,int32 first,int32 count,int32 size) {
+    // Producers append relocation groups. Sort the selected section without
+    // changing its object metadata and reject overlapping encoded fields.
+    KrtArtifactAssemblyOrder plan=new KrtArtifactAssemblyOrder();if(plan==null){return null;}
+    plan.values=new int32[count];if(plan.values==null){delete plan;return null;}
+    int32[] order=plan.values;int32 index=0;
+    while(index<count){order[index]=first+index;index++;}
+    index=count/2-1;while(index>=0){KrtArtifactAssemblyRelocationSift(object,order,index,count);index--;}
+    index=count-1;while(index>0){int32 temporary=order[0];order[0]=order[index];order[index]=temporary;
+        KrtArtifactAssemblyRelocationSift(object,order,0,index);index--;}
+    int32 end=0;index=0;
+    while(index<count){int32 row=order[index]*16;int32 offset=KrtArtifactWord(object.text_relocation_bytes,row);
+        int32 width=KrtArtifactAssemblyRelocationWidth(KrtArtifactWord(object.text_relocation_bytes,row+8));
+        int32 symbol=KrtArtifactWord(object.text_relocation_bytes,row+4);
+        if(width==0||offset<end||offset>size||width>size-offset||symbol<0||symbol>=object.symbol_count){delete order;delete plan;return null;}
+        end=offset+width;index++;
+    }
+    return plan;
+}
+
+bool KrtArtifactAssemblyRelocation(KrtKroObject object,int64 descriptor,int32 record) {
+    int32 row=record*16;int32 kind=KrtArtifactWord(object.text_relocation_bytes,row+8);
+    int64 name=KrtArtifactSymbol(object,KrtArtifactWord(object.text_relocation_bytes,row+4));
+    if(!KrtArtifactText(descriptor,kind==1?".quad ":".long ")||!KrtArtifactAssemblyQuoted(descriptor,name)){return false;}
+    int32 addend=KrtArtifactWord(object.text_relocation_bytes,row+12);
+    if(addend!=0&&(!KrtArtifactText(descriptor," + ")||!KrtArtifactAssemblyNumber(descriptor,addend))){return false;}
+    if(kind==3&&!KrtArtifactText(descriptor," - . - 4")){return false;}
+    return KrtArtifactText(descriptor,"\n");
+}
+
+bool KrtArtifactAssemblySection(KrtKroObject object,int64 descriptor,int32 section,int32 size,int32 first,int32 count) {
+    if(size<0||count<0||first<0||first>object.total_reloc_count||count>object.total_reloc_count-first){return false;}
+    string header=section==1?".section .text\n.balign 16\n":(section==2?".section .rodata\n.balign 8\n":".section .data\n.balign 16\n");
+    if(!KrtArtifactText(descriptor,header)||!KrtArtifactText(descriptor,KrtArtifactAssemblyBase(section))||!KrtArtifactText(descriptor,":\n")){return false;}
+    if(size==0){return count==0;}
+    if((section==1&&object.text_words==null)||(section==2&&object.rodata_bytes==null)||(section==3&&object.data_bytes==null)){return false;}
+    if(count>0&&object.text_relocation_bytes==null){return false;}
+    KrtArtifactAssemblyOrder plan=KrtArtifactAssemblyRelocations(object,first,count,size);if(plan==null){return false;}
+    int32[] order=plan.values;
+    bool ok=true;int32 position=0;int32 cursor=0;
+    unsafe(using krt.mem;){byte* line=stackalloc byte[128];byte* digits=(byte*)(int64)"0123456789abcdef";
+        while(position<size&&ok){
+            int32 next=cursor<count?KrtArtifactWord(object.text_relocation_bytes,order[cursor]*16):size;
+            if(position==next){int32 record=order[cursor];ok=KrtArtifactAssemblyRelocation(object,descriptor,record);
+                position+=KrtArtifactAssemblyRelocationWidth(KrtArtifactWord(object.text_relocation_bytes,record*16+8));cursor++;continue;}
+            line[0]=46;line[1]=98;line[2]=121;line[3]=116;line[4]=101;line[5]=32;int32 length=6;int32 bytes=0;
+            while(position<next&&bytes<16){if(bytes>0){line[length]=44;length++;}
+                int32 value=section==1?(object.text_words[position/4]>>((position%4)*8))&255:
+                    (int32)(section==2?object.rodata_bytes[position]:object.data_bytes[position]);
+                line[length]=48;line[length+1]=120;line[length+2]=digits[value/16];line[length+3]=digits[value%16];length+=4;position++;bytes++;}
+            line[length]=10;ok=KrtDriverWriteAll(descriptor,(int64)line,length+1);
+        }
+    }
+    delete order;delete plan;return ok&&cursor==count;
+}
+
+bool KrtArtifactAssemblySymbols(KrtKroObject object,int64 descriptor) {
+    if(object.symbol_count==0){return true;}if(object.symbol_bytes==null||object.string_bytes==null){return false;}
+    int32 index=0;
+    while(index<object.symbol_count){int32 row=index*32;int64 name=KrtArtifactSymbol(object,index);
+        int32 value=KrtArtifactWord(object.symbol_bytes,row+4);int32 size=KrtArtifactWord(object.symbol_bytes,row+8);
+        int32 section=KrtArtifactWord(object.symbol_bytes,row+12);int32 binding=KrtArtifactWord(object.symbol_bytes,row+16);
+        int32 kind=KrtArtifactWord(object.symbol_bytes,row+20);int32 visibility=KrtArtifactWord(object.symbol_bytes,row+24);
+        if(name==0||KrtDriverStringLength(name)==0||section<0||section>4||binding<0||binding>2||kind<0||kind>3||size<0){return false;}
+        if(kind==3){
+            if(section!=0||value<0||(value>0&&(value&(value-1))!=0)){return false;}
+            int32 alignment=value==0?1:value;
+            // Weak COMMON requires max-size/alignment coalescence across
+            // inputs. GNU as cannot encode it; weak BSS has different linkage.
+            if(binding==2){return false;}
+            if(binding==0&&(!KrtArtifactText(descriptor,".local ")||!KrtArtifactAssemblyQuoted(descriptor,name)||!KrtArtifactText(descriptor,"\n"))){return false;}
+            if(!KrtArtifactText(descriptor,".comm ")||!KrtArtifactAssemblyQuoted(descriptor,name)||!KrtArtifactText(descriptor,",")||!KrtArtifactAssemblyNumber(descriptor,size)||
+                !KrtArtifactText(descriptor,",")||!KrtArtifactAssemblyNumber(descriptor,alignment)||!KrtArtifactText(descriptor,"\n")){return false;}
+        }else{
+            if(binding!=0&&(!KrtArtifactText(descriptor,binding==2?".weak ":".global ")||!KrtArtifactAssemblyQuoted(descriptor,name)||!KrtArtifactText(descriptor,"\n"))){return false;}
+            if(section!=0){int32 limit=section==1?object.text_size:(section==2?object.rodata_size:(section==3?object.data_size:object.bss_size));
+                if(value<0||value>limit||size>limit-value){return false;}
+                if(!KrtArtifactText(descriptor,".set ")||!KrtArtifactAssemblyQuoted(descriptor,name)||!KrtArtifactText(descriptor,",")||!KrtArtifactText(descriptor,KrtArtifactAssemblyBase(section))||
+                    !KrtArtifactText(descriptor," + ")||!KrtArtifactAssemblyNumber(descriptor,value)||!KrtArtifactText(descriptor,"\n")){return false;}
+            }
+        }
+        if(kind==1||kind==2||kind==3){if(!KrtArtifactText(descriptor,".type ")||!KrtArtifactAssemblyQuoted(descriptor,name)||!KrtArtifactText(descriptor,kind==1?",@function\n":",@object\n")){return false;}}
+        if(section!=0||kind==3){if(!KrtArtifactText(descriptor,".size ")||!KrtArtifactAssemblyQuoted(descriptor,name)||!KrtArtifactText(descriptor,",")||!KrtArtifactAssemblyNumber(descriptor,size)||!KrtArtifactText(descriptor,"\n")){return false;}}
+        if(visibility==1&&(!KrtArtifactText(descriptor,".hidden ")||!KrtArtifactAssemblyQuoted(descriptor,name)||!KrtArtifactText(descriptor,"\n"))){return false;}
+        index++;
+    }
+    return true;
+}
+
+int64 KrtDriverPositiveDecimal(int64 value) {
+    int64 length=KrtDriverStringLength(value);if(length<1||length>10){return 0;}
+    int64 result=0;
+    unsafe(using krt.mem;){byte* digits=(byte*)value;int64 index=0;
+        while(index<length){if(digits[index]<48||digits[index]>57){return 0;}result=result*10+(int64)digits[index]-48;index++;}
+    }return result;
+}
+
+// Source dependencies are compiled implementations, while explicit CLI roots
+// retain strong ownership. Binary interface sources remain imports and use the
+// existing imported/generic emission rules.
+bool KrtModulesSourceDependency(int64 position){
+    KrtSourceFile file=KrtSourcesOriginFile(position);
+    return file!=null&&!file.imported_metadata&&!file.explicit_source;
+}
+
+int32 KrtModulesSourceProtocol(int64 position){
+    if(KrtDriverActiveBundle==null){return 0;}KrtSourceFile file=KrtDriverActiveBundle.files;
+    while(file!=null){if(position>=file.start&&position<file.start+file.length){return file.metadata_protocol;}file=file.order_next;}return 0;
+}
+
+KrtDriverPath KrtDriverWorkerArguments(KrtDriverOptions options){
+    KrtDriverPath arguments=null;
+    arguments=KrtDriverAppend(arguments,(int64)"--compile-worker");
+    if(options.compat_rekrtc){arguments=KrtDriverAppend(arguments,(int64)"--compat-rekrtc");}
+    arguments=KrtDriverAppend(arguments,(int64)"-c");
+    if(options.project_context!=0){
+        arguments=KrtDriverAppend(arguments,(int64)"--project-context");arguments=KrtDriverAppend(arguments,options.project_context);
+        arguments=KrtDriverAppend(arguments,(int64)"--project-authority");arguments=KrtDriverAppend(arguments,options.project_authority);
+    }
+    arguments=KrtDriverAppend(arguments,KrtDriverConcat((int64)"-O",KrtDriverNumber(options.optimization)));
+    arguments=KrtDriverAppend(arguments,(int64)"--platform");
+    arguments=KrtDriverAppend(arguments,options.platform==1?(int64)"windows-x64":(options.platform==2?(int64)"minios-x64":(int64)"linux-x64"));
+    arguments=KrtDriverAppend(arguments,(int64)"--linker");arguments=KrtDriverAppend(arguments,options.linker);
+    arguments=KrtDriverAppend(arguments,(int64)"--source-limit");arguments=KrtDriverAppend(arguments,KrtDriverNumber(options.source_limit));
+    arguments=KrtDriverAppend(arguments,(int64)"--diagnostic-limit");arguments=KrtDriverAppend(arguments,KrtDriverNumber(options.diagnostic_limit));
+    if(options.debug){arguments=KrtDriverAppend(arguments,(int64)"--debug");}
+    KrtDriverPath include=options.includes;
+    while(include!=null){arguments=KrtDriverAppend(arguments,(int64)"-I");arguments=KrtDriverAppend(arguments,include.value);include=include.next;}
+    arguments=KrtDriverAppend(arguments,(int64)"-I");arguments=KrtDriverAppend(arguments,options.library_root);
+    arguments=KrtDriverAppend(arguments,(int64)"-o");arguments=KrtDriverAppend(arguments,options.output);
+    arguments=KrtSourcesIdentityArguments(arguments);
+    arguments=KrtDriverAppend(arguments,(int64)"--");
+    KrtDriverPath input=options.sources;
+    while(input!=null){arguments=KrtDriverAppend(arguments,input.value);input=input.next;}
+    input=options.objects;
+    while(input!=null){arguments=KrtDriverAppend(arguments,input.value);input=input.next;}
+    return arguments;
+}
+
+// Header lookahead shares the parser grammar but owns its fork; source graph
+// indexing never binds, executes, or mutates a function body.
+KrtParser KrtSourcesParser(KrtLexer lexer, KrtToken token) {
+    KrtParser parser = new KrtParser(); parser.lexer = lexer; parser.token = token;
+    parser.error_start = -1; return parser;
+}
+
+KrtAstNode KrtSourcesFunctionParameters(KrtLexer lexer, KrtToken token) {
+    KrtParser parser = KrtSourcesParser(lexer,token);
+    try {
+        KrtParser probe = KrtParserFork(parser);
+        try {
+            while (KrtParserModifierFlag(probe) != 0) {
+                if (KrtParserIsWord(probe,"extern")) { KrtParserParseForeignSpec(probe); }
+                else { KrtLexerNext(probe.lexer,probe.token); }
+            }
+            if (KrtParserFunctionKeyword(probe)) { KrtLexerNext(probe.lexer,probe.token); }
+            else if (KrtParserParseType(probe) == null) { return null; }
+            if (probe.errors != 0 || !KrtTokenCanName(probe.token.kind)) { return null; }
+            KrtLexerNext(probe.lexer,probe.token);
+            KrtAstNode parameters = KrtParserTypeParameters(probe);
+            if (probe.errors != 0 || !KrtParserTokenText(probe,40)) { return null; }
+            return parameters;
+        } finally { KrtParserReleaseFork(probe); }
+    } finally { delete parser; }
+}
+
+bool KrtSourcesTypeParameter(KrtSourceFile file, KrtSourceScope scope, int64 name) {
+    while (scope != null) {
+        KrtAstNode parameter = scope.generic_parameters;
+        while (parameter != null) {
+            int64 spelling = KrtDriverCopyString(file.original+parameter.name_start,parameter.name_length);
+            if (KrtDriverStringEqual(spelling,name)) { return true; }
+            parameter = parameter.next;
+        }
+        scope = scope.parent;
+    }
+    return false;
+}
+
+bool KrtSourcesWithinTypeScope(KrtSourceScope scope) {
+    while (scope != null) { if (scope.type_scope) { return true; } scope = scope.parent; }
+    return false;
+}
+
+KrtSourceDirective KrtSourcesDirectiveAt(int64 position) {
+    if (KrtDriverActiveBundle == null) { return null; }
+    KrtSourceFile file = KrtDriverActiveBundle.files;
+    while (file != null) {
+        if (position >= file.start && position < file.start + file.length) {
+            KrtSourceDirective directive = file.directives;
+            while (directive != null) {
+                if (position == file.start + directive.position) { return directive; }
+                directive = directive.next;
+            }
+            return null;
+        }
+        file = file.order_next;
+    }
+    return null;
+}
+
+bool KrtSourcesDeferredAlias(int64 position) {
+    KrtSourceDirective directive = KrtSourcesDirectiveAt(position);
+    return directive != null && directive.deferred_type_alias;
+}
+
+bool KrtSourcesDeclaredName(KrtSourceBundle bundle, KrtSourceDirective directive) {
+    if (directive.lexical_type_alias) { return true; }
+    int64 scope = directive.source_scope;
+    if (scope <= 0) { scope = (int64)""; }
+    while (true) {
+        if (KrtSourcesHasName(bundle,KrtSourcesQualifiedName(scope,directive.name))) { return true; }
+        int64 length = KrtDriverStringLength(scope);
+        if (length == 0) { return false; }
+        int64 separator = -1;
+        unsafe(using krt.mem;) {
+            byte* text = (byte*)scope; int64 index = 0;
+            while (index < length) { if (text[index] == 46) { separator = index; } index++; }
+        }
+        scope = separator < 0 ? (int64)"" : KrtDriverCopyString(scope,separator);
+    }
 }

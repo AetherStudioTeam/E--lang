@@ -1,0 +1,275 @@
+// The public object API validates through the complete native pipeline first.
+// These predicates only prove that a bound program has a legacy encoding.
+bool KrtKroCompactScalar(KrtAstNode node) {
+    return node != null && node.native_width > 0 && node.native_width <= 8 &&
+        node.native_float == 0 && !node.native_wide && !node.native_ref &&
+        !node.native_aggregate && node.native_type == null && !node.native_array &&
+        node.native_pointer_depth == 0 && !node.native_nullable && !node.native_string &&
+        node.native_function_pointer == null;
+}
+
+bool KrtKroCompactInt32(KrtAstNode node) {
+    return KrtKroCompactScalar(node) && node.native_width == 4 && node.native_bits == 32 &&
+        !node.native_unsigned && !node.native_boolean && !node.native_character;
+}
+
+bool KrtKroCompactFunction(KrtAstNode node) {
+    return KrtKroCompactInt32(node) && node.kind == KrtAstKind.Function && node.native_bound &&
+        node.op == 0 && node.native_owner == null && !node.native_imported &&
+        !node.native_runtime_builtin && !node.syntax_foreign_c && !node.syntax_foreign_variadic &&
+        !node.native_abstract && !node.native_virtual && !node.native_override &&
+        node.native_generator == null && node.native_generic_parameters == null &&
+        node.native_generic_origin == null && node.native_type_arguments == null &&
+        !node.native_closure_function && !node.native_closure_lowering && node.native_captures == null &&
+        (node.syntax_modifiers & 10052) == 0;
+}
+
+bool KrtKroCompactEnvironment(KrtNativeModule module, KrtAstNode entry, KrtAstNode callee) {
+    if (module == null || module.ast == null || KrtDriverPlatformTarget != 0 ||
+        KrtDriverDebug || KrtDriverProjectContext != 0) { return false; }
+    // Runtime records are independent of a scalar program that cannot access
+    // memory. User storage and initialization always retain the complete object.
+    KrtNativeGlobalEntry global = module.ast.native_globals == null ? null : module.ast.native_globals.first;
+    while (global != null) {
+        if (!global.module_guard && (global.declaration == null || !global.declaration.native_runtime_builtin)) { return false; }
+        global = global.next;
+    }
+    KrtAstNode declaration = module.function_ast;
+    while (declaration != null) {
+        if (!declaration.native_runtime_builtin &&
+            (declaration.native_imported || (declaration.syntax_modifiers & 9220) != 0 || declaration.syntax_foreign_c ||
+             ((declaration.syntax_modifiers & 1) != 0 && declaration != entry && declaration != callee))) { return false; }
+        declaration = declaration.next;
+    }
+    declaration = module.ast.declarations;
+    while (declaration != null) {
+        if (!declaration.native_runtime_builtin &&
+            (declaration.native_imported || (declaration.syntax_modifiers & 9221) != 0)) { return false; }
+        declaration = declaration.next;
+    }
+    return true;
+}
+
+bool KrtKroCompactLocal(KrtAstNode node, KrtAstNode unit) {
+    if (node == null || node.kind != KrtAstKind.Identifier || !KrtKroCompactInt32(node)) { return false; }
+    KrtAstNode declaration = node.native_variable;
+    return declaration != null && declaration.kind == KrtAstKind.Variable &&
+        declaration.native_lexical_function == unit && KrtKroCompactInt32(declaration) &&
+        declaration.local_slot >= 0 && declaration.native_global == 0 &&
+        !declaration.native_capture_boxed && !declaration.native_stack_borrow &&
+        node.local_slot == declaration.local_slot && !node.native_capture_boxed && node.native_global == 0;
+}
+
+bool KrtKroCompactExpression(KrtAstNode node, KrtAstNode unit) {
+    if (!KrtKroCompactScalar(node)) { return false; }
+    if (node.kind == KrtAstKind.Integer || node.kind == KrtAstKind.Boolean) { return true; }
+    if (node.kind == KrtAstKind.Identifier) { return KrtKroCompactLocal(node,unit); }
+    if (node.kind == KrtAstKind.Cast) { return KrtKroCompactExpression(node.left,unit); }
+    if (node.kind == KrtAstKind.Unary) {
+        return (node.op == 43 || node.op == 45 || node.op == 126 || node.op == 33) &&
+            KrtKroCompactExpression(node.left,unit);
+    }
+    if (node.kind == KrtAstKind.Ternary) {
+        return KrtKroCompactExpression(node.left,unit) && KrtKroCompactExpression(node.right,unit) &&
+            KrtKroCompactExpression(node.alternate,unit);
+    }
+    if (node.kind != KrtAstKind.Binary ||
+        !(node.op == 43 || node.op == 45 || node.op == 42 || node.op == 47 || node.op == 37 ||
+          node.op == 38 || node.op == 124 || node.op == 94 || node.op == 106 || node.op == 107 ||
+          node.op == 61 || node.op == 101 || node.op == 60 || node.op == 62 || node.op == 102 ||
+          node.op == 103 || node.op == 104 || node.op == 105)) { return false; }
+    return KrtKroCompactExpression(node.left,unit) && KrtKroCompactExpression(node.right,unit);
+}
+
+bool KrtKroCompactReturnBlock(KrtAstNode block, KrtAstNode unit) {
+    return block != null && block.kind == KrtAstKind.Block && block.child_count == 1 &&
+        block.left != null && block.left.next == null && block.left.kind == KrtAstKind.Return &&
+        KrtKroCompactExpression(block.left.left,unit);
+}
+
+bool KrtKroCompactBody(KrtAstNode unit) {
+    KrtAstNode block = unit.left;
+    if (block == null || block.kind != KrtAstKind.Block || block.child_count <= 0) { return false; }
+    int32 count = 0; KrtAstNode statement = block.left;
+    while (statement != null) {
+        if (statement.kind == KrtAstKind.Variable) {
+            if (!KrtKroCompactInt32(statement) || statement.native_lexical_function != unit ||
+                statement.local_slot < 0 || statement.native_global != 0 || statement.native_capture_boxed ||
+                !KrtKroCompactExpression(statement.left,unit)) { return false; }
+        } else if (statement.kind == KrtAstKind.Assign) {
+            if (!KrtKroCompactLocal(statement.left,unit) ||
+                !KrtKroCompactExpression(statement.right,unit)) { return false; }
+        } else if (statement.kind == KrtAstKind.Return) {
+            if (statement.next != null || !KrtKroCompactExpression(statement.left,unit)) { return false; }
+        } else if (statement.kind == KrtAstKind.If) {
+            // The legacy evaluator consumes a straight prefix and one terminal
+            // branch. Nested declarations or assignments keep full SSA output.
+            if (statement.next != null || !KrtKroCompactExpression(statement.left,unit) ||
+                !KrtKroCompactReturnBlock(statement.right,unit) ||
+                !KrtKroCompactReturnBlock(statement.alternate,unit)) { return false; }
+        } else { return false; }
+        count = count + 1; statement = statement.next;
+    }
+    return count == block.child_count;
+}
+
+KrtAstNode KrtKroCompactSingleReturn(KrtAstNode unit) {
+    KrtAstNode block = unit.left;
+    if (block == null || block.kind != KrtAstKind.Block || block.child_count != 1 || block.left == null ||
+        block.left.next != null || block.left.kind != KrtAstKind.Return) { return null; }
+    return block.left.left;
+}
+
+void KrtKroCompactCallHeader(KrtKroObject output, int32 size, int32 entry) {
+    output.magic=5198411; output.version=2; output.architecture=34404;
+    output.entry_point=entry; output.text_size=size; output.symbol_count=2; output.strtab_size=13;
+}
+
+bool KrtKroCompactCall(KrtAstNode main_function, KrtKroObject output) {
+    KrtAstNode call = KrtKroCompactSingleReturn(main_function);
+    if (call == null || call.kind != KrtAstKind.Call || !KrtKroCompactInt32(call) ||
+        call.op != 0 || call.left == null || call.left.kind != KrtAstKind.Identifier || call.native_target == null) { return false; }
+    KrtAstNode helper = call.native_target;
+    if (!KrtKroCompactFunction(helper) || helper == main_function ||
+        helper.parameter_count < 0 || helper.parameter_count > 2 ||
+        call.parameter_count != helper.parameter_count) { return false; }
+    KrtAstNode returned = KrtKroCompactSingleReturn(helper);
+    if (returned == null) { return false; }
+    if (helper.parameter_count == 0) {
+        int64 immediate=0;
+        if (call.right != null || helper.declarations != null || !KrtKroCompactExpression(returned,helper) ||
+            !KrtIrTryEvaluateConstant(returned,ref immediate) || immediate < -2147483648 || immediate > 2147483647) { return false; }
+        KrtKroCompactCallHeader(output,20,6);
+        output.text_word0=184|((int32)(immediate&255)<<8)|((int32)((immediate>>8)&255)<<16)|((int32)((immediate>>16)&255)<<24);
+        output.text_word1=(int32)((immediate>>24)&255)|(195<<8)|(232<<16)|(245<<24);
+        output.text_word2=255|(255<<8)|(255<<16)|(137<<24);
+        output.text_word3=199|(184<<8)|(60<<16); output.text_word4=(15<<16)|(5<<24);
+        return KrtKroObjectIsValid(output);
+    }
+    // A parameter's declaration identity, rather than its spelling or slot
+    // alone, proves which System V argument register contains the result.
+    if (returned.kind != KrtAstKind.Identifier || !KrtKroCompactInt32(returned)) { return false; }
+    KrtAstNode parameter=helper.declarations; KrtAstNode argument=call.right;
+    int32 index=0; int32 selected=-1; int64 first=0; int64 second=0;
+    while (index < helper.parameter_count) {
+        if (!KrtKroCompactInt32(parameter) || parameter.native_lexical_function != helper ||
+            parameter.local_slot != -2-index || parameter.native_capture_boxed ||
+            argument == null || argument.kind != KrtAstKind.Integer || !KrtKroCompactInt32(argument) ||
+            argument.native_argument_index != index || argument.syntax_argument_name_length != 0 ||
+            argument.value < -2147483648 || argument.value > 2147483647) { return false; }
+        if (returned.native_variable == parameter && returned.local_slot == parameter.local_slot) { selected=index; }
+        if (index == 0) { first=argument.value; } else { second=argument.value; }
+        parameter=parameter.next; argument=argument.next; index=index+1;
+    }
+    if (parameter != null || argument != null || selected < 0 || returned.native_capture_boxed) { return false; }
+    if (helper.parameter_count == 1) {
+        KrtKroCompactCallHeader(output,22,3);
+        output.text_word0=139|(199<<8)|(195<<16)|(191<<24);
+        output.text_word1=(int32)(first&255)|((int32)((first>>8)&255)<<8)|((int32)((first>>16)&255)<<16)|((int32)((first>>24)&255)<<24);
+        output.text_word2=232|(243<<8)|(255<<16)|(255<<24);
+        output.text_word3=255|(137<<8)|(199<<16)|(184<<24);
+        output.text_word4=60; output.text_word5=15|(5<<8);
+    } else {
+        KrtKroCompactCallHeader(output,27,3);
+        output.text_word0=137|((selected==0?248:240)<<8)|(195<<16)|(191<<24);
+        output.text_word1=(int32)(first&255)|((int32)((first>>8)&255)<<8)|((int32)((first>>16)&255)<<16)|((int32)((first>>24)&255)<<24);
+        output.text_word2=190|((int32)(second&255)<<8)|((int32)((second>>8)&255)<<16)|((int32)((second>>16)&255)<<24);
+        output.text_word3=(int32)((second>>24)&255)|(232<<8)|(238<<16)|(255<<24);
+        output.text_word4=255|(255<<8)|(137<<16)|(199<<24);
+        output.text_word5=184|(60<<8); output.text_word6=(15<<8)|(5<<16);
+    }
+    return KrtKroObjectIsValid(output);
+}
+
+// The code offsets stay compact; symbol identities and bindings use the same
+// declarations and mangling rules as the complete native object pipeline.
+bool KrtKroCompactSymbols(KrtKroObject output, KrtLinkName name, bool exported) {
+    if (output == null || name == null || !name.valid || name.length <= 0 || name.length > 8192 ||
+        output.symbol_count != 2 || output.entry_point <= 0 || output.entry_point >= output.text_size) { return false; }
+    output.symbol_bytes=new byte[64]; output.strtab_size=name.length+7;
+    output.string_bytes=new byte[output.strtab_size];
+    KrtKroLibrarySymbol(output,0,1,0,output.entry_point,1);
+    KrtKroLibraryWord(output.symbol_bytes,16,exported?1:0);
+    KrtKroLibrarySymbol(output,1,name.length+2,output.entry_point,output.text_size-output.entry_point,1);
+    int32 index=0;
+    while (index < name.length) { output.string_bytes[index+1]=name.bytes[index]; index=index+1; }
+    output.string_bytes[name.length+2]=109; output.string_bytes[name.length+3]=97;
+    output.string_bytes[name.length+4]=105; output.string_bytes[name.length+5]=110;
+    return KrtKroObjectIsValid(output);
+}
+
+bool KrtKroEmitBoundCompact(KrtNativeModule module, KrtKroObject output) {
+    // Compact encodings hardcode Linux `mov eax,60; syscall` exits. Other
+    // programs must use the full native path, which already calls PlatformExit.
+    if (KrtDriverPlatformTarget!=0) { return false; }
+    if (output == null || module == null || module.entry < 0) { return false; }
+    KrtAstNode main_function=module.function_ast;
+    while (main_function != null && main_function.value != module.entry) { main_function=main_function.next; }
+    if (!KrtKroCompactFunction(main_function) || main_function.parameter_count != 0) { return false; }
+    KrtAbiSignature main_signature=KrtAbiFunction(main_function,module.ast,module.source,true);
+    if (!KrtKroLibraryPublicDefinition(main_function,main_signature) || main_signature.weak) { return false; }
+    KrtAstNode call=KrtKroCompactSingleReturn(main_function);
+    KrtAstNode helper=call!=null&&call.kind==KrtAstKind.Call?call.native_target:null;
+    if (!KrtKroCompactEnvironment(module,main_function,helper)) { return false; }
+    if (KrtKroCompactCall(main_function,output)) {
+        KrtAbiSignature signature=KrtAbiFunction(helper,module.ast,module.source,true);
+        if (!signature.supported || !signature.contract.ok || signature.uses_struct || signature.weak) { return false; }
+        bool exported=KrtKroLibraryPublicDefinition(helper,signature);
+        KrtLinkName name=KrtNativeFunctionLinkNameLegacy(helper,module.ast,module.source,true);
+        if (!exported) {
+            if (helper.value < 0 || helper.value >= module.function_count) { return false; }
+            KrtLinkText(name,"$local"); KrtLinkNumber(name,(int32)helper.value);
+        }
+        return KrtKroCompactSymbols(output,name,exported);
+    }
+    if (!KrtKroCompactBody(main_function)) { return false; }
+    KrtIrFunction ir=new KrtIrFunction();
+    bool result=KrtIrLowerReturnFunction(main_function,ir)&&KrtKroEmitIrFunction(ir,output);
+    delete ir; return result;
+}
+
+// Object publication includes compiler-owned metadata as well as file sections.
+// All arrays are ordinary managed references; no partial output is exposed.
+void KrtKroPublishObject(KrtKroObject source, KrtKroObject target) {
+    target.magic=source.magic;
+    target.version=source.version;
+    target.text_size=source.text_size;
+    target.rodata_size=source.rodata_size;
+    target.data_size=source.data_size;
+    target.bss_size=source.bss_size;
+    target.symbol_count=source.symbol_count;
+    target.relocation_count=source.relocation_count;
+    target.text_word0=source.text_word0;
+    target.text_word1=source.text_word1;
+    target.text_word2=source.text_word2;
+    target.text_word3=source.text_word3;
+    target.text_word4=source.text_word4;
+    target.text_word5=source.text_word5;
+    target.text_word6=source.text_word6;
+    target.text_word7=source.text_word7;
+    target.text_words=source.text_words;
+    target.text_word_count=source.text_word_count;
+    target.architecture=source.architecture;
+    target.entry_point=source.entry_point;
+    target.text_reloc_count=source.text_reloc_count;
+    target.rodata_reloc_count=source.rodata_reloc_count;
+    target.data_reloc_count=source.data_reloc_count;
+    target.bss_align=source.bss_align;
+    target.total_reloc_count=source.total_reloc_count;
+    target.strtab_size=source.strtab_size;
+    target.entry_symbol_value=source.entry_symbol_value;
+    target.rodata_bytes=source.rodata_bytes;
+    target.data_bytes=source.data_bytes;
+    target.symbol_bytes=source.symbol_bytes;
+    target.string_bytes=source.string_bytes;
+    target.text_relocation_bytes=source.text_relocation_bytes;
+    target.native_wide_base=source.native_wide_base;
+    target.native_wide_cursor=source.native_wide_cursor;
+    target.native_wide_limit=source.native_wide_limit;
+    target.native_stack_arg_capacity=source.native_stack_arg_capacity;
+    target.native_platform_module=source.native_platform_module;
+    target.native_platform_patch_offsets=source.native_platform_patch_offsets;
+    target.native_platform_patch_targets=source.native_platform_patch_targets;
+    target.native_platform_patch_count=source.native_platform_patch_count;
+    target.native_platform_patch_capacity=source.native_platform_patch_capacity;
+}

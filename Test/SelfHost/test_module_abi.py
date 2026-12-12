@@ -9,6 +9,7 @@ from Test.SelfHost.test_native_linking import read_object
 from Test.SelfHost.test_native_optimizer import NativeCompilerFixture
 from Test.SelfHost.test_native_optimizer import LINKER, ROOT
 from Test.SelfHost import test_struct_linkage as _struct_linkage
+from Test.SelfHost import test_language_completion as _language_completion
 
 
 class ModuleAbiTests(NativeCompilerFixture):
@@ -17,6 +18,34 @@ class ModuleAbiTests(NativeCompilerFixture):
     execute_objects = _struct_linkage.StructLinkageTests.execute_objects
     reject_objects = _struct_linkage.StructLinkageTests.reject_objects
     reject_object_set = _struct_linkage.StructLinkageTests.reject_object_set
+
+    def test_completed_initializer_returns_before_allocating_its_frame(self):
+        source = '''static int32 calls;
+struct Packet{public int64 values[257];}
+Packet Seed(){calls++;Packet value=default(Packet);value.values[0]=19;value.values[256]=23;return value;}
+public static Packet saved=Seed();
+int64 Read(){return saved.values[0]+saved.values[256];}
+int32 main(){int64 total=0;for(int32 index=0;index<1000;index++){total+=Read();}
+return total==42000&&calls==1&&saved.values[0]==19&&saved.values[256]==23?0:1;}
+'''
+        _language_completion.LanguageCompletionTests.execute_targets(
+            self, source, 'initializer-complete-before-frame')
+        for level in (2, 3):
+            self.compile(source, level)
+            path = self.work / f'program-o{level}.kro'
+            _, symbols, relocations = read_object(path)
+            initializers = [record for name, record in symbols
+                            if name.startswith('_KRTL3$') and record[3] == 1 and record[2] > 3]
+            self.assertTrue(initializers, symbols)
+            contents = path.read_bytes()
+            for record in initializers:
+                start = record[1]
+                prefix = contents[64 + start:64 + start + 18]
+                self.assertEqual(prefix[:3], bytes.fromhex('488d05'), prefix.hex())
+                self.assertEqual(prefix[7:], bytes.fromhex('505848833802750331c0c3'), prefix.hex())
+                matches = [item for item in relocations if item[0] == start + 3]
+                self.assertEqual(len(matches), 1, relocations)
+                self.assertEqual(symbols[matches[0][1]][0], '_KRT_MODULE_INIT_GUARD')
 
     def execute_module_set(self, objects, level):
         for order, ordered in enumerate(itertools.permutations(objects)):
@@ -190,7 +219,7 @@ int32 main(){Counter item=Create(7);Readable readable=item;
             self.assertTrue(client.is_file())
             self.execute_objects(library, client, level)
 
-    def test_class_and_interface_symbols_have_abi3_exact_contracts(self):
+    def test_class_and_interface_symbols_have_exact_versioned_contracts(self):
         source = '''namespace Api;
 public interface Readable{int32 Read();}
 public class Counter:Readable{public int32 value;public int32 Read(){return value;}}
@@ -200,11 +229,12 @@ int32 Read(Readable item){return item.Read();}
         for level in range(4):
             library = self.object('named-symbols', source, level)
             names = {name for name, _ in read_object(library)[1]}
-            self.assertIn('_KRT_ABI3_MANIFEST', names)
+            self.assertIn('_KRT_ABI4_MANIFEST', names)
             self.assertIn('_KRT_ABI3_TYPES', names)
             self.assertIn('_KRT_MODULE3_METADATA', names)
             self.assertTrue(any(name.startswith('_KRT3$Api.Create$') for name in names))
-            self.assertTrue(any(name.startswith('_KRTD3$') for name in names))
+            self.assertTrue(any(name.startswith('_KRT4$Api.Counter.Read$') for name in names))
+            self.assertTrue(any(name.startswith('_KRTD4$') for name in names))
 
     def test_imported_static_state_and_closed_generic_storage_are_shared_once(self):
         provider = '''namespace Storage;
@@ -444,13 +474,13 @@ Pair a=first.Read();Pair b=second.Read();delete first;delete second;return a.fir
             output=folder/'Program.kro';result=self.invoke(path,first,second,f'-O{level}','-c','-o',output)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr);self.execute_module_set((first,second,output),level)
 
-    def test_malformed_abi3_and_metadata_reject_without_replacing_outputs(self):
+    def test_malformed_abi_and_metadata_reject_without_replacing_outputs(self):
         provider='''namespace Api;public interface Reader{int32 Read();}
 public class Value:Reader{public int32 Read(){return 7;}}Reader Create(){return new Value();}'''
         for level in range(4):
             library=self.object('malformed-provider',provider,level)
             original=library.read_bytes();header,symbols,_=read_object(library)
-            for marker,code in (('_KRT_ABI3_MANIFEST','E_ABI_VERSION'),('_KRT_ABI3_TYPES','E_ABI_VERSION'),
+            for marker,code in (('_KRT_ABI4_MANIFEST','E_ABI_VERSION'),('_KRT_ABI3_TYPES','E_ABI_VERSION'),
                                 ('_KRT_MODULE3_METADATA','E_MODULE_METADATA')):
                 record=next(record for name,record in symbols if name==marker)
                 corrupt=bytearray(original);struct.pack_into('<I',corrupt,64+header[4]+record[1]+4,255)
@@ -476,7 +506,7 @@ public class Value:Reader{public int32 Read(){return 7;}}Reader Create(){return 
             self.execute_objects(library, client, level)
             original = library.read_bytes();header, symbols, _ = read_object(library)
             descriptor_index, descriptor = next((index, record) for index, (name, record) in enumerate(symbols)
-                                                 if name.startswith('_KRTD3$') and '5061636b6574' in name)
+                                                 if name.startswith('_KRTD4$') and '5061636b6574' in name)
             self.assertEqual(descriptor[4], 2)
             relocation_base = 64 + sum(header[4:7]) + header[12] * 32
             relocation_index = next(index for index in range(header[8], header[8] + header[9])
@@ -574,6 +604,53 @@ Mixed item=new Mixed();int32 result=item.Check();delete item;return result;}''')
             result = subprocess.run([str(output)], cwd=self.work, env=self.env, capture_output=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_constant_storage_fast_path_omits_unused_services_and_retains_print_initializers(self):
+        def compile_consumer(name, source, level, library):
+            path = self.work / f'{name}-o{level}.krt';path.write_text(source)
+            output = path.with_suffix('.kro')
+            result = self.invoke(path, library, f'-O{level}', '-c', '-o', output)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return output
+
+        cases = (
+            ('literal', 'public static int32 value=42;', 42),
+            ('zero', 'public static int32 value;', 0),
+            ('readonly', 'public const int32 Limit=41;public static int32 value=Limit+1;', 42),
+        )
+        for level in range(4):
+            for name, declarations, expected in cases:
+                with self.subTest(level=level, name=name):
+                    library = self.object('compact-data-' + name, 'namespace CompactData;' + declarations, level)
+                    header, symbols, relocations = read_object(library)
+                    self.assertEqual(header[4], 3)
+                    self.assertEqual(relocations, [])
+                    self.assertNotIn('_KRT_MODULE_INIT_GUARD', [name for name, _ in symbols])
+                    self.assertFalse(any('__KrtManaged' in name or name.startswith('_KRT_RUNTIME4_')
+                                         for name, _ in symbols))
+                    consumer = compile_consumer('compact-consumer-' + name,
+                                           f'using CompactData;int32 main(){{print("READY");return value=={expected}?0:1;}}',
+                                           level, library)
+                    for order, objects in enumerate(((library, consumer), (consumer, library))):
+                        binary = self.work / f'compact-print-{name}-{level}-{order}'
+                        result = self.invoke(*objects, '-o', binary)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        result = subprocess.run([str(binary)], cwd=self.work, env=self.env, capture_output=True, timeout=15)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertEqual(result.stdout, b'READY\n')
+            library = self.object('ordered-print-provider', '''namespace PrintedData;
+public static int32 calls;int32 Seed(){print("SEED");calls++;return 42;}
+public static int32 value=Seed();''', level)
+            self.assertIn('_KRT_MODULE_INIT_GUARD', [name for name, _ in read_object(library)[1]])
+            consumer = compile_consumer('ordered-print-consumer', '''using PrintedData;
+int32 main(){if(value!=42||calls!=1){return 1;}value=99;print("READY");return value==99&&calls==1?0:2;}''',
+                                   level, library)
+            binary = self.work / f'ordered-print-{level}'
+            result = self.invoke(library, consumer, '-o', binary)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            result = subprocess.run([str(binary)], cwd=self.work, env=self.env, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, b'SEED\nREADY\n')
+
     def test_constant_data_modules_export_initialized_aligned_storage_without_assignments(self):
         provider = '''namespace ConstantData;
 public static int30 narrow=(int30)((-3077)*2+1);
@@ -619,6 +696,11 @@ int32 main(){if(narrow!=-6153||!predicate||wide!=(uint128)18446744073709551623||
             self.assertEqual(len(code), len(expected))
             self.assertTrue(all(name.startswith('_KRTL3$') and record[1:3] == (0, 3)
                                 for name, record in code))
+            for name, record in code:
+                self.assertEqual(record[2], 3)
+                self.assertEqual(raw[64 + record[1]:64 + record[1] + record[2]], b'\x31\xc0\xc3')
+                self.assertFalse(any(record[1] <= relocation[0] < record[1] + record[2]
+                                     for relocation in relocations))
             payload = raw[64 + header[4] + header[5]:64 + sum(header[4:7])]
             slots = []
             for field, (width, value) in expected.items():

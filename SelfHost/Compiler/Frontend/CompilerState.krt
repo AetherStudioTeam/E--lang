@@ -11,6 +11,7 @@ class KrtNativeCapture {
     public KrtNativeCapture release_next;
     public bool destroy_mark;
 }
+
 class KrtNativeCellOwner {
     public KrtAstNode declaration;
     public KrtNativeCellOwner next;
@@ -26,11 +27,13 @@ class KrtNativeClosureProbeMutation {
     public KrtAstNode snapshot;
     public KrtNativeClosureProbeMutation next;
 }
+
 class KrtNativeClosureProbeState {
     public KrtNativeClosureProbeState previous;
     public KrtNativeClosureProbeMutation mutations;
     public KrtAstNode functions; public KrtAstNode function_tail;
     public KrtAstNode types; public KrtAstNode type_tail;
+    public KrtAstNode tuple_types;
     public KrtAstNode globals; public KrtAstNode global_tail;
     public int32 child_count; public int32 native_locals;
     public int32 native_error; public int32 constraint_depth;
@@ -107,6 +110,7 @@ class KrtNativeFunctionEntry {
     public KrtAstNode declaration;
     public KrtNativeFunctionEntry next;
 }
+
 class KrtNativeFunctionBucket {
     public int64 name_start;
     public int64 name_length;
@@ -114,6 +118,7 @@ class KrtNativeFunctionBucket {
     public KrtNativeFunctionEntry first;
     public KrtNativeFunctionEntry last;
 }
+
 class KrtNativeFunctionIndex {
     public int32 capacity;
     public int32 name_count;
@@ -145,8 +150,6 @@ class KrtNativeModule {
     public KrtNativeRuntimeType[] runtime_buckets;
     public int32 runtime_bucket_count;
     public byte[] runtime_bytes;
-    public KrtAbiBytes runtime_build_bytes;
-    public KrtNativeRuntimeKey[] runtime_build_keys;
     public int32 runtime_length;
     public int64 runtime_pointer;
     public int32[] runtime_offsets;
@@ -157,13 +160,21 @@ class KrtNativeModule {
     public int32[] runtime_code_targets;
     public KrtNativeGeneratorPlan generator;
     public bool generator_raw_emit;
+    public int32[] managed_functions;
+    public KrtForeignCallbackSignature foreign_callbacks;
+    public int32 foreign_callback_count;
+    public KrtForeignCallPlan[] foreign_call_plans;
+    public int32 foreign_call_plan_capacity;
     public KrtSsaModule ssa;
     public int32 capacity;
     public int32 count;
     public int32[] ops;
     public int64[] args;
     public int64[] extra;
+    public int64[] instruction_positions;
+    public int64 current_source_position;
     public int32 function_count;
+    public int32 function_capacity;
     public int32 lower_function_index;
     public int32[] starts;
     public int32[] local_counts;
@@ -184,7 +195,9 @@ class KrtNativeModule {
     public int32 initializer_exception_slot;
     public bool library_mode;
     public int32[] function_offsets;
+    public int32[] instruction_offsets;
     public int32[] function_sizes;
+    public int32[] function_frame_sizes;
     public KrtAstNode function_ast;
     public KrtAstNode external_head;
     public int32 external_count;
@@ -193,8 +206,8 @@ class KrtNativeModule {
     public int32[] external_reloc_offsets;
     public int32[] external_reloc_targets;
     public int32 entry;
+    public bool minios_raw_entry;
     public KrtNativeExceptionFrame exception_frame;
-    public KrtNativeExceptionFrame allocated_exception_frames;
     // Data storage is byte[] so the self-host language does not require an
     // unsafe pointer field on this metadata class.
     public int64 data;
@@ -206,15 +219,21 @@ class KrtNativeModule {
     // Keeping ownership here makes Data instructions safe after the source
     // buffer is released.  Backends may use this field instead of data.
     public byte[] data_storage;
+    public int32 data_capacity;
+    public KrtAbiBytes runtime_build_bytes;
+    public KrtNativeRuntimeKey[] runtime_build_keys;
+    public KrtNativeExceptionFrame allocated_exception_frames;
 }
 
 // Value ids are unique within the module. Phi operands carry their predecessor
 // block ids in phi_predecessors; ordinary operands name dominating definitions.
 class KrtSsaModule {
     public KrtNativeModule source;
+    public int32 function_capacity; public int32 value_capacity;
     public int32 count; public int32 operand_count; public int32 operand_capacity;
     public int32[] ops; public int64[] args; public int64[] extra;
     public int32[] types; public int32[] widths; public bool[] results;
+    public int32[] source_indices;
     public int32[] semantic_types; public int32[] semantic_widths;
     public int32[] operand_starts; public int32[] operand_counts; public int32[] operands;
     public int32[] phi_predecessors; public int32[] uses; public int32[] value_blocks;
@@ -224,6 +243,7 @@ class KrtSsaModule {
     public int32[] block_phis; public int32[] block_phi_counts;
     public int32[] block_functions; public int32[] block_left; public int32[] block_right;
     public bool[] handlers;
+    public KrtSsaReturnRanges integer_returns;
 }
 
 // Handler contexts are compile-time state. Native TryEnter records unwind state.
@@ -258,7 +278,6 @@ class KrtCompilerDiagnostics {
     public int32 limit;
     public KrtDiagnosticStage stage;
 }
-
 
 static KrtCompilerDiagnostics KrtCurrentDiagnostics = null;
 
@@ -306,19 +325,12 @@ void KrtNativeBindingDiagnostic(KrtAstNode module, int64 position) {
     else if (module.native_error == 14) { KrtDiagnostic("E_CAPTURE_BORROW",16,position); }
     else if (module.native_error == 15) { KrtDiagnostic("E_BOXING",8,position); }
     else if (module.native_error == 16) { KrtDiagnostic("E_ITERATOR",10,position); }
+    else if (module.native_error == 17) { KrtDiagnostic("E_ABI_LAYOUT",12,position); }
+    else if (module.native_error == 18) { KrtDiagnostic("E_GENERIC_DEPTH",15,position); }
+    else if (module.native_error == 19) { KrtDiagnostic("E_ASYNC",7,position); }
+    else if (module.native_error == 20) { KrtDiagnostic("E_SCOPED_RUNTIME",16,position); }
     else { KrtDiagnostic("E_LOWER",7,position); }
 }
 
 // Runtime helper source is parsed and compiled by the native compiler when print is used.
-string KrtPrintRuntimeSource() { return "\nnamespace;\nint64 __KrtPrintLength(int64 text){unsafe(using krt.mem;){if(text==0){return 0;}byte* data=(byte*)text;int64 n=0;while(data[n]!=0){n++;}return n;}}\nint64 __KrtPrintAllocate(int64 size){byte[] data=new byte[size];unsafe(using krt.mem;){return (int64)(byte*)data;}}\nint64 __KrtPrintConcat(int64 first,int64 second){int64 a=__KrtPrintLength(first);int64 b=__KrtPrintLength(second);int64 text=__KrtPrintAllocate(a+b+1);unsafe(using krt.mem;){byte* out=(byte*)text;byte* left=(byte*)first;byte* right=(byte*)second;int64 i=0;while(i<a){out[i]=left[i];i++;}i=0;while(i<b){out[a+i]=right[i];i++;}out[a+b]=0;}return text;}\nint64 __KrtPrintUnsigned(uint64 n){int64 text=__KrtPrintAllocate(24);unsafe(using krt.mem;){byte* data=(byte*)text;int32 i=23;data[i]=0;do{i--;data[i]=(byte)(48+n%10);n=n/10;}while(n!=0);return text+i;}}\nint64 __KrtPrintSigned(int64 n){uint64 magnitude=(uint64)n;if(n<0){magnitude=(uint64)(-(n+1))+1;return __KrtPrintConcat((int64)\"-\",__KrtPrintUnsigned(magnitude));}return __KrtPrintUnsigned(magnitude);}\nint64 __KrtPrintWideUnsigned(uint128 n){int64 text=__KrtPrintAllocate(48);unsafe(using krt.mem;){byte* data=(byte*)text;int32 i=47;data[i]=0;do{i--;data[i]=(byte)(48+n%10);n=n/10;}while(n!=0);return text+i;}}\nint64 __KrtPrintWideSigned(int128 n){uint128 magnitude=(uint128)n;if(n<0){magnitude=(uint128)(-(n+1))+1;return __KrtPrintConcat((int64)\"-\",__KrtPrintWideUnsigned(magnitude));}return __KrtPrintWideUnsigned(magnitude);}\nint64 __KrtPrintBoolean(bool value){if(value){return (int64)\"True\";}return (int64)\"False\";}\nint64 __KrtPrintCharacter(char value){int64 text=__KrtPrintAllocate(2);unsafe(using krt.mem;){byte* data=(byte*)text;data[0]=(byte)value;data[1]=0;}return text;}\nvoid __KrtPrintWrite(int64 text){syscall(1,1,text,__KrtPrintLength(text),0,0,0);}\nvoid __KrtPrintLine(){syscall(1,1,(int64)\"\\n\",1,0,0,0);}\n// Exact binary-double to six-significant-digit general format (%g).\n// Decimal rounding uses integer digits and ties to even.\nint64 __KrtPrintFloatBits(int64 bits) {\n    uint64 raw = (uint64)bits; bool negative = (raw >> 63) != 0;\n    int32 exponent_bits = (int32)((raw >> 52) & 2047); uint64 significand = raw & 4503599627370495;\n    int64 result = 0;\n    if (exponent_bits == 2047) {\n        result = (int64)\"inf\"; if (significand != 0) { result = (int64)\"nan\"; }\n        if (negative) { result = __KrtPrintConcat((int64)\"-\",result); } return result;\n    }\n    if (exponent_bits == 0 && significand == 0) { if (negative) { return (int64)\"-0\"; } return (int64)\"0\"; }\n    int32 power = -1074;\n    if (exponent_bits != 0) { significand = significand | 4503599627370496; power = exponent_bits - 1075; }\n    uint32[] limbs = new uint32[128]; int32 count = 1;\n    limbs[0] = (uint32)(significand % 1000000000); uint64 high = significand / 1000000000;\n    if (high != 0) { limbs[1] = (uint32)high; count = 2; }\n    int32 scale = 0; int32 repetitions = power; int32 multiplier = 2;\n    if (power < 0) { scale = -power; repetitions = -power; multiplier = 5; }\n    int32 repeat = 0;\n    while (repeat < repetitions) {\n        uint64 carry = 0; int32 index = 0;\n        while (index < count) {\n            uint64 value = (uint64)limbs[index] * (uint64)multiplier + carry;\n            limbs[index] = (uint32)(value % 1000000000); carry = value / 1000000000; index = index + 1;\n        }\n        if (carry != 0) { if (count >= 128) { return 0; } limbs[count] = (uint32)carry; count = count + 1; }\n        repeat = repeat + 1;\n    }\n    int64 digits = __KrtPrintAllocate((int64)count * 9 + 1); if (digits == 0) { return 0; }\n    int64 first = __KrtPrintSigned(limbs[count - 1]); int64 length = __KrtPrintLength(first);\n    unsafe(using krt.mem;) {\n        byte* output = (byte*)digits; byte* source = (byte*)first; int64 index = 0;\n        while (index < length) { output[index] = source[index]; index = index + 1; }\n        int32 limb = count - 2;\n        while (limb >= 0) {\n            uint32 number = limbs[limb]; int32 place = 8;\n            while (place >= 0) { output[length + place] = (byte)(48 + number % 10); number = number / 10; place = place - 1; }\n            length = length + 9; limb = limb - 1;\n        }\n        output[length] = 0;\n    }\n    int32 exponent = (int32)length - scale - 1; int32 rounded = 0;\n    unsafe(using krt.mem;) {\n        byte* source = (byte*)digits; int32 index = 0;\n        while (index < 6) { rounded = rounded * 10; if (index < length) { rounded = rounded + (int32)source[index] - 48; } index = index + 1; }\n        if (length > 6) {\n            bool remainder = false; index = 7;\n            while (index < length) { if (source[index] != 48) { remainder = true; break; } index = index + 1; }\n            if (source[6] > 53 || (source[6] == 53 && (remainder || (rounded & 1) != 0))) { rounded = rounded + 1; }\n        }\n    }\n    if (rounded == 1000000) { rounded = 100000; exponent = exponent + 1; }\n    int64 significant = __KrtPrintSigned(rounded); int64 significant_length = 6;\n    unsafe(using krt.mem;) { byte* source = (byte*)significant;\n        while (significant_length > 1 && source[significant_length - 1] == 48) { significant_length = significant_length - 1; }\n    }\n    int64 text = __KrtPrintAllocate(48); if (text == 0) { return 0; } int64 position = 0;\n    unsafe(using krt.mem;) {\n        byte* output = (byte*)text; byte* source = (byte*)significant;\n        if (negative) { output[position] = 45; position = position + 1; }\n        if (exponent < -4 || exponent >= 6) {\n            output[position] = source[0]; position = position + 1;\n            if (significant_length > 1) { output[position] = 46; position = position + 1; int32 index = 1;\n                while (index < significant_length) { output[position] = source[index]; position = position + 1; index = index + 1; }\n            }\n            output[position] = 101; position = position + 1;\n            if (exponent < 0) { output[position] = 45; exponent = -exponent; } else { output[position] = 43; } position = position + 1;\n            int64 exponent_text = __KrtPrintSigned(exponent); int64 exponent_length = __KrtPrintLength(exponent_text); byte* exponent_digits = (byte*)exponent_text;\n            if (exponent_length < 2) { output[position] = 48; position = position + 1; }\n            int32 index = 0; while (index < exponent_length) { output[position] = exponent_digits[index]; position = position + 1; index = index + 1; }\n        }\n        else if (exponent < 0) {\n            output[position] = 48; output[position + 1] = 46; position = position + 2; int32 zeros = -exponent - 1;\n            while (zeros > 0) { output[position] = 48; position = position + 1; zeros = zeros - 1; }\n            int32 index = 0; while (index < significant_length) { output[position] = source[index]; position = position + 1; index = index + 1; }\n        }\n        else {\n            int32 decimal_point = exponent + 1; int32 index = 0;\n            while (index < significant_length || index < decimal_point) {\n                if (index == decimal_point) { output[position] = 46; position = position + 1; }\n                output[position] = 48; if (index < significant_length) { output[position] = source[index]; }\n                position = position + 1; index = index + 1;\n            }\n        }\n        output[position] = 0;\n    }\n    return text;\n}\n"; }
-
-bool KrtPrintRuntimeRequired(int64 source, int32 length) {
-    KrtLexer lexer = new KrtLexer(); KrtToken token = new KrtToken();
-    unsafe(using krt.mem;) { if (!KrtLexerInit(lexer,(byte*)source,length)) { return false; } }
-    KrtLexerNext(lexer,token);
-    while (token.kind != KrtTokenKind.Eof) {
-        if (KrtNativeSpanWord(source,token.start,token.length,"print") && token.category == KrtTokenCategory.Identifier) { return true; }
-        KrtLexerNext(lexer,token);
-    }
-    return false;
-}
+string KrtPrintRuntimeSource() { return "\nnamespace;\nint64 __KrtPrintLength(int64 text){unsafe(using krt.mem;){if(text==0){return 0;}byte* data=(byte*)text;int64 n=0;while(data[n]!=0){n++;}return n;}}\nint64 __KrtPrintAllocate(int64 size){byte[] data=new byte[size];unsafe(using krt.mem;){return (int64)(byte*)data;}}\nint64 __KrtPrintConcat(int64 first,int64 second){int64 a=__KrtPrintLength(first);int64 b=__KrtPrintLength(second);int64 text=__KrtPrintAllocate(a+b+1);unsafe(using krt.mem;){byte* out=(byte*)text;byte* left=(byte*)first;byte* right=(byte*)second;int64 i=0;while(i<a){out[i]=left[i];i++;}i=0;while(i<b){out[a+i]=right[i];i++;}out[a+b]=0;}return text;}\nint64 __KrtPrintUnsigned(uint64 n){int64 text=__KrtPrintAllocate(24);unsafe(using krt.mem;){byte* data=(byte*)text;int32 i=23;data[i]=0;do{i--;data[i]=(byte)(48+n%10);n=n/10;}while(n!=0);return text+i;}}\nint64 __KrtPrintSigned(int64 n){uint64 magnitude=(uint64)n;if(n<0){magnitude=(uint64)(-(n+1))+1;return __KrtPrintConcat((int64)\"-\",__KrtPrintUnsigned(magnitude));}return __KrtPrintUnsigned(magnitude);}\nint64 __KrtPrintWideUnsigned(uint128 n){int64 text=__KrtPrintAllocate(48);unsafe(using krt.mem;){byte* data=(byte*)text;int32 i=47;data[i]=0;do{i--;data[i]=(byte)(48+n%10);n=n/10;}while(n!=0);return text+i;}}\nint64 __KrtPrintWideSigned(int128 n){uint128 magnitude=(uint128)n;if(n<0){magnitude=(uint128)(-(n+1))+1;return __KrtPrintConcat((int64)\"-\",__KrtPrintWideUnsigned(magnitude));}return __KrtPrintWideUnsigned(magnitude);}\nint64 __KrtPrintBoolean(bool value){if(value){return (int64)\"True\";}return (int64)\"False\";}\nint64 __KrtPrintCharacter(char value){int64 text=__KrtPrintAllocate(2);unsafe(using krt.mem;){byte* data=(byte*)text;data[0]=(byte)value;data[1]=0;}return text;}\nvoid __KrtPrintWrite(int64 text){__KrtPlatformWrite(1,text,__KrtPrintLength(text));}\nvoid __KrtPrintLine(){__KrtPlatformWrite(1,(int64)\"\\n\",1);}\n// Exact binary-double to six-significant-digit general format (%g).\n// Decimal rounding uses integer digits and ties to even.\nint64 __KrtPrintFloatBits(int64 bits) {\n    uint64 raw = (uint64)bits; bool negative = (raw >> 63) != 0;\n    int32 exponent_bits = (int32)((raw >> 52) & 2047); uint64 significand = raw & 4503599627370495;\n    int64 result = 0;\n    if (exponent_bits == 2047) {\n        result = (int64)\"inf\"; if (significand != 0) { result = (int64)\"nan\"; }\n        if (negative) { result = __KrtPrintConcat((int64)\"-\",result); } return result;\n    }\n    if (exponent_bits == 0 && significand == 0) { if (negative) { return (int64)\"-0\"; } return (int64)\"0\"; }\n    int32 power = -1074;\n    if (exponent_bits != 0) { significand = significand | 4503599627370496; power = exponent_bits - 1075; }\n    uint32[] limbs = new uint32[128]; int32 count = 1;\n    limbs[0] = (uint32)(significand % 1000000000); uint64 high = significand / 1000000000;\n    if (high != 0) { limbs[1] = (uint32)high; count = 2; }\n    int32 scale = 0; int32 repetitions = power; int32 multiplier = 2;\n    if (power < 0) { scale = -power; repetitions = -power; multiplier = 5; }\n    int32 repeat = 0;\n    while (repeat < repetitions) {\n        uint64 carry = 0; int32 index = 0;\n        while (index < count) {\n            uint64 value = (uint64)limbs[index] * (uint64)multiplier + carry;\n            limbs[index] = (uint32)(value % 1000000000); carry = value / 1000000000; index = index + 1;\n        }\n        if (carry != 0) { if (count >= 128) { return 0; } limbs[count] = (uint32)carry; count = count + 1; }\n        repeat = repeat + 1;\n    }\n    int64 digits = __KrtPrintAllocate((int64)count * 9 + 1); if (digits == 0) { return 0; }\n    int64 first = __KrtPrintSigned(limbs[count - 1]); int64 length = __KrtPrintLength(first);\n    unsafe(using krt.mem;) {\n        byte* output = (byte*)digits; byte* source = (byte*)first; int64 index = 0;\n        while (index < length) { output[index] = source[index]; index = index + 1; }\n        int32 limb = count - 2;\n        while (limb >= 0) {\n            uint32 number = limbs[limb]; int32 place = 8;\n            while (place >= 0) { output[length + place] = (byte)(48 + number % 10); number = number / 10; place = place - 1; }\n            length = length + 9; limb = limb - 1;\n        }\n        output[length] = 0;\n    }\n    int32 exponent = (int32)length - scale - 1; int32 rounded = 0;\n    unsafe(using krt.mem;) {\n        byte* source = (byte*)digits; int32 index = 0;\n        while (index < 6) { rounded = rounded * 10; if (index < length) { rounded = rounded + (int32)source[index] - 48; } index = index + 1; }\n        if (length > 6) {\n            bool remainder = false; index = 7;\n            while (index < length) { if (source[index] != 48) { remainder = true; break; } index = index + 1; }\n            if (source[6] > 53 || (source[6] == 53 && (remainder || (rounded & 1) != 0))) { rounded = rounded + 1; }\n        }\n    }\n    if (rounded == 1000000) { rounded = 100000; exponent = exponent + 1; }\n    int64 significant = __KrtPrintSigned(rounded); int64 significant_length = 6;\n    unsafe(using krt.mem;) { byte* source = (byte*)significant;\n        while (significant_length > 1 && source[significant_length - 1] == 48) { significant_length = significant_length - 1; }\n    }\n    int64 text = __KrtPrintAllocate(48); if (text == 0) { return 0; } int64 position = 0;\n    unsafe(using krt.mem;) {\n        byte* output = (byte*)text; byte* source = (byte*)significant;\n        if (negative) { output[position] = 45; position = position + 1; }\n        if (exponent < -4 || exponent >= 6) {\n            output[position] = source[0]; position = position + 1;\n            if (significant_length > 1) { output[position] = 46; position = position + 1; int32 index = 1;\n                while (index < significant_length) { output[position] = source[index]; position = position + 1; index = index + 1; }\n            }\n            output[position] = 101; position = position + 1;\n            if (exponent < 0) { output[position] = 45; exponent = -exponent; } else { output[position] = 43; } position = position + 1;\n            int64 exponent_text = __KrtPrintSigned(exponent); int64 exponent_length = __KrtPrintLength(exponent_text); byte* exponent_digits = (byte*)exponent_text;\n            if (exponent_length < 2) { output[position] = 48; position = position + 1; }\n            int32 index = 0; while (index < exponent_length) { output[position] = exponent_digits[index]; position = position + 1; index = index + 1; }\n        }\n        else if (exponent < 0) {\n            output[position] = 48; output[position + 1] = 46; position = position + 2; int32 zeros = -exponent - 1;\n            while (zeros > 0) { output[position] = 48; position = position + 1; zeros = zeros - 1; }\n            int32 index = 0; while (index < significant_length) { output[position] = source[index]; position = position + 1; index = index + 1; }\n        }\n        else {\n            int32 decimal_point = exponent + 1; int32 index = 0;\n            while (index < significant_length || index < decimal_point) {\n                if (index == decimal_point) { output[position] = 46; position = position + 1; }\n                output[position] = 48; if (index < significant_length) { output[position] = source[index]; }\n                position = position + 1; index = index + 1;\n            }\n        }\n        output[position] = 0;\n    }\n    return text;\n}\n"; }

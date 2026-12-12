@@ -1,0 +1,34 @@
+// Function metadata grows with the compilation. Limits come from the encoded
+// instruction/index budget rather than a fixed number of declarations.
+bool KrtNativeReserveFunctions(KrtNativeModule module,int32 required){
+    if(module==null||required<0||required>16777216){return false;}
+    if(required<=module.function_capacity){return true;}
+    int32 capacity=module.function_capacity>0?module.function_capacity:64;
+    while(capacity<required){if(capacity>8388608){capacity=16777216;}else{capacity*=2;}}
+    int32[] starts=new int32[capacity];int32[] locals=new int32[capacity];int32[] parameters=new int32[capacity];
+    int32[] returns=new int32[capacity];int32[] alignments=new int32[capacity];int32[] hidden=new int32[capacity];
+    int32[] frames=new int32[capacity];int32[] names=new int32[capacity];int32[] lengths=new int32[capacity];bool[] used=new bool[capacity];
+    int32 index=0;while(index<capacity){hidden[index]=-1;index++;}
+    index=0;
+    while(index<module.function_capacity){
+        starts[index]=module.starts[index];locals[index]=module.local_counts[index];parameters[index]=module.parameter_counts[index];
+        returns[index]=module.aggregate_return_sizes[index];alignments[index]=module.aggregate_return_alignments[index];hidden[index]=module.hidden_result_slots[index];
+        frames[index]=module.function_frame_bytes[index];names[index]=module.function_name_starts[index];lengths[index]=module.function_name_lengths[index];used[index]=module.external_used[index];index++;
+    }
+    delete module.starts;delete module.local_counts;delete module.parameter_counts;delete module.aggregate_return_sizes;
+    delete module.aggregate_return_alignments;delete module.hidden_result_slots;delete module.function_frame_bytes;
+    delete module.function_name_starts;delete module.function_name_lengths;delete module.external_used;
+    module.starts=starts;module.local_counts=locals;module.parameter_counts=parameters;module.aggregate_return_sizes=returns;
+    module.aggregate_return_alignments=alignments;module.hidden_result_slots=hidden;module.function_frame_bytes=frames;
+    module.function_name_starts=names;module.function_name_lengths=lengths;module.external_used=used;module.function_capacity=capacity;return true;
+}
+
+bool KrtNativeReserveData(KrtNativeModule module,int32 required){
+    if(module==null||required<0||required>2147483646){return false;}
+    if(module.data_storage!=null&&required<=module.data_capacity){return true;}
+    int32 capacity=module.data_capacity;if(capacity<4096){capacity=4096;}
+    while(capacity<required){if(capacity>1073741823){capacity=2147483646;}else{capacity*=2;}}
+    byte[] data=new byte[capacity];if(data==null){return false;}
+    int32 index=0;while(index<module.data_length){data[index]=module.data_storage[index];index++;}
+    if(module.data_storage!=null){delete module.data_storage;}module.data_storage=data;module.data_capacity=capacity;return true;
+}

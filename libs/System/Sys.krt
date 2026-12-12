@@ -1,4 +1,4 @@
-/** POSIX-shaped runtime services for Linux and MiniOS x86-64. */
+/** Platform services for Linux, Windows and MiniOS x86-64. */
 public static class Sys {
     public const int64 SYS_read = 0;
     public const int64 SYS_write = 1;
@@ -9,12 +9,26 @@ public static class Sys {
     public const int64 SYS_brk = 12;
     public const int64 SYS_exit = 60;
 
-    /** POSIX/Linux service numbers; unsupported MiniOS services return ENOSYS.
-     * Lowercase syscall() remains the unmodified target-native intrinsic. */
+    /** POSIX/Linux service numbers; Windows and unsupported MiniOS services return -ENOSYS.
+     * Use the portable helpers below for common operations. */
     public static int64 Syscall(int64 number, int64 arg1, int64 arg2, int64 arg3,
                                int64 arg4, int64 arg5, int64 arg6) {
+        if (__krt_target_windows()) { return -38; }
         if (__krt_target_minios()) { return MiniOSService(number,arg1,arg2,arg3,arg4,arg5,arg6); }
         return syscall(number, arg1, arg2, arg3, arg4, arg5, arg6);
+    }
+
+    public static int64 Write(int64 descriptor, int64 data, int64 length) {
+        return __krt_platform_write(descriptor, data, length);
+    }
+
+    public static int64 Map(int64 size) {
+        if (size <= 0) { return 0; }
+        return __krt_platform_map(size);
+    }
+
+    public static int32 Unmap(int64 address, int64 size) {
+        return __krt_platform_unmap(address, size);
     }
 
     /** Borrow the string's data address; no storage is allocated. */
@@ -51,7 +65,7 @@ public static class Sys {
             remaining /= 10;
         }
         int32 length = digits + (negative ? 1 : 0);
-        int64 buffer = Syscall(SYS_mmap, 0, (int64)length + 1, 3, 0x22, -1, 0);
+        int64 buffer = Map((int64)length + 1);
         if (buffer <= 0) {
             return null;
         }
@@ -73,7 +87,7 @@ public static class Sys {
 
     /** Terminate the process with the platform's low-byte exit status. */
     public static void Exit(int32 code) {
-        Syscall(SYS_exit, (int64)code, 0, 0, 0, 0, 0);
+        __krt_platform_exit(code);
     }
 
 private static int64 MiniOSPackArguments(int64 vector) {

@@ -9,14 +9,112 @@ from pathlib import Path
 from Test.SelfHost.test_contract import ROOT, KRTC, ARKLINK, compiler_prelude
 
 
+def name_comparison_assertions():
+    # Expected normalized names are explicit fixture data. UTF-8 offsets belong
+    # to the original bytes; scopes keep their independent source spans.
+    pieces = (
+        ('A', 'A'), ('B', 'B'), ('A.B', 'A.B'),
+        (' A /* comment */ . B ', 'A.B'),
+        ('/* only trivia */', ''), ('', ''),
+        ('星绒', '星绒'), ('星/* comment */绒', '星绒'),
+        ('Outer.Inner<int32?>*', 'Outer.Inner<int32?>*'),
+        ('Outer // comment\n . Inner < int32 ? > *', 'Outer.Inner<int32?>*'),
+        ('A..B', 'A..B'), ('A.', 'A.'),
+        ('Q' * 8192 + 'X', 'Q' * 8192 + 'X'),
+        ('Q' * 8192 + 'Y', 'Q' * 8192 + 'Y'),
+    )
+    text = '|'.join(piece for piece, _ in pieces)
+    spans = []
+    offset = 0
+    for piece, _ in pieces:
+        spans.append((offset, len(piece.encode())))
+        offset += len(piece.encode()) + 1
+    shapes = (
+        ((), ''), ((0,), 'A'), ((1,), 'B'),
+        ((0, 1), 'A.B'), ((2,), 'A.B'), ((3,), 'A.B'),
+        ((4, 0), 'A'), ((0, 4), 'A.'),
+        ((0, 4, 1), 'A..B'), ((0, 5, 1), 'B'),
+        ((6,), '星绒'), ((7,), '星绒'),
+        ((8,), 'Outer.Inner<int32?>*'), ((9,), 'Outer.Inner<int32?>*'),
+        ((10,), 'A..B'), ((11,), 'A.'), ((12,), pieces[12][1]),
+        ((13,), pieces[13][1]),
+    )
+    rows = [f'string name_input={json.dumps(text, ensure_ascii=False)};',
+            f'KrtAstNode[] name_scopes=new KrtAstNode[{len(shapes)}];']
+    for index, (components, _) in enumerate(shapes):
+        for component in components:
+            start, length = spans[component]
+            rows.append(f'{{KrtAstNode scope=KrtAstMake(KrtAstKind.Type,{start},{length});'
+                        f'scope.name_start={start};scope.name_length={length};'
+                        f'scope.left=name_scopes[{index}];name_scopes[{index}]=scope;}}')
+    for left, (_, expected_left) in enumerate(shapes):
+        for right, (_, expected_right) in enumerate(shapes):
+            expected = str(expected_left == expected_right).lower()
+            rows.append(f'if(KrtScopeEqual(name_scopes[{left}],name_scopes[{right}],'
+                        f'(int64)name_input)!={expected}){{return 90;}}')
+    declarations = ((0, 0), (1, 1), (0, 2), (0, 3), (7, 1), (0, 10),
+                    (1, 5), (0, 11), (4, 5), (10, 1), (11, 1),
+                    (0, 8), (0, 9), (0, 12), (0, 13))
+    rows.append('KrtAstNode named_declaration=KrtAstMake(KrtAstKind.Function,0,0);')
+    for scope, suffix in declarations:
+        start, length = spans[suffix]
+        prefix = shapes[scope][1]
+        declared_name = prefix + ('.' if prefix else '') + pieces[suffix][1]
+        rows.append(f'named_declaration.native_scope=name_scopes[{scope}];'
+                    f'named_declaration.name_start={start};named_declaration.name_length={length};')
+        for query_scope, query_suffix in declarations:
+            query_start, query_length = spans[query_suffix]
+            query_prefix = shapes[query_scope][1]
+            query_name = query_prefix + ('.' if query_prefix else '') + pieces[query_suffix][1]
+            expected = str(declared_name == query_name).lower()
+            rows.append(f'if(KrtDeclarationMatches(named_declaration,name_scopes[{query_scope}],'
+                        f'(int64)name_input,{query_start},{query_length})!={expected}){{return 91;}}')
+    return '\n'.join(rows)
+
+
 class ParserTests(unittest.TestCase):
-    def check_ast(self, source_text, assertions, compilation_unit=False, expected_errors=0):
-        parts = ('Compiler/Frontend/Lexer/Lexer.krt',
-                 'Compiler/Frontend/Parser/Parser.krt')
-        prelude = compiler_prelude(parts)
-        program = f'''
-int32 main() {{
-    string input = {json.dumps(source_text)};
+    # Each test describes one or more AST probes. Compile the complete parser
+    # once and execute every probe in its own process, including subtests.
+    @classmethod
+    def setUpClass(cls):
+        cls.probes = {}
+
+        def collect(source_text, assertions, compilation_unit=False, expected_errors=0):
+            key = (source_text, assertions, compilation_unit, expected_errors)
+            cls.probes.setdefault(key, len(cls.probes))
+
+        for name in unittest.defaultTestLoader.getTestCaseNames(cls):
+            fixture = cls(name)
+            fixture.check_ast = collect
+            getattr(fixture, name)()
+
+        directory = tempfile.TemporaryDirectory(prefix='krt-parser-')
+        cls.addClassCleanup(directory.cleanup)
+        cls.work = Path(directory.name)
+        cls.binary = cls.work / 'parser-test'
+        source = cls.work / 'ParserTest.krt'
+        compiler = os.environ.get("SELFHOST_COMPILER")
+        parts = ('Compiler/Frontend/Lexer/Lexer.krt', 'Compiler/Frontend/Parser/Parser.krt')
+        prelude = compiler_prelude(parts, native=bool(compiler))
+        functions = [cls.probe_source(index, *key) for key, index in cls.probes.items()]
+        dispatch = [f'    if(id=={i}){{return ParserProbe{i}();}}' for i in cls.probes.values()]
+        source.write_text('\n'.join([
+            prelude, *functions, 'int32 main(){int32 id=0;',
+            '    unsafe(using krt.mem;){if(syscall(0,0,(int64)&id,4,0,0,0)!=4){return 254;}}',
+            *dispatch, '    return 255;', '}',
+        ]))
+        command = ([str(Path(compiler).resolve()), '-O2', '--linker', str(ARKLINK)] if compiler
+                   else [str(KRTC), '-O2'])
+        result = subprocess.run([*command, str(source), 'output', str(cls.binary)], cwd=cls.work,
+                                capture_output=True, text=True, timeout=900)
+        if result.returncode:
+            raise AssertionError(result.stdout + result.stderr)
+
+    @staticmethod
+    def probe_source(index, source_text, assertions, compilation_unit, expected_errors):
+        return f'''
+int32 ParserProbe{index}() {{
+    string input = {json.dumps(source_text, ensure_ascii=False)};
     KrtLexer lexer = new KrtLexer(); KrtToken token = new KrtToken();
     KrtParser parser = new KrtParser();
     unsafe(using krt.mem;) {{ KrtLexerInit(lexer, (byte*)(int64)input, {len(source_text.encode())}); }}
@@ -27,18 +125,12 @@ int32 main() {{
     return 0;
 }}
 '''
-        with tempfile.TemporaryDirectory(prefix='krt-parser-') as directory:
-            work = Path(directory)
-            source = work / 'ParserTest.krt'
-            source.write_text(prelude + program)
-            binary = work / 'parser-test'
-            compiler=os.environ.get("SELFHOST_COMPILER")
-            command=([str(Path(compiler).resolve()),'-O2','--linker',str(ARKLINK),str(source),'output',str(binary)]
-                     if compiler else [str(KRTC),'-O2',str(source),'output',str(binary)])
-            result = subprocess.run(command,cwd=work,capture_output=True,text=True,timeout=60)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            result = subprocess.run([str(binary)], cwd=work, timeout=10)
-            self.assertEqual(result.returncode, 0, source_text)
+
+    def check_ast(self, source_text, assertions, compilation_unit=False, expected_errors=0):
+        index = self.probes[source_text, assertions, compilation_unit, expected_errors]
+        result = subprocess.run([str(self.binary)], cwd=self.work, input=index.to_bytes(4, 'little'),
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, (source_text, result.stdout, result.stderr))
 
     def test_function_keyword_and_spans(self):
         for keyword in ('function', 'func', 'fn'):
@@ -223,18 +315,25 @@ int32 main() {{
 ''',compilation_unit=True)
 
     def test_parameter_overflow_rejects_and_preserves_following_ast(self):
+        # Keep both former 128-boundary inputs. Growable storage accepts them;
+        # the actual index-budget rejection must leave the parsed AST intact.
         parameters=','.join(f'int32 p{index}' for index in range(129))
         self.check_ast(f'int32 overflow({parameters}){{return p0;}} int32 valid(){{return 42;}}', '''
-    if(unit.left.parameter_count!=128 || unit.left.next==null || unit.left.next.left.left.left.value!=42){return 2;}
+    if(unit.left.parameter_count!=129 || unit.left.next==null || unit.left.next.left.left.left.value!=42){return 2;}
     KrtAstNode type=unit.left.syntax_parameter_types;int32 count=0;while(type!=null){count=count+1;type=type.next;}
-    if(count!=128 || parser.diagnostics.expected!=KrtTokenKind.RightParen || parser.diagnostics.next!=null){return 3;}
-''',compilation_unit=True,expected_errors=1)
+    if(count!=129 || parser.diagnostics!=null || unit.left.parameter_lengths[128]!=4 || unit.left.parameter_type_lengths[128]!=5){return 3;}
+    int32 capacity=unit.left.parameter_capacity;int64[] types=unit.left.parameter_type_starts;
+    if(KrtAstReserveParameters(unit.left,16777217) || KrtAstReserveParameters(unit.left,-1) ||
+       unit.left.parameter_capacity!=capacity || unit.left.parameter_type_starts!=types || unit.left.parameter_count!=129){return 4;}
+''',compilation_unit=True)
         member_parameters=','.join(f'int32 p{index}' for index in range(128))
         self.check_ast(f'class Many{{public int32 Overflow({member_parameters}){{return p0;}} int32 Valid(){{return 42;}}}} int32 main(){{return 0;}}', '''
     KrtAstNode method=unit.declarations.declarations;
-    if(method.kind!=KrtAstKind.Invalid || method.left.parameter_count!=128 || method.next==null || method.next.left.left.left.value!=42){return 2;}
-    if(method.next.parameter_count!=1 || parser.diagnostics.expected!=KrtTokenKind.RightParen){return 3;}
-''',compilation_unit=True,expected_errors=1)
+    if(method.kind!=KrtAstKind.Function || method.parameter_count!=129 || method.next==null || method.next.left.left.left.value!=42){return 2;}
+    if(method.next.parameter_count!=1 || parser.diagnostics!=null || method.parameter_lengths[0]!=0 || method.parameter_lengths[128]!=4){return 3;}
+    KrtAstNode type=method.syntax_parameter_types;int32 count=0;while(type!=null){count++;type=type.next;}
+    if(count!=128 || unit.left.left.left.left.value!=0){return 4;}
+''',compilation_unit=True)
 
     def test_function_type_parameter_boundary_and_overflow_recovery(self):
         parameters=','.join(['int32']*127+['ref int64'])
@@ -246,9 +345,15 @@ int32 main() {{
 ''')
         overflow=','.join(['int32']*129)
         self.check_ast(f'int32 main(){{fn({overflow})->int32 callback;return 42;}} int32 valid(){{return 7;}}', '''
-    if(unit.left.left.left.kind!=KrtAstKind.Invalid || unit.left.left.left.left.syntax_type.left.parameter_count!=128){return 2;}
+    if(unit.left.left.left.kind!=KrtAstKind.Variable || unit.left.left.left.syntax_type.left.parameter_count!=129){return 2;}
     if(unit.left.left.left.next.left.value!=42 || unit.left.next.left.left.left.value!=7){return 3;}
-''',compilation_unit=True,expected_errors=1)
+    KrtAstNode signature=unit.left.left.left.syntax_type.left;KrtAstNode type=signature.syntax_parameter_types;
+    int32 count=0;while(type!=null){count++;if(type.name_length!=5){return 4;}type=type.next;}
+    if(count!=129 || parser.diagnostics!=null){return 5;}
+    int32 capacity=signature.parameter_capacity;int64[] types=signature.parameter_type_starts;
+    if(KrtAstReserveParameters(signature,16777217) || KrtAstReserveParameters(signature,-1) ||
+       signature.parameter_capacity!=capacity || signature.parameter_type_starts!=types || signature.parameter_count!=129){return 6;}
+''',compilation_unit=True)
         self.check_ast('int32 main() { return 7; }', '''
     if (unit.start != 0 || unit.type_start != 0 || unit.type_length != 5) { return 2; }
 ''')
@@ -395,12 +500,17 @@ int32 main() {{
 ''')
         overflow=parameters+',int32 p128'
         self.check_ast(f'int32 main(){{var broken=function({overflow})=>p0;return 42;}}int32 valid(){{return 7;}}', '''
-    KrtAstNode invalid=unit.left.left.left;
-    if(invalid.kind!=KrtAstKind.Invalid || invalid.left.left.parameter_count!=128 || invalid.left.left.left.kind!=KrtAstKind.Identifier){return 2;}
-    KrtAstNode type=invalid.left.left.syntax_parameter_types;int32 count=0;while(type!=null){count=count+1;type=type.next;}
-    if(count!=128 || unit.left.left.left.next.left.value!=42 || unit.left.next.left.left.left.value!=7){return 3;}
-    if(parser.diagnostics.expected!=KrtTokenKind.RightParen || parser.diagnostics.next!=null){return 4;}
-''',compilation_unit=True,expected_errors=1)
+    KrtAstNode declaration=unit.left.left.left;KrtAstNode lambda_node=declaration.left;
+    if(declaration.kind!=KrtAstKind.Variable || lambda_node.kind!=KrtAstKind.Lambda ||
+       lambda_node.parameter_count!=129 || lambda_node.parameter_lengths[128]!=4 ||
+       lambda_node.parameter_type_lengths[128]!=5 || lambda_node.left.kind!=KrtAstKind.Identifier){return 2;}
+    KrtAstNode type=lambda_node.syntax_parameter_types;int32 count=0;
+    while(type!=null){count++;if(type.type_length!=5){return 3;}type=type.next;}
+    if(count!=129 || declaration.next.left.value!=42 || unit.left.next.left.left.left.value!=7 || parser.diagnostics!=null){return 4;}
+    int32 capacity=lambda_node.parameter_capacity;int64[] types=lambda_node.parameter_type_starts;
+    if(KrtAstReserveParameters(lambda_node,16777217) || KrtAstReserveParameters(lambda_node,-1) ||
+       lambda_node.parameter_capacity!=capacity || lambda_node.parameter_type_starts!=types || lambda_node.parameter_count!=129){return 5;}
+''',compilation_unit=True)
 
     def test_malformed_lambda_recovers_following_statements_and_declarations(self):
         for source in (
@@ -411,6 +521,9 @@ int32 main() {{
             'int32 main(){var broken=function(ref ref int32 value)=>value;return 42;}int32 valid(){return 7;}',
             'int32 main(){var broken=function(readonly readonly value)=>value;return 42;}int32 valid(){return 7;}',
             'int32 main(){var broken=function(int32 value)->=>value;return 42;}int32 valid(){return 7;}',
+            'int32 main(){var broken=function(int32 value)return 42;}int32 valid(){return 7;}',
+            'int32 main(){var broken=function(int32 value)->return 42;}int32 valid(){return 7;}',
+            'int32 main(){var broken=function(int32 value,){return value;};return 42;}int32 valid(){return 7;}',
         ):
             with self.subTest(source=source):
                 self.check_ast(source, '''
@@ -561,7 +674,7 @@ int32 main() {{
     if(fifth.native_using_scope.parent!=null || fifth.native_using_scope.imports!=null){return 6;}
     if(first.native_scope.native_using_scope!=first.native_using_scope){return 7;}
     if(first.left.left.native_using_scope.parent!=first.native_using_scope){return 8;}
-''', compilation_unit=True)
+''' + name_comparison_assertions(), compilation_unit=True)
 
     def test_recovery_reports_distinct_errors_and_keeps_following_declarations(self):
         self.check_ast('int32 broken(){int32 first=; int32 second=; return 1;} int32 damaged=; int32 valid(){return 42;}', '''

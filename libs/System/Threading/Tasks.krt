@@ -1,0 +1,48 @@
+namespace System.Threading.Tasks;
+
+/** Result-independent scheduling; the caller retains result ownership. */
+public interface Work {
+    bool IsCompleted();
+    bool Resume();
+}
+
+/** A cooperative future. Resume advances ready work and returns completion. */
+public interface Task<T>:Work {
+    bool IsCompleted();
+    bool Resume();
+    T GetResult();
+    Task<T> GetAwaiter();
+    void Dispose();
+    Task DisposeAsync();
+}
+
+/** Void futures retain the same scheduling and exception contract. */
+public interface Task:Work {
+    bool IsCompleted();
+    bool Resume();
+    void GetResult();
+    Task GetAwaiter();
+    void Dispose();
+    Task DisposeAsync();
+}
+
+/** Completed cleanup operations need no external readiness source. */
+public class CompletedTask:Task {
+    public bool IsCompleted(){return true;}
+    public bool Resume(){return true;}
+    public void GetResult(){}
+    public Task GetAwaiter(){return this;}
+    public void Dispose(){}
+    public Task DisposeAsync(){return this;}
+}
+
+/** Await outside a coroutine drives the same resumable protocol. */
+public T Run<T>(Task<T> task) {
+    while (!task.IsCompleted()) { task.Resume(); }
+    return task.GetResult();
+}
+
+public void Run(Task task) {
+    while (!task.IsCompleted()) { task.Resume(); }
+    task.GetResult();
+}

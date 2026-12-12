@@ -75,10 +75,10 @@ int32 main() {
 - 生成器使用普通 `return`；结束应写 `yield break`。
 - 在 `catch`、`finally` 或带 `catch` 的 `try` 保护体中写 `yield return`。
 - 在 `finally` 中写 `yield break`。
-- 生成器的 `ref` 参数、借用结构体实例的 `this` 或 `stackalloc` 存储。
+- 生成器的 `ref` 参数或跨暂停借用 `stackalloc` 存储。结构体实例方法会保存接收者快照。
 - 不符合声明元素类型的 `yield return`，或不完整的结果接口契约。
 
-`yield` 必须写为 `yield return expression;` 或 `yield break;`。生成器不能以匿名函数形式声明。
+`yield` 必须写为 `yield return expression;` 或 `yield break;`。匿名函数也可以声明生成器。异步生成器、`await foreach`、暂停与异步释放的可执行示例见 [test_async_runtime.py](../../Test/SelfHost/test_async_runtime.py)。
 
 ## 状态与所有权
 
@@ -94,7 +94,7 @@ int32 main() {
 
 协议绑定与降低分别位于 [Semantic/SemanticFeatures.krt](../../SelfHost/Compiler/Frontend/Semantic/SemanticFeatures.krt) 和 [Ir/Ir.krt](../../SelfHost/Compiler/Middle/Ir/Ir.krt)。惰性生成器分别位于 [Semantic/SemanticFeatures.krt](../../SelfHost/Compiler/Frontend/Semantic/SemanticFeatures.krt) 和 [Ir/Ir.krt](../../SelfHost/Compiler/Middle/Ir/Ir.krt)。编译和降低均由 Kairote 实现。
 
-生成器保留一次绑定的源 AST 与 SSA 控制流。编译器将局部和聚合帧地址映射到堆上的持久激活记录，并建立各个 `yield` 的恢复边。现有 SSA、寄存器分配、异常指令和 Native / VM 后端处理这些指令；结果不预先收集到数组。生成对象使用普通运行时类型描述符及接口 ABI，身份由工厂声明和完整闭合签名确定。
+生成器保留一次绑定的源 AST 与 SSA 控制流。编译器将局部和聚合帧地址映射到堆上的持久激活记录，并建立各个 `yield` 的恢复边。现有 SSA、寄存器分配、异常指令和 原生后端处理这些指令。结果按需生成。生成对象使用普通运行时类型描述符及接口 ABI，身份由工厂声明和完整闭合签名确定。
 
 ```sh
 SELFHOST_COMPILER="$PWD/build/selfhost/stage2/program" \
@@ -103,8 +103,8 @@ python3 -m unittest Test.SelfHost.test_iterators Test.SelfHost.test_generators \
     Test.SelfHost.test_iterator_boxing Test.SelfHost.test_generator_modules -v
 ```
 
-[协议测试](../../Test/SelfHost/test_iterators.py) 和 [生成器测试](../../Test/SelfHost/test_generators.py) 对同一份源程序分别进行 Native / VM 的 O0、O1、O2、O3 编译和执行。测试覆盖完整结构体复制、状态修改、继承与泛型、自定义继承序列及游标接口、控制流和清理、惰性分页查询、闭包与错误位置；错误输入同时检查重复诊断及已有输出保留。资源测试在 Native / VM 的 O0、O2 下执行 25,000 轮正常完成、提前退出、异常和逃逸闭包生命周期，并从独立运行进程读取内存增长。
+[协议测试](../../Test/SelfHost/test_iterators.py) 和 [生成器测试](../../Test/SelfHost/test_generators.py) 对同一份源程序分别进行 原生后端的 O0、O1、O2、O3 编译和执行。测试覆盖完整结构体复制、状态修改、继承与泛型、自定义继承序列及游标接口、控制流和清理、惰性分页查询、闭包与错误位置；错误输入同时检查重复诊断及已有输出保留。资源测试在 原生后端的 O0、O2 下执行 25,000 轮正常完成、提前退出、异常和逃逸闭包生命周期，并从独立运行进程读取内存增长。
 
-[跨模块生成器测试](../../Test/SelfHost/test_generator_modules.py) 对 Native KRO ABI 在 O0、O1、O2、O3 下独立编译提供者、服务和消费者，遍历全部对象链接顺序；消费者只知道接口，覆盖结构体 `Current`、逃逸闭包、带结构体异常的清理、不同闭合泛型，以及删除原始提供者源文件后的 KRO 元数据导入。宽整数组合测试检查 `IEnumerator<uint128>.Current()` 的隐藏结果地址、完整值快照、闭合泛型身份与提前清理。VM 验证同一语言协议，不定义独立对象链接 ABI。
+[跨模块生成器测试](../../Test/SelfHost/test_generator_modules.py) 对 Native KRO ABI 在 O0、O1、O2、O3 下独立编译提供者、服务和消费者，遍历全部对象链接顺序；消费者只知道接口，覆盖结构体 `Current`、逃逸闭包、带结构体异常的清理、不同闭合泛型，以及删除原始提供者源文件后的 KRO 元数据导入。宽整数组合测试检查 `IEnumerator<uint128>.Current()` 的隐藏结果地址、完整值快照、闭合泛型身份与提前清理。
 
-[迭代器装箱组合测试](../../Test/SelfHost/test_iterator_boxing.py) 在 Native / VM 的 O0、O1、O2、O3 下检查装箱结构体枚举器的可变状态及异常释放，并对数组、手写迭代器和生成器产出的完整结构体进行接口 / `object` 转换；另在 O0、O2 下执行 25,000 轮装箱游标生命周期，覆盖 `MoveNext`、`Current` 和 `Dispose` 的异常。
+[迭代器装箱组合测试](../../Test/SelfHost/test_iterator_boxing.py) 在 原生后端的 O0、O1、O2、O3 下检查装箱结构体枚举器的可变状态及异常释放，并对数组、手写迭代器和生成器产出的完整结构体进行接口 / `object` 转换；另在 O0、O2 下执行 25,000 轮装箱游标生命周期，覆盖 `MoveNext`、`Current` 和 `Dispose` 的异常。

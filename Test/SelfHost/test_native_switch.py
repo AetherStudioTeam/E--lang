@@ -132,7 +132,7 @@ catch(int32 e){result+=e;}if(result!=330){return 3;}return 0;}
         cases = {
             "duplicate-integer": "int32 main(){switch(1){case 1:return 1;case 1:return 2;}return 0;}",
             "duplicate-expression": "int32 main(){switch(2){case 1+1:return 1;case 2:return 2;}return 0;}",
-            "duplicate-string": 'int32 main(){switch("a"){case "a":return 1;case "\\a":return 2;}return 0;}',
+            "duplicate-string": 'int32 main(){switch("a"){case "a":return 1;case "\\x61":return 2;}return 0;}',
             "duplicate-default": "int32 main(){switch(1){default:return 1;default:return 2;}}",
             "incompatible-label": 'int32 main(){switch(1){case "a":return 1;default:return 0;}}',
             "continue-without-loop": "int32 main(){switch(1){case 1:continue;default:break;}return 0;}",

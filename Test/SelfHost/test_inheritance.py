@@ -12,6 +12,7 @@ class NativeInheritanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory(prefix='krt-inheritance-')
+        cls.addClassCleanup(cls.directory.cleanup)
         cls.build = Bootstrap(Path(cls.directory.name))
         cls.compiler = Path(os.environ['SELFHOST_COMPILER']).resolve() if 'SELFHOST_COMPILER' in os.environ else cls.build.seed()
 
@@ -97,12 +98,17 @@ if(n!=7){return 3;}try{Base empty=null;throw empty;}catch(Base wrong){return 4;}
 ''')
 
     def test_reject_invalid_inheritance_and_unsafe_reference_conversions(self):
+        # Multiple concrete bases use the complete shared-ancestor ABI4 layout.
+        # Keep the original empty-base source as an acceptance regression and
+        # validate actual inherited fields before checking malformed base lists.
+        self.check('multiple-empty-base', 'class A{}class B{}class C:A,B{}int32 main(){return 0;}')
+        self.check('multiple-base-storage', 'class A{public int32 left=19;}class B{public int32 right=23;}class C:A,B{}int32 main(){C value=new C();int32 result=value.left+value.right;delete value;return result==42?0:1;}')
         cases = {
             'cycle': 'class A:B{}class B:A{}int32 main(){return 0;}',
             'self-cycle': 'class A:A{}int32 main(){return 0;}',
             'scalar-base': 'class A:int32{}int32 main(){return 0;}',
             'array-base': 'class A{}class B:A[]{}int32 main(){return 0;}',
-            'multiple-base': 'class A{}class B{}class C:A,B{}int32 main(){return 0;}',
+            'repeated-base': 'class A{}class C:A,A{}int32 main(){return 0;}',
             'missing-base-arguments': 'class A{public function A(int32 x){}}class B:A{}int32 main(){B b=new B();return 0;}',
             'base-on-ordinary-method': 'class A{public int32 f():base(){return 0;}}int32 main(){return 0;}',
             'base-on-root': 'class A{public function A():base(){}}int32 main(){return 0;}',

@@ -1,0 +1,30 @@
+KrtAstNode KrtParserParseResourceUsing(KrtParser parser,bool asynchronous) {
+    int64 start = parser.token.start;
+    if (asynchronous) { KrtLexerNext(parser.lexer,parser.token); }
+    if (!KrtParserExpect(parser,KrtTokenKind.Using) || !KrtParserExpect(parser,KrtTokenKind.LeftParen)) {
+        return KrtAstMake(KrtAstKind.Invalid,start,0);
+    }
+    KrtAstNode variable = null; KrtParser probe = KrtParserFork(parser);
+    try {
+        KrtAstNode type = KrtParserParseType(probe);
+        if (type != null && probe.errors == 0 && probe.token.category == KrtTokenCategory.Identifier) {
+            int64 name_start = probe.token.start; int64 name_length = probe.token.length; KrtLexerNext(probe.lexer,probe.token);
+            if (KrtParserTokenText(probe,61)) {
+                KrtLexerNext(probe.lexer,probe.token); KrtParserCommit(parser,probe);
+                variable = KrtAstMake(KrtAstKind.Variable,type.start,name_start+name_length-type.start);
+                variable.syntax_type = type; variable.type_start = type.type_start; variable.type_length = type.type_length;
+                variable.name_start = name_start; variable.name_length = name_length;
+                variable.native_readonly = true; variable.syntax_modifiers = 4096;
+            }
+        }
+    } finally { KrtParserReleaseFork(probe); }
+    KrtAstNode value = KrtParserParseExpression(parser,1);
+    if (!KrtParserExpect(parser,KrtTokenKind.RightParen)) { return KrtAstMake(KrtAstKind.Invalid,start,0); }
+    KrtParserValueName previous_values=parser.value_names;
+    if(variable!=null){KrtParserAddValueName(parser,variable.name_start,variable.name_length);}
+    KrtAstNode body = KrtParserParseBody(parser);parser.value_names=previous_values;
+    KrtAstNode statement = KrtAstMake(KrtAstKind.UsingResource,start,parser.token.start-start);
+    statement.left = value; statement.body = body; statement.declarations = variable;
+    statement.syntax_modifiers = asynchronous ? 512 : 0; statement.child_count = variable == null ? 2 : 3;
+    return statement;
+}

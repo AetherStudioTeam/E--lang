@@ -1,0 +1,98 @@
+class KrtPackageVersion {
+    public int64 major;public int64 minor;public int64 patch;
+    public int64 prerelease;public bool ok;
+}
+
+bool KrtPackageIdentifier(int64 value,bool package_name){
+    int64 length=KrtDriverStringLength(value);if(length==0){return false;}
+    unsafe(using krt.mem;){byte* bytes=(byte*)value;int64 i=0;
+        while(i<length){int32 ch=bytes[i];if(!((ch>=48&&ch<=57)||(ch>=65&&ch<=90)||(ch>=97&&ch<=122)||ch==45||ch==95||(package_name&&ch==46))){return false;}i++;}
+        if(bytes[0]==46||bytes[length-1]==46){return false;}
+    }return true;
+}
+
+bool KrtPackageVersionIdentifiers(int64 text,bool prerelease){
+    int64 length=KrtDriverStringLength(text);if(length==0){return false;}
+    unsafe(using krt.mem;){byte* bytes=(byte*)text;int64 start=0;int64 i=0;bool numeric=true;
+        while(i<=length){
+            if(i==length||bytes[i]==46){if(i==start||(prerelease&&numeric&&i-start>1&&bytes[start]==48)){return false;}start=i+1;numeric=true;}
+            else{int32 ch=bytes[i];if(!((ch>=48&&ch<=57)||(ch>=65&&ch<=90)||(ch>=97&&ch<=122)||ch==45)){return false;}if(ch<48||ch>57){numeric=false;}}
+            i++;
+        }
+    }return true;
+}
+
+KrtPackageVersion KrtPackageParseVersion(int64 text){
+    KrtPackageVersion version=new KrtPackageVersion();int64 length=KrtDriverStringLength(text);if(length==0){return version;}
+    unsafe(using krt.mem;){byte* bytes=(byte*)text;int64 position=0;int32 part=0;
+        while(part<3){int64 start=position;int64 value=0;
+            while(position<length&&bytes[position]>=48&&bytes[position]<=57){if(value>214748364){return version;}value=value*10+(int64)bytes[position++]-48;if(value>2147483647){return version;}}
+            if(position==start||(position-start>1&&bytes[start]==48)){return version;}
+            if(part==0){version.major=value;}else if(part==1){version.minor=value;}else{version.patch=value;}
+            part++;if(part<3){if(position>=length||bytes[position++]!=46){return version;}}
+        }
+        if(position<length&&bytes[position]==45){position++;int64 start=position;while(position<length&&bytes[position]!=43){position++;}
+            version.prerelease=KrtDriverCopyString(text+start,position-start);if(!KrtPackageVersionIdentifiers(version.prerelease,true)){return version;}
+        }
+        if(position<length&&bytes[position]==43){position++;if(!KrtPackageVersionIdentifiers(text+position,false)){return version;}position=length;}
+        if(position!=length){return version;}
+    }version.ok=true;return version;
+}
+
+int32 KrtPackageComparePrerelease(int64 a,int64 b){
+    if(KrtDriverStringLength(a)==0){return KrtDriverStringLength(b)==0?0:1;}
+    if(KrtDriverStringLength(b)==0){return -1;}
+    unsafe(using krt.mem;){byte* left=(byte*)a;byte* right=(byte*)b;int64 x=0;int64 y=0;
+        while(true){int64 ax=x;int64 right_start=y;bool numeric_a=true;bool numeric_b=true;
+            while(left[x]!=0&&left[x]!=46){if(left[x]<48||left[x]>57){numeric_a=false;}x++;}
+            while(right[y]!=0&&right[y]!=46){if(right[y]<48||right[y]>57){numeric_b=false;}y++;}
+            int64 an=x-ax;int64 bn=y-right_start;
+            if(numeric_a!=numeric_b){return numeric_a?-1:1;}
+            if(numeric_a&&an!=bn){return an<bn?-1:1;}
+            int64 i=0;while(i<an&&i<bn){if(left[ax+i]!=right[right_start+i]){return left[ax+i]<right[right_start+i]?-1:1;}i++;}
+            if(an!=bn){return an<bn?-1:1;}
+            if(left[x]==0||right[y]==0){return left[x]==right[y]?0:(left[x]==0?-1:1);}x++;y++;
+        }
+    }
+}
+
+int32 KrtPackageCompareVersions(KrtPackageVersion a,KrtPackageVersion b){
+    if(a.major!=b.major){return a.major<b.major?-1:1;}if(a.minor!=b.minor){return a.minor<b.minor?-1:1;}
+    if(a.patch!=b.patch){return a.patch<b.patch?-1:1;}return KrtPackageComparePrerelease(a.prerelease,b.prerelease);
+}
+
+bool KrtPackageConstraintClause(KrtPackageVersion actual,int64 clause){
+    if(KrtDriverStringEqual(clause,(int64)"*")||KrtDriverStringEqual(clause,(int64)"x")){return KrtDriverStringLength(actual.prerelease)==0;}
+    int32 operation=0;int64 value=clause;
+    unsafe(using krt.mem;){byte* bytes=(byte*)clause;
+        if(bytes[0]==94){operation=1;value++;}else if(bytes[0]==126){operation=2;value++;}
+        else if(bytes[0]==62){operation=bytes[1]==61?4:3;value+=bytes[1]==61?2:1;}
+        else if(bytes[0]==60){operation=bytes[1]==61?6:5;value+=bytes[1]==61?2:1;}
+        else if(bytes[0]==61){value++;}
+    }
+    KrtPackageVersion minimum=KrtPackageParseVersion(value);if(!minimum.ok){return false;}
+    if(KrtDriverStringLength(actual.prerelease)!=0&&
+        (KrtDriverStringLength(minimum.prerelease)==0||actual.major!=minimum.major||actual.minor!=minimum.minor||actual.patch!=minimum.patch)){return false;}
+    int32 compared=KrtPackageCompareVersions(actual,minimum);
+    if(operation==0){return compared==0;}if(operation==3){return compared>0;}if(operation==4){return compared>=0;}
+    if(operation==5){return compared<0;}if(operation==6){return compared<=0;}if(compared<0){return false;}
+    if(operation==2){return actual.major==minimum.major&&actual.minor==minimum.minor;}
+    if(minimum.major!=0){return actual.major==minimum.major;}
+    if(minimum.minor!=0){return actual.major==0&&actual.minor==minimum.minor;}
+    return actual.major==0&&actual.minor==0&&actual.patch==minimum.patch;
+}
+
+bool KrtPackageSatisfies(int64 version_text,int64 constraint){
+    KrtPackageVersion version=KrtPackageParseVersion(version_text);if(!version.ok){return false;}
+    int64 length=KrtDriverStringLength(constraint);if(length==0){return false;}
+    unsafe(using krt.mem;){byte* bytes=(byte*)constraint;int64 start=0;int64 position=0;bool range_group=true;bool any=false;bool clause=false;
+        while(position<=length){
+            while(position<length&&(bytes[position]==32||bytes[position]==9)){position++;}start=position;
+            if(position<length&&bytes[position]==124&&position+1<length&&bytes[position+1]==124){if(!clause){return false;}any=any||range_group;range_group=true;clause=false;position+=2;continue;}
+            while(position<length&&bytes[position]!=32&&bytes[position]!=9&&bytes[position]!=124){position++;}
+            if(position>start){clause=true;range_group=range_group&&KrtPackageConstraintClause(version,KrtDriverCopyString(constraint+start,position-start));}
+            if(position==length){return clause&&(any||range_group);}
+            if(position==start){return false;}
+        }
+    }return false;
+}

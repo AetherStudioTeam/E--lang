@@ -16,7 +16,7 @@ Parser、前瞻、AST、using 作用域和错误恢复均由 Kairote 实现。Py
 
 调用、`new` 构造及 `base(...)` 的参数链保持源码顺序。命名参数用每个参数自身的 `syntax_argument_name_start/length` 保存标签，不覆盖 Member 的成员名跨度；`ref name: value` 和 `name: ref value` 均保留引用节点。绑定使用独立的 `native_argument_index/native_argument_slot`，初始均为 -1，参数匹配与重排不需要破坏源码求值顺序。
 
-普通函数和函数指针签名最多 128 个参数。实例方法的 128 个 ABI 参数包含隐式 this，因此最多有 127 个显式参数。跨度/ref 数组包含隐式 receiver，`syntax_parameter_types` 保留源码显式参数链，泛型推断据此偏移一个位置。129 参数会报告诊断并恢复后续声明；这些边界有真实 AST 执行断言。
+普通函数、实例方法、lambda 和回调签名使用可扩展的参数表。跨度及 `ref` 数组包含隐式接收者，`syntax_parameter_types` 只保留源码显式参数链。测试覆盖 128 个参数两侧的边界、扩容时的槽位保留和错误恢复。`function`、`func`、`fn` 是声明关键字时返回类型跨度为零，其结果约定由后续语义分析决定。
 
 `Ast.krt` 同时保留用于绑定的函数/类型/全局声明列表和用于语法检查的 `syntax_declarations`。后者按源码顺序保存引用包装节点，包括 namespace 和 using；包装节点不复用语义列表的兄弟链接。循环体、分支、异常子节点、泛型和类型信息仍是实际 AST 子节点。
 

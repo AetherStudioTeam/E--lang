@@ -1,10 +1,13 @@
 """Check optimization semantics and generated code through the native CLI."""
 import os
+import hashlib
+import json
 from pathlib import Path
 import signal
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -18,13 +21,76 @@ if 'ARKLINK' not in os.environ and not LINKER.is_file():
 @unittest.skipUnless(COMPILER.is_file() and LINKER.is_file(), "build the native compiler and ArkLink first")
 class NativeCompilerFixture(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory(prefix="krt-native-optimizer-")
-        self.addCleanup(directory.cleanup)
-        self.work = Path(directory.name)
+        self.artifact_command_index = 0
+        artifact_root = os.environ.get("SELFHOST_TEST_ARTIFACT_DIR")
+        if artifact_root:
+            self.work = Path(artifact_root).resolve() / self.id()
+            self.work.mkdir(parents=True, exist_ok=True)
+            tools = {}
+            for name, path in (("compiler", COMPILER), ("linker", LINKER)):
+                tools[name] = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            (self.work / "tools.json").write_text(json.dumps(tools, indent=2) + "\n")
+        else:
+            directory = tempfile.TemporaryDirectory(prefix="krt-native-optimizer-")
+            self.addCleanup(directory.cleanup)
+            self.work = Path(directory.name)
         self.env = dict(os.environ, PATH="", KAIROTE_ROOT=str(ROOT))
 
+    def run_process(self, invocation, *, metadata=None, **options):
+        """Preserve timing and subprocess output when artifact capture is enabled."""
+        capture = bool(os.environ.get("SELFHOST_TEST_ARTIFACT_DIR"))
+        record = {"argv": list(map(str, invocation)),
+                  "cwd": str(options.get("cwd", Path.cwd()))}
+        if metadata:
+            record.update(metadata)
+        if capture:
+            self.artifact_command_index += 1
+            record["id"] = self.artifact_command_index
+            record["timeout_seconds"] = options.get("timeout")
+            inputs = {}
+            snapshots = {}
+            previous = None
+            for argument in record["argv"][1:]:
+                path = Path(argument)
+                if not path.is_absolute():
+                    path = Path(record["cwd"]) / path
+                if previous != "-o" and path.suffix in (".krt", ".c", ".kro", ".o", ".so") and path.is_file():
+                    contents = path.read_bytes()
+                    inputs[str(path)] = hashlib.sha256(contents).hexdigest()
+                    if path.suffix in (".krt", ".c"):
+                        snapshot = self.work / f"command-{record['id']:04d}-input-{len(snapshots):02d}{path.suffix}"
+                        snapshot.write_bytes(contents)
+                        snapshots[str(path)] = snapshot.name
+                previous = argument
+            record["input_sha256"] = inputs
+            record["input_artifacts"] = snapshots
+            with (self.work / "commands.jsonl").open("a") as trace:
+                trace.write(json.dumps(dict(record, event="start")) + "\n")
+        started = time.monotonic()
+        result = None
+        timeout = None
+        try:
+            result = subprocess.run(invocation, **options)
+            return result
+        except subprocess.TimeoutExpired as error:
+            timeout = error
+            raise
+        finally:
+            if capture:
+                record.update(event="finish", elapsed_seconds=time.monotonic() - started,
+                              timed_out=timeout is not None,
+                              returncode=result.returncode if result is not None else None)
+                for stream in ("stdout", "stderr"):
+                    output = getattr(timeout if timeout is not None else result, stream, None)
+                    if output is not None:
+                        path = self.work / f"command-{record['id']:04d}.{stream}"
+                        path.write_bytes(output.encode() if isinstance(output, str) else output)
+                        record[stream] = path.name
+                with (self.work / "commands.jsonl").open("a") as trace:
+                    trace.write(json.dumps(record) + "\n")
+
     def command(self, *arguments):
-        result = subprocess.run([str(COMPILER), "--linker", str(LINKER), *map(str, arguments)],
+        result = self.run_process([str(COMPILER), "--linker", str(LINKER), *map(str, arguments)],
                                 cwd=self.work, env=self.env, capture_output=True, text=True,
                                 timeout=300 if "SELFHOST_COMPILER" in os.environ else 60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

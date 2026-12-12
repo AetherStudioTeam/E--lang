@@ -1,0 +1,68 @@
+// Import edges are a local, optional KRO record alongside source provenance.
+// Paths are identities, never instructions to reopen a producer source file.
+void KrtKroSourceImportString(KrtAbiBytes bytes,int64 value) {
+    int64 length=KrtDriverStringLength(value);
+    if(length<=0||length>2147483646){bytes.ok=false;return;}
+    KrtAbiWord(bytes,(int32)length);
+    unsafe(using krt.mem;){byte* text=(byte*)value;int64 index=0;while(index<length){KrtAbiByte(bytes,text[index]);index++;}}
+}
+
+bool KrtKroSourceImportSurvives(KrtSourceFile file,KrtSourceDirective directive,KrtAbiBytes spans,int32 count) {
+    if(directive.position<0||directive.position+5>file.length){return false;}
+    unsafe(using krt.mem;){byte* text=(byte*)file.original;
+        if(text[directive.position]!=117||text[directive.position+1]!=115||text[directive.position+2]!=105||
+            text[directive.position+3]!=110||text[directive.position+4]!=103){return false;}
+    }
+    int32 index=0;
+    while(index<count){
+        int64 original=0;int64 length=0;
+        unsafe(using krt.mem;){
+            original=KrtDriverAbiWord((int64)(&spans.data[0]),index*20+4);
+            length=KrtDriverAbiWord((int64)(&spans.data[0]),index*20+8);
+        }
+        if(directive.position>=original&&directive.end<=original+length){return true;}
+        index++;
+    }
+    return false;
+}
+
+bool KrtKroSourceImports(KrtAstNode ast,int64 source,KrtKroObject output) {
+    if(KrtDriverActiveBundle==null){return true;}
+    KrtAbiBytes bytes=KrtAbiNew();KrtAbiWord(bytes,0x34504d49);KrtAbiWord(bytes,4);KrtAbiWord(bytes,0);KrtAbiWord(bytes,0);
+    KrtModuleMetadataEdit edits=KrtModuleMetadataEdits(ast,source);int32 files=0;
+    if(edits!=null&&edits.start<0){bytes.ok=false;}
+    KrtSourceFile file=KrtDriverActiveBundle.files;
+    while(file!=null&&bytes.ok){
+        if(!file.imported_metadata){
+            int64 identity=KrtSourcesIdentityPath(file);int64 path_length=KrtDriverStringLength(identity);
+            if(path_length<=0||path_length>4096){bytes.ok=false;break;}
+            int32 segments=0;KrtAbiBytes spans=KrtKroProvenanceFile(file,edits,ref segments);
+            if(!spans.ok){bytes.ok=false;break;}
+            KrtAbiWord(bytes,(int32)path_length);int32 count_position=bytes.count;KrtAbiWord(bytes,0);int32 count=0;
+            unsafe(using krt.mem;){byte* name=(byte*)identity;int64 index=0;while(index<path_length){KrtAbiByte(bytes,name[index]);index++;}}
+            KrtSourceDirective directive=file.directives;
+            while(directive!=null){
+                if(KrtKroSourceImportSurvives(file,directive,spans,segments)){
+                    KrtAbiWord(bytes,(int32)directive.position);int32 name_length=(int32)KrtDriverStringLength(directive.name);
+                    KrtAbiWord(bytes,name_length);KrtAbiWord(bytes,(directive.wildcard?1:0)|(directive.quoted?2:0));
+                    int32 target_position=bytes.count;KrtAbiWord(bytes,0);
+                    unsafe(using krt.mem;){byte* name=(byte*)directive.name;int32 index=0;while(index<name_length){KrtAbiByte(bytes,name[index]);index++;}}
+                    KrtDriverPath target=directive.files;int32 targets=0;
+                    while(target!=null){
+                        KrtSourceFile dependency=KrtSourcesFindFile(KrtDriverActiveBundle,target.value);
+                        if(dependency==null){dependency=KrtSourcesFindFile(KrtDriverActiveBundle,KrtDriverAbsolutePath(target.value));}
+                        if(dependency==null){bytes.ok=false;break;}
+                        KrtKroSourceImportString(bytes,KrtSourcesIdentityPath(dependency));targets++;target=target.next;
+                    }
+                    KrtKroLibraryWord(bytes.data,target_position,targets);count++;
+                }
+                directive=directive.next;
+            }
+            KrtKroLibraryWord(bytes.data,count_position,count);delete spans.data;delete spans;files++;
+        }
+        file=file.order_next;
+    }
+    while(edits!=null){KrtModuleMetadataEdit next=edits.next;delete edits;edits=next;}
+    KrtKroLibraryWord(bytes.data,8,files);KrtKroLibraryWord(bytes.data,12,bytes.count);
+    bool ok=KrtKroAppendLocalBlob(output,bytes,"_KRT_SOURCE4_IMPORTS");delete bytes.data;delete bytes;return ok;
+}

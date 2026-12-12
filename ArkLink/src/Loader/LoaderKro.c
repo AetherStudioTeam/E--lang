@@ -1,4 +1,6 @@
+#include "ArkLink/HostFiles.h"
 #include "ArkLink/Loader.h"
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +51,45 @@ typedef struct {
 
 #define KRO_MAGIC 0x004F524B
 
+static bool kro_layout_matches(const KroHeader* header, size_t header_size, uint64_t file_size) {
+    uint64_t relocations = (uint64_t)header->text_reloc_count + header->rodata_reloc_count +
+                           header->data_reloc_count + header->bss_reloc_count;
+    if (relocations != header->total_reloc_count) {
+        return false;
+    }
+    uint64_t end = (uint64_t)header_size + header->text_size + header->rodata_size + header->data_size +
+                   (uint64_t)header->sym_count * sizeof(KroSymbol) + relocations * sizeof(KroReloc);
+    // The C writer omits the sole NUL byte of an empty string table.
+    return end + header->strtab_size == file_size ||
+           (!header->sym_count && header->strtab_size == 1 && end == file_size);
+}
+
+// SelfHost writes the original v2 header. Re.KrtC added a BSS relocation
+// count before bss_align without changing the version. Validate the complete
+// layout before choosing the text offset, including for empty modules.
+static size_t kro_read_header(FILE* file, KroHeader* header) {
+    const size_t original_size = sizeof(*header) - sizeof(uint32_t);
+    size_t bytes = fread(header, 1, sizeof(*header), file);
+    if (bytes < original_size || header->magic != KRO_MAGIC || header->version != KRO_VERSION_V2 ||
+        fseek(file, 0, SEEK_END) != 0) {
+        return 0;
+    }
+    long size = ftell(file);
+    if (size < 0) {
+        return 0;
+    }
+    if (bytes == sizeof(*header) && kro_layout_matches(header, sizeof(*header), (uint64_t)size)) {
+        return sizeof(*header);
+    }
+    header->arch = header->total_reloc_count;
+    header->total_reloc_count = header->strtab_size;
+    header->strtab_size = header->sym_count;
+    header->sym_count = header->bss_align;
+    header->bss_align = header->bss_reloc_count;
+    header->bss_reloc_count = 0;
+    return kro_layout_matches(header, original_size, (uint64_t)size) ? original_size : 0;
+}
+
 static const char* kro_string_at(const char* string_table, size_t table_size, uint32_t offset) {
     if (!string_table || offset >= (uint32_t)table_size) {
         return NULL;
@@ -65,22 +106,14 @@ ArkLinkResult ark_link_load_kro(const char* path, ArkLinkUnit** unit) {
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
 
-    FILE* file = fopen(path, "rb");
+    FILE* file = ark_file_open_utf8(path, "rb");
     if (!file) {
         return ARK_LINK_ERR_NOT_FOUND;
     }
 
     KroHeader header;
-    if (fread(&header, sizeof(header), 1, file) != 1) {
-        fclose(file);
-        return ARK_LINK_ERR_FORMAT;
-    }
-
-    if (header.magic != KRO_MAGIC) {
-        fclose(file);
-        return ARK_LINK_ERR_FORMAT;
-    }
-    if (header.version != KRO_VERSION_V2) {
+    size_t header_size = kro_read_header(file, &header);
+    if (!header_size) {
         fclose(file);
         return ARK_LINK_ERR_FORMAT;
     }
@@ -93,7 +126,6 @@ ArkLinkResult ark_link_load_kro(const char* path, ArkLinkUnit** unit) {
     new_unit->entry_point = header.entry_point;
     new_unit->arch = header.arch ? header.arch : 0x8664u; /* default x86-64 for v1 objects */
 
-    size_t header_size = sizeof(KroHeader);
     size_t text_offset = header_size;
     size_t rodata_offset = text_offset + header.text_size;
     size_t data_offset = rodata_offset + header.rodata_size;

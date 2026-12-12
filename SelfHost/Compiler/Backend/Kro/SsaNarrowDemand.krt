@@ -1,0 +1,137 @@
+// Physical low-word observations are a backend property of the final SSA.
+// Semantic normalization facts remain complete-word facts. Demand therefore
+// follows every actual use, including full-word aliases and cyclic phi edges.
+// Restrict this representation change to complete memory-free primitive call
+// graphs, keeping allocation and effect paths on complete-word representation.
+// Another thread may still conservatively scan scalar words in these frames.
+bool KrtKroSsaDemandPrimitive(KrtAstNode shape){
+    if(shape==null||shape.native_ref||shape.native_float!=0||shape.native_wide||
+        shape.native_type!=null||shape.native_string||shape.native_array||shape.native_pointer_depth!=0||
+        shape.native_function_pointer!=null||shape.native_void_pointer||shape.native_aggregate||
+        shape.native_stride!=0||shape.native_element_type!=null){return false;}
+    return shape.native_boolean||shape.native_bits==8||shape.native_bits==16||shape.native_bits==32||shape.native_bits==64;
+}
+
+bool KrtKroSsaDemandSignature(KrtSsaModule ssa,int32 function_index,KrtAstNode declaration){
+    if(!KrtSsaReturnRangeSignature(ssa,function_index,declaration)||!KrtKroSsaDemandPrimitive(declaration)){return false;}
+    KrtAstNode parameter=declaration.declarations;int32 index=0;
+    while(index<declaration.parameter_count){
+        if(!KrtKroSsaDemandPrimitive(parameter)||!KrtSsaIntegerWidth(ssa.semantic_widths[ssa.starts[function_index]+index])){return false;}
+        parameter=parameter.next;index++;
+    }
+    return parameter==null;
+}
+
+bool KrtKroSsaDemandForeign(KrtSsaModule ssa,int32 value){
+    int32 original=ssa.source_indices[value];
+    return original>=0&&original<ssa.source.foreign_call_plan_capacity&&ssa.source.foreign_call_plans!=null&&
+        ssa.source.foreign_call_plans[original]!=null;
+}
+
+bool KrtKroSsaDemandFormal(KrtSsaModule ssa,bool[] formals,bool[] functions,int32 value,int32 operand){
+    int32 target=KrtSsaIntegerLocalCall(ssa,value);
+    if(target<0||!functions[target]){return false;}
+    return operand>=0&&operand<ssa.source.parameter_counts[target]&&formals[ssa.starts[target]+operand];
+}
+
+// A surviving normalized cast copies a complete word. A produced result cast
+// is different: its producer's Store/Finish path performs actual truncation.
+bool KrtKroSsaDemandAlias(KrtSsaModule ssa,int32 value){
+    if(ssa.ops[value]!=28||ssa.operand_counts[value]!=1||KrtKroSsaCastProduced(ssa,value)){return false;}
+    int32 budget=64;
+    return KrtSsaIntegerNormalized(ssa,ssa.operands[ssa.operand_starts[value]],ssa.args[value],0,ref budget);
+}
+
+bool KrtKroSsaDemandTruncate(KrtSsaModule ssa,int32 value){
+    if(ssa.ops[value]!=28||ssa.operand_counts[value]!=1||!KrtSsaPureScalar(ssa,value)||KrtKroSsaDemandAlias(ssa,value)){return false;}
+    int32 bits=KrtSsaIntegerBits(ssa.args[value]);return bits>0&&bits<=32;
+}
+
+void KrtKroSsaLow32Demand(KrtSsaModule ssa,KrtSsaAllocation allocation){
+    bool[] low=new bool[ssa.count];
+    if(KrtDriverOptimization<=0||KrtDriverDebug||ssa.source==null||ssa.source.function_ast==null||
+        ssa.source.parameter_counts==null||ssa.source.aggregate_return_sizes==null||ssa.source_indices==null){allocation.low32_values=low;return;}
+    KrtSsaPureInfo pure=KrtSsaFindMemoryFreeFunctions(ssa);
+    bool[] formals=new bool[ssa.count];
+    int32[] heads=new int32[ssa.function_count];int32[] function_queue=new int32[ssa.function_count];
+    int32 calls=0;int32 value=0;
+    while(value<ssa.count){if(ssa.ops[value]==19){calls++;}value++;}
+    int32[] callers=new int32[calls];int32[] next=new int32[calls];int32 edge=0;
+    int32 function_index=0;int32 queued=0;KrtAstNode declaration=ssa.source.function_ast;
+    while(function_index<ssa.function_count){heads[function_index]=-1;function_index++;}
+    function_index=0;
+    while(function_index<ssa.function_count){
+        bool eligible=pure.functions[function_index]&&KrtKroSsaDemandSignature(ssa,function_index,declaration);
+        if(eligible){
+            KrtAstNode parameter=declaration.declarations;int32 index=0;
+            while(index<declaration.parameter_count){
+                int32 formal=ssa.starts[function_index]+index;int64 width=ssa.semantic_widths[formal];
+                formals[formal]=!declaration.parameter_refs[index]&&parameter.native_bits==32&&(width==4||width==-4);
+                parameter=parameter.next;index++;
+            }
+        }
+        value=ssa.starts[function_index];
+        while(value<ssa.ends[function_index]){
+            if(KrtKroSsaDemandForeign(ssa,value)){eligible=false;}
+            int32 target=KrtSsaIntegerLocalCall(ssa,value);
+            if(target>=0){callers[edge]=function_index;next[edge]=heads[target];heads[target]=edge;edge++;}
+            value++;
+        }
+        pure.functions[function_index]=eligible;
+        if(!eligible){function_queue[queued]=function_index;queued++;}
+        if(declaration!=null){declaration=declaration.next;}function_index++;
+    }
+    int32 cursor=0;
+    while(cursor<queued){
+        edge=heads[function_queue[cursor]];
+        while(edge>=0){
+            int32 caller=callers[edge];
+            if(pure.functions[caller]){pure.functions[caller]=false;function_queue[queued]=caller;queued++;}
+            edge=next[edge];
+        }
+        cursor++;
+    }
+    delete heads;delete function_queue;delete callers;delete next;
+    bool[] full=new bool[ssa.count];int32[] queue=new int32[ssa.count];queued=0;
+    function_index=0;
+    while(function_index<ssa.function_count){
+        if(pure.functions[function_index]){
+            value=ssa.starts[function_index];
+            while(value<ssa.ends[function_index]){
+                int32 op=ssa.ops[value];int32 count=ssa.operand_counts[value];
+                bool alias=op==101||KrtKroSsaDemandAlias(ssa,value);
+                bool narrow=KrtKroSsaNarrowArithmeticCast(ssa,value)>=0||KrtKroSsaComparison32Width(ssa,value)!=0||
+                    KrtKroSsaDemandTruncate(ssa,value);
+                int32 operand=0;
+                while(operand<count){
+                    int32 incoming=ssa.operands[ssa.operand_starts[value]+operand];
+                    bool observed=!alias&&!narrow&&(op!=19||!KrtKroSsaDemandFormal(ssa,formals,pure.functions,value,operand));
+                    if(observed&&!full[incoming]){full[incoming]=true;queue[queued]=incoming;queued++;}
+                    operand++;
+                }
+                value++;
+            }
+        }
+        function_index++;
+    }
+    cursor=0;
+    while(cursor<queued){
+        value=queue[cursor];cursor++;
+        if(ssa.ops[value]==101||KrtKroSsaDemandAlias(ssa,value)){
+            int32 operand=0;
+            while(operand<ssa.operand_counts[value]){
+                int32 incoming=ssa.operands[ssa.operand_starts[value]+operand];
+                if(!full[incoming]){full[incoming]=true;queue[queued]=incoming;queued++;}operand++;
+            }
+        }
+    }
+    function_index=0;
+    while(function_index<ssa.function_count){
+        if(pure.functions[function_index]){
+            value=ssa.starts[function_index];
+            while(value<ssa.ends[function_index]){low[value]=ssa.results[value]&&ssa.uses[value]>0&&!full[value];value++;}
+        }
+        function_index++;
+    }
+    delete full;delete queue;delete formals;delete pure.functions;delete pure;allocation.low32_values=low;return;
+}

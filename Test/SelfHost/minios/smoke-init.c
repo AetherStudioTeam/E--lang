@@ -43,6 +43,11 @@ int main(void) {
     if (run("/bin/krtc", automatic) != 0) { puts("PORT-FAIL automatic-link-argv"); shutdown(6); }
     const char *linked[] = {"/home/linked-answer", "space argument", "", "中文", NULL};
     if (run("/home/linked-answer", linked) != 42) { puts("PORT-FAIL automatic-linked-answer"); shutdown(7); }
+    const char *build_argv[] = {"/bin/krtc", "-O0", "/src/argv.krt", "-o", "/home/argv", NULL};
+    if (run("/bin/krtc", build_argv) != 0) { puts("PORT-FAIL default-linker"); shutdown(10); }
+    const char *argv[] = {"/home/argv", "space argument", "", "中文", NULL};
+    if (run("/home/argv", argv) != 42) { puts("PORT-FAIL argc-argv"); shutdown(11); }
+    puts("PORT-ARGV-PASS");
     const char *many[513]; many[0] = "/bin/krtc";
     for (int index=1; index<512; index++) many[index]="--version";
     many[512]=NULL;

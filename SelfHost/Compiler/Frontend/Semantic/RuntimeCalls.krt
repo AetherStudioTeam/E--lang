@@ -1,0 +1,23 @@
+// Intrinsics backed by managed functions use those ordinary signatures for
+// contextual argument binding. Their special IR operation does not erase the
+// parameter types needed by callbacks, conditional values or generic calls.
+KrtAstNode KrtNativeRuntimeFunction(KrtNativeBinding binding,string name) {
+    KrtAstNode function_node=binding.module.left;
+    while(function_node!=null){
+        if(function_node.native_runtime_builtin&&KrtNativeSpanWord(binding.source,function_node.name_start,function_node.name_length,name)){
+            return function_node;
+        }
+        function_node=function_node.next;
+    }
+    return null;
+}
+
+bool KrtNativeBindRuntimeArgument(KrtAstNode argument,KrtAstNode target,int32 index,KrtNativeBinding binding) {
+    KrtAstNode expected=KrtAstMake(KrtAstKind.Type,argument.start,0);
+    if(index<0||index>=target.parameter_count||target.parameter_refs[index]||
+       !KrtNativeSignatureType(expected,target,index,binding.module,binding.source)){
+        return KrtNativeBindingError(binding,argument);
+    }
+    if(!KrtNativeBindContextExpression(argument,expected,binding)){return false;}
+    return KrtNativeCompatibleValue(expected,argument)||KrtNativeBindingError(binding,argument);
+}

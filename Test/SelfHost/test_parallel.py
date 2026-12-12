@@ -42,7 +42,7 @@ class NativeParallelTests(unittest.TestCase):
     def monitor(self, jobs, kill_worker=False, deny_worker_output=False):
         process = subprocess.Popen([str(COMPILER), 'build', str(self.project), '--rebuild', '-O0', '-j', str(jobs)],
                                    cwd=self.work, env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        peak = 0; killed = False; deadline = time.monotonic() + 60; changed_directory = None
+        peak = 0; killed = False; deadline = time.monotonic() + 60; blocked_output = None
         try:
             while process.poll() is None:
                 if time.monotonic() > deadline:
@@ -51,11 +51,29 @@ class NativeParallelTests(unittest.TestCase):
                     children = [int(pid) for pid in Path(f'/proc/{process.pid}/task/{process.pid}/children').read_text().split()]
                 except FileNotFoundError:
                     children = []
+                # The whole-project link also spawns a child. Count and
+                # interrupt only the processes that actually compile units.
+                workers = {}
+                for child in children:
+                    try:
+                        argv = Path(f'/proc/{child}/cmdline').read_bytes().split(b'\0')
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+                    if b'--compile-worker' in argv and b'-o' in argv:
+                        workers[child] = Path(os.fsdecode(argv[argv.index(b'-o') + 1]))
+                children = list(workers)
                 peak = max(peak, len(children))
-                if deny_worker_output and children and changed_directory is None:
-                    directories = [path for path in self.work.rglob('.build-*') if path.is_dir()]
-                    if directories:
-                        changed_directory = directories[0]; changed_directory.chmod(0o500)
+                if deny_worker_output and children and blocked_output is None:
+                    # chmod is ineffective on some mounted drives and as root.
+                    # A directory at the requested object path cannot be replaced
+                    # by an atomic rename of a regular file on either filesystem.
+                    for output in workers.values():
+                        try:
+                            output.mkdir()
+                        except (FileExistsError, FileNotFoundError):
+                            continue
+                        blocked_output = output
+                        break
                 if kill_worker and children and not killed:
                     for child in reversed(children):
                         try:
@@ -82,8 +100,6 @@ class NativeParallelTests(unittest.TestCase):
                 time.sleep(0.001)
             stdout, stderr = process.communicate(timeout=5)
         finally:
-            if changed_directory is not None and changed_directory.exists():
-                changed_directory.chmod(0o700)
             if process.poll() is None:
                 process.kill(); process.communicate()
         return process.returncode, stdout, stderr, peak, killed

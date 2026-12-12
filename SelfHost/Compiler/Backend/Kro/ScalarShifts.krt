@@ -1,0 +1,42 @@
+// RAX contains the shifted word. A dynamic count occupies the complete RBX
+// word; compare it before CL or an immediate encoding can discard its bits.
+// Physical 32-bit callers normalize the resulting EAX in their typed boundary.
+bool KrtKroNativeScalarShiftOutside(KrtKroObject output,ref int32 pc,int32 bits,
+                                  bool right,bool unsigned_value) {
+    if(right&&!unsigned_value){
+        if(bits==64&&!KrtKroNativeByte(output,ref pc,72)){return false;}
+        return KrtKroNativeCode(output,ref pc,0xf8c1,2)&&KrtKroNativeByte(output,ref pc,bits-1);
+    }
+    return KrtKroNativeCode(output,ref pc,0xc031,2);
+}
+
+bool KrtKroNativeScalarShiftImmediate(KrtKroObject output,ref int32 pc,int32 bits,
+                                    bool right,bool unsigned_value,int64 count) {
+    if(bits!=32&&bits!=64){return false;}
+    if((uint64)count>=(uint64)bits){return KrtKroNativeScalarShiftOutside(output,ref pc,bits,right,unsigned_value);}
+    if(count==0){return bits==64||KrtKroNativeCode(output,ref pc,0xc089,2);}
+    if(bits==64&&!KrtKroNativeByte(output,ref pc,72)){return false;}
+    return KrtKroNativeByte(output,ref pc,193)&&
+        KrtKroNativeByte(output,ref pc,right?(unsigned_value?232:248):224)&&
+        KrtKroNativeByte(output,ref pc,(int32)count);
+}
+
+bool KrtKroNativeScalarShift(KrtKroObject output,ref int32 pc,int32 bits,
+                           bool right,bool unsigned_value) {
+    if(bits!=32&&bits!=64){return false;}
+    // mov rcx,rbx; cmp rcx,bits; jae outside. Unsigned comparison also
+    // classifies a negative signed count as an out-of-range amount.
+    if(!KrtKroNativeCode(output,ref pc,0xd98948,3)||
+       !KrtKroNativeCode(output,ref pc,0xf98348,3)||!KrtKroNativeByte(output,ref pc,bits)||
+       !KrtKroNativeCode(output,ref pc,0x830f,2)){return false;}
+    int32 outside=pc;
+    if(!KrtKroNativeU32(output,ref pc,0)){return false;}
+    if(bits==64&&!KrtKroNativeByte(output,ref pc,72)){return false;}
+    if(!KrtKroNativeByte(output,ref pc,211)||
+       !KrtKroNativeByte(output,ref pc,right?(unsigned_value?232:248):224)||
+       !KrtKroNativeByte(output,ref pc,233)){return false;}
+    int32 finish=pc;
+    return KrtKroNativeU32(output,ref pc,0)&&KrtKroEmitTextU32(output,outside,pc-outside-4)&&
+        KrtKroNativeScalarShiftOutside(output,ref pc,bits,right,unsigned_value)&&
+        KrtKroEmitTextU32(output,finish,pc-finish-4);
+}

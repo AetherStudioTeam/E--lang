@@ -1,0 +1,36 @@
+// A sole narrow result immediately consumed by a native register-argument
+// call can be computed in its actual ABI destination. Every other argument
+// remains in its existing constant, callee-saved bank or frame home. The plan
+// changes physical transfers only; all SSA computations and calls still run.
+void KrtKroSsaCallTransfers(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtForeignModulePlan foreign_plans){
+    int32[] registers=new int32[ssa.count];
+    if(KrtDriverOptimization<=0||KrtDriverDebug){allocation.call_argument_registers=registers;return;}
+    int32 value=0;
+    while(value<ssa.count){
+        int32 cast=KrtKroSsaNarrowArithmeticCast(ssa,value);
+        if(cast>=0&&ssa.uses[cast]==1){
+            int32 block=ssa.value_blocks[cast];int32 call=cast+1;
+            while(call<ssa.block_ends[block]&&ssa.ops[call]==0){call++;}
+            if(call<ssa.block_ends[block]&&ssa.value_blocks[call]==block&&ssa.ops[call]==19&&
+                !ssa.handlers[ssa.block_functions[block]]&&ssa.operand_counts[call]>=1&&ssa.operand_counts[call]<=6&&
+                ssa.extra[call]==ssa.operand_counts[call]&&KrtForeignInstructionPlan(foreign_plans,ssa,call)==null){
+                int32 argument=0;int32 selected=-1;bool valid=true;
+                while(argument<ssa.operand_counts[call]){
+                    int32 incoming=ssa.operands[ssa.operand_starts[call]+argument];
+                    if(incoming==cast){if(selected>=0){valid=false;}selected=argument;}
+                    else if(incoming<0||incoming>=ssa.count||!ssa.results[incoming]||
+                        (ssa.ops[incoming]!=1&&(allocation.registers[incoming]<0||allocation.registers[incoming]>3||
+                        (allocation.registers[incoming]==0&&allocation.spills[incoming]<0)))){valid=false;}
+                    argument++;
+                }
+                if(valid&&selected>=0){registers[cast]=KrtKroSsaArgumentRegister(selected)+1;}
+            }
+        }
+        value++;
+    }
+    allocation.call_argument_registers=registers;return;
+}
+
+int32 KrtKroSsaCallTransferRegister(KrtSsaAllocation allocation,int32 value){
+    return allocation.call_argument_registers==null?-1:allocation.call_argument_registers[value]-1;
+}

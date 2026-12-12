@@ -28,8 +28,7 @@ def main():
         "test_frontend_allocation": [prefix + name for name in (
             "Compiler/Frontend/Parser/Ast.c", "Compiler/Frontend/Semantic/SemanticAnalyzer.c",
             "Compiler/Frontend/Semantic/SymbolTable.c", "Compiler/Frontend/Semantic/Generics.c",
-            "Compiler/Frontend/CompilerError.c", "Core/Memory/Allocator.c", "Core/Memory/Arena.c",
-            "Core/Utils/OutputCache.c")],
+            "Compiler/Frontend/CompilerError.c", "Core/Memory/Allocator.c", "Core/Memory/Arena.c")],
     }
     results = []
     with tempfile.TemporaryDirectory(prefix="kairote-quality-") as temporary:
@@ -42,7 +41,10 @@ def main():
                        str(HERE / (name + ".c")), *[str(ROOT / path) for path in sources],
                        "-Wl,--gc-sections", "-lm", "-lpthread", "-o", str(binary)]
             if name == "test_elf_failure":
-                command += ["-L" + str(ROOT / "ArkLink/build"), "-larklink"]
+                library_dir = ROOT / "build/ArkLink"
+                if not (library_dir / "libarklink.a").is_file():
+                    library_dir = ROOT / "ArkLink/build"
+                command += ["-L" + str(library_dir), "-larklink"]
             if name == "test_frontend_allocation":
                 command += ["-Wl,--wrap=" + function for function in (
                     "KrtSafeMalloc", "KrtSafeCalloc", "KrtSafeRealloc", "KrtSafeStrdup", "KrtArenaAlloc")]

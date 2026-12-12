@@ -1,0 +1,183 @@
+// SSA integer payload homes contain bytes, never a snapshot pointer. The
+// legacy ABI still observes a 16-byte snapshot address at an explicit boundary.
+bool KrtKroSsaWideHomeRead(KrtSsaAllocation allocation,KrtKroObject output,ref int32 pc,
+    int32 value,bool high,int32 target) {
+    int32 bank=high?allocation.register_highs[value]:allocation.registers[value];
+    int32 slot=high?allocation.spills_highs[value]:allocation.spills[value];
+    if(bank>0) {return bank<=3&&KrtForeignMove(output,ref pc,target,11+bank);}
+    return slot>=0&&KrtForeignMemory(output,ref pc,false,target,5,-8*(slot+1));
+}
+
+bool KrtKroSsaWideHomeStore(KrtSsaAllocation allocation,KrtKroObject output,ref int32 pc,
+    int32 value,bool high,int32 source) {
+    int32 bank=high?allocation.register_highs[value]:allocation.registers[value];
+    int32 slot=high?allocation.spills_highs[value]:allocation.spills[value];
+    if(bank>0) {return bank<=3&&KrtForeignMove(output,ref pc,11+bank,source);}
+    return slot>=0&&KrtForeignMemory(output,ref pc,true,source,5,-8*(slot+1));
+}
+
+// Accept the all-zero default snapshot. Both words are loaded before any
+// destination home is written, including a dying input's reused register.
+bool KrtKroSsaWideSnapshotPayload(KrtKroObject output,ref int32 pc) {
+    return KrtKroNativeCode(output,ref pc,0xc08548,3) &&
+        KrtKroNativeCode(output,ref pc,0x0974,2) &&
+        KrtKroNativeCode(output,ref pc,0x08508b48,4) &&
+        KrtKroNativeCode(output,ref pc,0x008b48,3) &&
+        KrtKroNativeCode(output,ref pc,0x04eb,2) &&
+        KrtKroNativeCode(output,ref pc,0xd231c031,4);
+}
+
+bool KrtKroSsaWideReadPayload(KrtSsaModule ssa,KrtSsaAllocation allocation,
+    KrtKroObject output,ref int32 pc,int32 value) {
+    if(value<0||value>=ssa.count||!ssa.results[value]) {return false;}
+    if(KrtSsaWidePayload(ssa,value)) {
+        return allocation.location_kinds[value]==2 &&
+            KrtKroSsaWideHomeRead(allocation,output,ref pc,value,false,0) &&
+            KrtKroSsaWideHomeRead(allocation,output,ref pc,value,true,2);
+    }
+    return KrtKroSsaRead(ssa,allocation,output,ref pc,value) &&
+        KrtKroSsaWideSnapshotPayload(output,ref pc);
+}
+
+bool KrtKroSsaWideStorePayload(KrtSsaModule ssa,KrtSsaAllocation allocation,
+    KrtKroObject output,ref int32 pc,int32 value) {
+    if(!KrtSsaWidePayload(ssa,value)||allocation.location_kinds[value]!=2) {return false;}
+    if(ssa.uses[value]==0) {return true;}
+    return KrtKroSsaWideHomeStore(allocation,output,ref pc,value,false,0) &&
+        KrtKroSsaWideHomeStore(allocation,output,ref pc,value,true,2);
+}
+
+// Materialization is per SSA value and stays valid through all phi reads and
+// an ABI call. RAX/R11 are the only scratch registers: previously placed ABI
+// arguments, including RDX and RCX, remain intact.
+bool KrtKroSsaWideReadWord(KrtSsaModule ssa,KrtSsaAllocation allocation,
+    KrtKroObject output,ref int32 pc,int32 value) {
+    if(!KrtSsaWidePayload(ssa,value)||allocation.location_kinds[value]!=2 ||
+        allocation.wide_snapshot_offsets==null) {return false;}
+    int32 offset=allocation.wide_snapshot_offsets[value];
+    int32 function_index=ssa.block_functions[ssa.value_blocks[value]];
+    if(offset<0||offset>allocation.wide_snapshot_bytes[function_index]-16||
+        output.native_wide_base<offset+16) {return false;}
+    int32 displacement=offset-output.native_wide_base;
+    return KrtKroSsaWideHomeRead(allocation,output,ref pc,value,false,0) &&
+        KrtForeignMemory(output,ref pc,true,0,5,displacement) &&
+        KrtKroSsaWideHomeRead(allocation,output,ref pc,value,true,11) &&
+        KrtForeignMemory(output,ref pc,true,11,5,displacement+8) &&
+        KrtForeignAddress(output,ref pc,0,5,displacement);
+}
+
+// The complete-word bridge receives an address in RAX. This is used only at
+// existing memory/ABI boundaries or after all phi sources have been captured.
+bool KrtKroSsaWideStoreWord(KrtSsaModule ssa,KrtSsaAllocation allocation,
+    KrtKroObject output,ref int32 pc,int32 value) {
+    return KrtKroSsaWideSnapshotPayload(output,ref pc) &&
+        KrtKroSsaWideStorePayload(ssa,allocation,output,ref pc,value);
+}
+
+// Load the right payload first. The left reader uses only RAX/RDX/R11 and
+// therefore preserves RCX/RBX without an evaluation-stack round trip.
+bool KrtKroSsaWideOperands(KrtSsaModule ssa,KrtSsaAllocation allocation,
+    KrtKroObject output,ref int32 pc,int32 value) {
+    if(ssa.operand_counts[value]!=2) {return false;}
+    int32 start=ssa.operand_starts[value];
+    return KrtKroSsaWideReadPayload(ssa,allocation,output,ref pc,ssa.operands[start+1]) &&
+        KrtForeignMove(output,ref pc,1,0) && KrtForeignMove(output,ref pc,3,2) &&
+        KrtKroSsaWideReadPayload(ssa,allocation,output,ref pc,ssa.operands[start]);
+}
+
+// Only address-returning legacy operations still need a transient wide box.
+// Payload materialization has its own fixed arena, sized by allocation.
+int32 KrtKroSsaWideScratchBytes(KrtSsaModule ssa,int32 value) {
+    int32 op=ssa.ops[value];
+    if(op==69) {return 16;}
+    if(op==67&&ssa.extra[value]==0) {return 16;}
+    return 0;
+}
+
+bool KrtKroSsaWidePost(KrtSsaModule ssa,KrtSsaAllocation allocation,
+    KrtKroObject output,ref int32 pc,int32 value) {
+    if(ssa.operand_counts[value]!=1) {return false;}
+    int32 increment=(int32)ssa.args[value];
+    if(increment!=1&&increment!=-1) {return false;}
+    int32 source=ssa.operands[ssa.operand_starts[value]];
+    bool packed=ssa.extra[value]!=0;
+    if(!KrtKroSsaRead(ssa,allocation,output,ref pc,source) ||
+       !KrtForeignMove(output,ref pc,10,0)) {return false;}
+    if(packed) {
+        if(!KrtForeignMemory(output,ref pc,false,2,10,8) ||
+           !KrtForeignMemory(output,ref pc,false,0,10,0)) {return false;}
+    } else if(!KrtForeignMemory(output,ref pc,false,0,10,0) ||
+              !KrtKroSsaWideSnapshotPayload(output,ref pc)) {return false;}
+    // Snapshot the postfix result before changing the lvalue's storage.
+    if(!KrtKroSsaWideStorePayload(ssa,allocation,output,ref pc,value)) {return false;}
+    if(!KrtKroNativeCode(output,ref pc,increment==1?0x01c08348:0x01e88348,4) ||
+       !KrtKroNativeCode(output,ref pc,increment==1?0x00d28348:0x00da8348,4)) {return false;}
+    if(packed) {
+        return KrtForeignMemory(output,ref pc,true,0,10,0) &&
+            KrtForeignMemory(output,ref pc,true,2,10,8);
+    }
+    return KrtKroNativeWideBox(output,ref pc) &&
+        KrtForeignMemory(output,ref pc,true,0,10,0);
+}
+
+// Consume native SSA payloads directly. The existing arithmetic cores are
+// shared by legacy emission and this path; exception and overflow semantics
+// are unchanged. Persistent fields, aggregate copies and C/internal sret
+// boundaries continue to copy exactly sixteen bytes.
+bool KrtKroSsaWide(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtKroObject output,
+    ref int32 pc,int32 value,int32 scratch_slot,ref bool emitted) {
+    emitted=false;
+    int32 op=ssa.ops[value];
+    bool load=op==22&&(ssa.extra[value]==16||ssa.extra[value]==-16);
+    bool store=op==23&&(ssa.extra[value]==16||ssa.extra[value]==-16);
+    if(!load&&!store&&op!=60&&op!=61&&op!=62&&op!=63&&op!=66&&op!=67&&op!=68) {return true;}
+    emitted=true;
+    int32 start=ssa.operand_starts[value];
+    bool scratch=op==61||op==68;
+    if(scratch&&!KrtKroNativePreserveRegisters(output,ref pc,scratch_slot,false)) {return false;}
+    bool ok=true;
+    if(load) {
+        ok=ssa.operand_counts[value]==1 && KrtKroSsaRead(ssa,allocation,output,ref pc,ssa.operands[start]) &&
+            KrtForeignMemory(output,ref pc,false,2,0,8) && KrtForeignMemory(output,ref pc,false,0,0,0);
+    } else if(store) {
+        ok=ssa.operand_counts[value]==2 && KrtKroSsaRead(ssa,allocation,output,ref pc,ssa.operands[start]) &&
+            KrtForeignMove(output,ref pc,8,0) &&
+            KrtKroSsaWideReadPayload(ssa,allocation,output,ref pc,ssa.operands[start+1]) &&
+            KrtForeignMemory(output,ref pc,true,0,8,0) && KrtForeignMemory(output,ref pc,true,2,8,8);
+    } else if(op==60) {
+        int32 mode=(int32)ssa.args[value];
+        if(ssa.operand_counts[value]!=1) {ok=false;}
+        else if(mode==2||mode==5) {ok=KrtKroSsaWideReadPayload(ssa,allocation,output,ref pc,ssa.operands[start]);}
+        else if(mode==0||mode==1) {
+            ok=KrtKroSsaRead(ssa,allocation,output,ref pc,ssa.operands[start]) &&
+                KrtKroNativeCode(output,ref pc,mode==0?0x9948:0xd231,2);
+        } else {ok=false;}
+    } else if(op==61||op==62) {
+        ok=KrtKroSsaWideOperands(ssa,allocation,output,ref pc,value);
+        if(ok) {ok=op==61?KrtKroNativeWideBinaryPayload(output,ref pc,(int32)ssa.args[value],ssa.extra[value]!=0):
+            KrtKroNativeWideComparePayload(output,ref pc,(int32)ssa.args[value],ssa.extra[value]!=0);}
+    } else if(op==63) {
+        ok=ssa.operand_counts[value]==1 &&
+            KrtKroSsaWideReadPayload(ssa,allocation,output,ref pc,ssa.operands[start]) &&
+            KrtKroNativeWideUnaryPayload(output,ref pc,(int32)ssa.args[value]);
+    } else if(op==66) {
+        ok=ssa.operand_counts[value]==0 && KrtKroNativeCode(output,ref pc,0xb848,2) &&
+            KrtKroNativeU64(output,ref pc,ssa.args[value]) && KrtKroNativeCode(output,ref pc,0xba48,2) &&
+            KrtKroNativeU64(output,ref pc,ssa.extra[value]);
+    } else if(op==67) {ok=KrtKroSsaWidePost(ssa,allocation,output,ref pc,value);}
+    else if(op==68) {
+        int32 mode=(int32)ssa.args[value];int32 width=(int32)ssa.extra[value];
+        if(ssa.operand_counts[value]!=1) {ok=false;}
+        else if(mode==1||mode==2) {
+            ok=KrtKroSsaWideReadPayload(ssa,allocation,output,ref pc,ssa.operands[start]) &&
+                KrtKroNativeWideFloatToBitsPayload(output,ref pc,mode,width);
+        } else if(mode==3||mode==4) {
+            ok=KrtKroSsaRead(ssa,allocation,output,ref pc,ssa.operands[start]) &&
+                KrtKroNativeByte(output,ref pc,80) && KrtKroNativeFloatWidePayload(output,ref pc,mode,width);
+        } else {ok=false;}
+    }
+    if(!ok||(scratch&&!KrtKroNativePreserveRegisters(output,ref pc,scratch_slot,true))) {return false;}
+    if(!ssa.results[value]||op==67) {return true;}
+    return KrtSsaWidePayload(ssa,value)?KrtKroSsaWideStorePayload(ssa,allocation,output,ref pc,value):
+        KrtKroSsaStore(ssa,allocation,output,ref pc,value);
+}

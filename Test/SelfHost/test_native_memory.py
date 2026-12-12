@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from Test.SelfHost.Bootstrap import ARKLINK, KRTC, ROOT, Bootstrap
+from Test.SelfHost.Bootstrap import ARKLINK, KRTC, ROOT, Bootstrap, seed_support
 
 
 class NativeMemoryTest(unittest.TestCase):
@@ -14,7 +14,8 @@ class NativeMemoryTest(unittest.TestCase):
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory(prefix="krt-native-memory-")
         cls.build = Bootstrap(Path(cls.directory.name))
-        cls.compiler = cls.build.seed()
+        cls.compiler = (Path(os.environ['SELFHOST_COMPILER']).resolve()
+                        if 'SELFHOST_COMPILER' in os.environ else cls.build.seed())
 
     @classmethod
     def tearDownClass(cls):
@@ -49,24 +50,65 @@ int32 main() {
 
     def test_delete_unmaps_arrays_and_objects_and_accepts_null(self):
         source = """
+using System.GC;
 class Box { public int64 value; }
+class LargeBox { public byte storage[65536]; public int64 value; }
 int32 main() {
+    GC.Enable(false);
+    int64 initial_bytes = GC.LiveBytes();
+    int64 initial_objects = GC.LiveObjects();
     byte[] data = new byte[4096];
     Box box = new Box();
     if (data == null || box == null) { return 1; }
+    if (GC.LiveObjects() != initial_objects + 2 ||
+        GC.LiveBytes() <= initial_bytes + 4096) { return 2; }
+    data[0] = 99; data[4095] = 123;
     box.value = 73;
+    int64 small_address = (int64)data;
+    int64 small_object_address = (int64)box;
+    delete data; delete box;
+    if (GC.LiveBytes() != initial_bytes ||
+        GC.LiveObjects() != initial_objects) { return 3; }
+
+    // Small allocations return to the pool; reused payloads must be cleared.
+    data = new byte[4096]; box = new Box();
+    if (data == null || box == null) { return 4; }
+    if ((int64)data != small_address || (int64)box != small_object_address) { return 5; }
+    int32 i = 0;
+    while (i < 4096) { if (data[i] != 0) { return 6; } i++; }
+    if (box.value != 0 || GC.LiveObjects() != initial_objects + 2) { return 7; }
+    delete data; delete box;
+    if (GC.LiveBytes() != initial_bytes ||
+        GC.LiveObjects() != initial_objects) { return 8; }
+
+    // Dedicated allocations exceed the small-pool cutoff and really unmap.
+    byte[] large_data = new byte[65536];
+    if (large_data == null || GC.LiveBytes() < initial_bytes + 65536) { return 9; }
+    int64 array_bytes = GC.LiveBytes();
+    LargeBox large_box = new LargeBox();
+    // sizeof(class) measures the reference, so use the live payload accounting.
+    if (large_box == null || GC.LiveBytes() < array_bytes + 65536 ||
+        GC.LiveObjects() != initial_objects + 2) { return 9; }
+    large_data[0] = 31; large_data[65535] = 47;
+    large_box.storage[0] = 59; large_box.storage[65535] = 61; large_box.value = 73;
     unsafe(using krt.mem;) {
         byte* vector = stackalloc byte[1];
-        int64 address = (int64)data - 16;
-        int64 object_address = (int64)box - 16;
-        if (syscall(27, address, 4096, (int64)vector, 0, 0, 0) != 0) { return 2; }
-        delete data; delete box;
-        if (syscall(27, address, 4096, (int64)vector, 0, 0, 0) != -12) { return 3; }
-        if (syscall(27, object_address, 4096, (int64)vector, 0, 0, 0) != -12) { return 4; }
+        int64 address = (int64)large_data - 16;
+        int64 object_address = (int64)large_box - 16;
+        if (syscall(27, address, 4096, (int64)vector, 0, 0, 0) != 0 ||
+            syscall(27, object_address, 4096, (int64)vector, 0, 0, 0) != 0) { return 10; }
+        delete large_data; delete large_box;
+        if (syscall(27, address, 4096, (int64)vector, 0, 0, 0) != -12) { return 11; }
+        if (syscall(27, object_address, 4096, (int64)vector, 0, 0, 0) != -12) { return 12; }
     }
+    if (GC.LiveBytes() != initial_bytes ||
+        GC.LiveObjects() != initial_objects) { return 13; }
     byte[] nothing = null;
     Box no_box = null;
     delete nothing; delete no_box; delete null;
+    if (GC.LiveBytes() != initial_bytes ||
+        GC.LiveObjects() != initial_objects) { return 14; }
+    GC.Enable(true);
     return 0;
 }
 """
@@ -201,6 +243,7 @@ int32 main() {
             body += ["KrtNativeEmit(m,(int32)KrtNativeOp.Return,0,1);",
                      f'if (!KrtKroEmitNativeModule(m,o) || !KrtKroWriteObjectToPath(o,"{name}.kro")) {{ return 2; }}']
         source = work / "emitter.krt"
+        parts.extend(path.read_text() for path in seed_support())
         source.write_text("\n".join(parts + body + ["return 0; }"]))
         emitter = work / "emitter"
         self.build.run([KRTC, "-O2", source, "output", emitter], work)

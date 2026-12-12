@@ -24,7 +24,7 @@ char* name_mangle_names(const char** namespaces, const char* name);
 
 char* name_mangle_from_ast(ASTNode* namespace_node, const char* name);
 
-char* name_mangle_function(const char** namespaces, const char* function_name, KrtTokenType* param_types,
+char* name_mangle_function(const char** namespaces, const char* function_name, const KrtTokenType* param_types,
                            int param_count);
 
 char* name_mangle_class_member(const char** namespaces, const char* class_name, const char* member_name);

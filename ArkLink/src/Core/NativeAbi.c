@@ -36,6 +36,22 @@ static uint64_t hash_bytes(const uint8_t* p, size_t size) {
 static int prefix(const char* name, const char* value) {
     return name && strncmp(name, value, strlen(value)) == 0;
 }
+static int runtime_protocol(const char* name) {
+    int managed = prefix(name, "_KRT_MANAGED");
+    if (!managed && !prefix(name, "_KRT_RUNTIME")) return 0;
+    const char* p = name + 12;
+    if (*p < '0' || *p > '9') return 0;
+    int invalid = *p == '0';
+    uint32_t protocol = 0;
+    while (*p >= '0' && *p <= '9') {
+        unsigned digit = (unsigned)(*p - '0');
+        if (protocol > UINT32_C(214748364) || (protocol == UINT32_C(214748364) && digit > 7)) invalid = 1;
+        if (!invalid) protocol = protocol * 10 + digit;
+        p++;
+    }
+    if (!(managed ? prefix(p, "_FN_") : (prefix(p, "_G_") || prefix(p, "_J_") || prefix(p, "_L_")))) return 0;
+    return invalid ? -1 : (int)protocol;
+}
 static int range(size_t offset, size_t size, size_t total) {
     return offset <= total && size <= total - offset;
 }
@@ -66,11 +82,12 @@ static ArkLinkResult insert(AbiIndex* index, const AbiRecord* record) {
         }
         return ARK_LINK_OK;
     }
-    if (index->count >= 1048576) return failure("E_ABI_MANIFEST", record->path, "too many native contract identities");
+    if (index->count == SIZE_MAX) return ARK_LINK_ERR_MEMORY;
     AbiRecord* item = malloc(sizeof(*item));
     if (!item) return ARK_LINK_ERR_MEMORY;
     *item = *record; item->next = index->buckets[bucket]; index->buckets[bucket] = item; index->count++;
-    if (index->count < index->capacity * 3 / 4 || index->capacity >= 1048576) return ARK_LINK_OK;
+    if (index->count < index->capacity-index->capacity/4) return ARK_LINK_OK;
+    if (index->capacity > SIZE_MAX/2/sizeof(*index->buckets)) return ARK_LINK_ERR_MEMORY;
     size_t capacity = index->capacity * 2;
     AbiRecord** buckets = calloc(capacity, sizeof(*buckets));
     if (!buckets) return ARK_LINK_ERR_MEMORY;
@@ -136,7 +153,7 @@ static ArkLinkResult read_manifest(AbiIndex* index, const ArkLinkUnit* unit, con
         } else {
             if (referenced >= unit->symbol_count ||
                 (flags != ARK_ABI_FUNC_UNDEFINED && flags != ARK_ABI_FUNC_DEFINED &&
-                 (flags != ARK_ABI_FUNC_WEAK || version != 3)) ||
+                 (flags != ARK_ABI_FUNC_WEAK || version < 3)) ||
                 !required[referenced] || recorded[referenced] || nominal_size < 6 ||
                 contract_size < (uint64_t)nominal_size + 18)
                 return failure("E_ABI_MANIFEST", unit->path, "invalid or duplicate function contract record");
@@ -148,13 +165,15 @@ static ArkLinkResult read_manifest(AbiIndex* index, const ArkLinkUnit* unit, con
                  (!code || code->kind != ARK_SECTION_CODE || !range((size_t)symbol->value,symbol->size,code->size))) ||
                 (!flags && (symbol->section_index || symbol->value || symbol->size)))
                 return failure("E_ABI_MANIFEST", unit->path, "function record disagrees with symbol definition");
-            int named = prefix(symbol->name,"_KRT3$");
-            if ((named && version != 3) || memcmp(record.nominal,"_KRT1$",6) ||
-                memcmp(record.contract,named?"KRTABI3":"KRTABI2",7) || memcmp(record.contract+7,record.nominal,nominal_size))
+            int protocol = prefix(symbol->name,"_KRT4$") ? 4 : prefix(symbol->name,"_KRT3$") ? 3 : 2;
+            const char* contract_magic = protocol==4 ? "KRTABI4" : protocol==3 ? "KRTABI3" : "KRTABI2";
+            const char* symbol_prefix = protocol==4 ? "_KRT4$" : protocol==3 ? "_KRT3$" : "_KRT2$";
+            if (protocol > version || memcmp(record.nominal,"_KRT1$",6) ||
+                memcmp(record.contract,contract_magic,7) || memcmp(record.contract+7,record.nominal,nominal_size))
                 return failure("E_ABI_MANIFEST", unit->path, "invalid canonical function identity");
             uint64_t digest = hash_bytes(record.contract,contract_size);
             size_t expected_size = nominal_size + 18;
-            if (strlen(symbol->name) != expected_size || strncmp(symbol->name,named?"_KRT3$":"_KRT2$",6) ||
+            if (strlen(symbol->name) != expected_size || strncmp(symbol->name,symbol_prefix,6) ||
                 memcmp(symbol->name+6,record.nominal+6,nominal_size-6) || memcmp(symbol->name+nominal_size,"$H",2))
                 return failure("E_ABI_MANIFEST", unit->path, "invalid native fingerprint symbol");
             for (unsigned digit = 0; digit < 16; digit++) {
@@ -253,10 +272,11 @@ static ArkLinkResult weak_insert(WeakIndex* index,const ArkLinkUnit* unit,const 
         return weak_descriptor_equal(&candidate,item)?ARK_LINK_OK:
             failure("E_ABI_LAYOUT",unit->path,"weak runtime descriptors disagree exactly");
     }
-    if(index->count>=1048576) return failure("E_ABI_MANIFEST",unit->path,"too many runtime descriptor identities");
+    if(index->count==SIZE_MAX) return ARK_LINK_ERR_MEMORY;
     WeakRecord* item=malloc(sizeof(*item));if(!item) return ARK_LINK_ERR_MEMORY;
     *item=candidate;item->next=index->buckets[bucket];index->buckets[bucket]=item;index->count++;
-    if(index->count<index->capacity*3/4||index->capacity>=1048576) return ARK_LINK_OK;
+    if(index->count<index->capacity-index->capacity/4) return ARK_LINK_OK;
+    if(index->capacity>SIZE_MAX/2/sizeof(*index->buckets)) return ARK_LINK_ERR_MEMORY;
     size_t capacity=index->capacity*2;WeakRecord** buckets=calloc(capacity,sizeof(*buckets));if(!buckets) return ARK_LINK_ERR_MEMORY;
     for(size_t i=0;i<index->capacity;i++) {
         item=index->buckets[i];while(item) {WeakRecord* next=item->next;bucket=(size_t)(item->hash&(capacity-1));item->next=buckets[bucket];buckets[bucket]=item;item=next;}
@@ -270,29 +290,38 @@ ArkLinkResult ark_native_abi_validate(ArkLinkUnit* const* units, size_t count) {
     WeakIndex weak={0};weak.capacity=256;weak.buckets=calloc(weak.capacity,sizeof(*weak.buckets));
     if(!weak.buckets) {index_destroy(&index);return ARK_LINK_ERR_MEMORY;}
     ArkLinkResult result = ARK_LINK_OK;
+    int registry_protocol = 0;
     for (size_t u = 0; u < count && result == ARK_LINK_OK; u++) {
         const ArkLinkUnit* unit = units[u]; if (!unit) continue;
         uint8_t* required = calloc(unit->symbol_count ? unit->symbol_count : 1,1);
         uint8_t* recorded = calloc(unit->symbol_count ? unit->symbol_count : 1,1);
-        const ArkSymbolDesc* markers[3] = {NULL,NULL,NULL};
+        const ArkSymbolDesc* markers[5] = {NULL,NULL,NULL,NULL,NULL};
         if (!required || !recorded) { free(required); free(recorded); result=ARK_LINK_ERR_MEMORY; break; }
         for (size_t i = 0; i < unit->symbol_count && result == ARK_LINK_OK; i++) {
             const ArkSymbolDesc* symbol = &unit->symbols[i];
             if (!symbol->name) { result=failure("E_ABI_MANIFEST",unit->path,"invalid object symbol string"); break; }
+            int protocol = runtime_protocol(symbol->name);
+            if (protocol < 0 || (protocol && registry_protocol && protocol != registry_protocol)) {
+                result=failure("E_RUNTIME_ABI",unit->path,protocol < 0 ? "invalid managed registry protocol" :
+                    "managed registry protocols disagree; recompile runtime objects"); break;
+            }
+            if (protocol) registry_protocol = protocol;
             int marker = strcmp(symbol->name,"_KRT_ABI2_MANIFEST")==0 ? 0 :
-                strcmp(symbol->name,"_KRT_ABI3_MANIFEST")==0 ? 1 : strcmp(symbol->name,"_KRT_ABI3_TYPES")==0 ? 2 : -1;
+                strcmp(symbol->name,"_KRT_ABI3_MANIFEST")==0 ? 1 : strcmp(symbol->name,"_KRT_ABI3_TYPES")==0 ? 2 :
+                strcmp(symbol->name,"_KRT_ABI4_MANIFEST")==0 ? 3 : strcmp(symbol->name,"_KRT_ABI4_TYPES")==0 ? 4 : -1;
             if (marker >= 0) {
                 if (markers[marker]) { result=failure("E_ABI_MANIFEST",unit->path,"duplicate native manifest"); break; }
                 markers[marker]=symbol;
             }
-            required[i] = (uint8_t)(prefix(symbol->name,"_KRT2$") || prefix(symbol->name,"_KRT3$"));
+            required[i] = (uint8_t)(prefix(symbol->name,"_KRT2$") || prefix(symbol->name,"_KRT3$") || prefix(symbol->name,"_KRT4$"));
             if (symbol->section_index && symbol->binding == ARK_BIND_WEAK &&
-                (prefix(symbol->name,"_KRTD3$")||prefix(symbol->name,"_KRTK3$")||prefix(symbol->name,"_KRTI3$")||prefix(symbol->name,"_KRTM3$"))) {
+                (prefix(symbol->name,"_KRTD3$")||prefix(symbol->name,"_KRTK3$")||prefix(symbol->name,"_KRTI3$")||prefix(symbol->name,"_KRTM3$")||prefix(symbol->name,"_KRTA3$")||
+                 prefix(symbol->name,"_KRTD4$")||prefix(symbol->name,"_KRTK4$")||prefix(symbol->name,"_KRTI4$")||prefix(symbol->name,"_KRTM4$")||prefix(symbol->name,"_KRTA4$"))) {
                 result=weak_insert(&weak,unit,symbol);
             }
         }
-        for (int i = 0; i < 3 && result == ARK_LINK_OK; i++) if (markers[i])
-            result=read_manifest(&index,unit,markers[i],i==0?2:3,i==2,required,recorded);
+        for (int i = 0; i < 5 && result == ARK_LINK_OK; i++) if (markers[i])
+            result=read_manifest(&index,unit,markers[i],i==0?2:i<3?3:4,i==2||i==4,required,recorded);
         for (size_t i=0;i<unit->symbol_count && result==ARK_LINK_OK;i++)
             result=storage_record(&index,unit,&unit->symbols[i]);
         for (size_t i = 0; i < unit->symbol_count && result == ARK_LINK_OK; i++) if (required[i] && !recorded[i])

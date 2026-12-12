@@ -178,13 +178,13 @@ int32 main(){
     def test_unmanaged_constraints_allow_only_transitively_unmanaged_storage(self):
         self.execute_value('''
 struct Atom{uint16 a;byte b;}
-struct Native{Atom atoms[3];int32* address;fn(int32)->int32 callback;byte bytes[5];}
-struct Pointers{int32* pointers[2];fn()->int32 callbacks[2];string* text;}
+struct Native{Atom atoms[3];int32* address;byte* entry;byte bytes[5];}
+struct Pointers{int32* pointers[2];byte* entries[2];string* text;}
 struct Node{Node* next;int64 value;}
 int32 Size<T>() where T:unmanaged{return sizeof(T);}
 int32 main(){
     if(Size<Native>()!=40 || Size<Atom>()!=4 || Size<Node>()!=16 || Size<uint128>()!=16 || Size<Pointers>()!=40){return 1;}
-    if(Size<int32*>()!=8 || Size<fn(int32)->int32>()!=8 || Size<fn()->int32[]>()!=8){return 2;}
+    if(Size<int32*>()!=8 || sizeof(fn(int32)->int32)!=8 || sizeof(fn()->int32[])!=8){return 2;}
     return 0;
 }
 ''')
@@ -197,6 +197,9 @@ int32 main(){
             'struct Outer{string strings[2];}',
             'struct Box<T>{T value;}struct Outer{Box<string> inner;}',
             'struct Outer{int32*[] values;}',
+            'struct Outer{fn(int32)->int32 callback;}',
+            'struct Outer{fn()->int32 callbacks[2];}',
+            'struct Box<T>{T value;}struct Outer{Box<fn()->int32> inner;}',
         )
         for index,layout in enumerate(layouts):
             with self.subTest(layout=layout):
@@ -208,6 +211,8 @@ int32 main(){
                 self.assertNotIn(b'E_PARSE',result.stderr)
                 self.assertFalse(output.exists())
         function_arrays=(
+            'int32 Size<T>() where T:unmanaged{return sizeof(T);}int32 main(){return Size<fn(int32)->int32>();}',
+            'int32 Size<T>() where T:unmanaged{return sizeof(T);}int32 main(){return Size<fn()->int32[]>();}',
             'int32 Check<T>(T value) where T:unmanaged{return 0;}int32 main(){fn()->int32 values[1];return Check(values);}',
             'int32 Check<T>(T value) where T:unmanaged{return 0;}int32 Read(){return 17;}T[] Make<T>(T callback){T[] values=new T[1];values[0]=callback;return values;}int32 main(){var values=Make(&Read);return Check(values);}',
             'struct Wrapper<T>{T callbacks;}int32 Require<T>() where T:unmanaged{return 0;}int32 Check<T>(T value){return Require<Wrapper<T>>();}int32 Read(){return 17;}T[] Make<T>(T callback){T[] values=new T[1];values[0]=callback;return values;}int32 main(){var values=Make(&Read);return Check(values);}',

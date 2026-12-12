@@ -1,0 +1,61 @@
+// nameof is a compile-time operation. Only a name or member path is accepted.
+// Resolve visibility and overload groups, then keep the last identifier span
+// for string emission. Never evaluate the receiver or read a field at runtime.
+bool KrtNameOfMethod(KrtAstNode path, KrtAstNode owner, int64 start, int64 length, KrtNativeBinding binding) {
+    KrtNativeFunctionEntry entry = KrtNativeFunctionCandidates(binding.module,binding.source,start,length);
+    while (entry != null) {
+        KrtAstNode method = entry.declaration;
+        bool visible = false;
+        if (method.native_owner != null) {
+            visible = owner != null && KrtNativeDerivesFrom(owner,method.native_owner);
+        } else if (path.kind == KrtAstKind.Identifier || path.native_static) {
+            visible = KrtNativeFunctionScopeScore(method,path,binding) >= 0;
+        }
+        if (visible && KrtNativeAccessAllowed(method,binding,owner,false)) { return true; }
+        entry = KrtNativeFunctionCandidateNext(entry,binding.module,binding.source);
+    }
+    return false;
+}
+
+bool KrtBindNameOf(KrtAstNode call, KrtNativeBinding binding) {
+    KrtAstNode path = call.right;
+    if (call.parameter_count != 1 || path == null || path.syntax_argument_name_length != 0 ||
+        call.left.native_type_arguments != null) {
+        return KrtNativeBindingError(binding,call);
+    }
+    KrtAstNode first = path;
+    while (first.kind == KrtAstKind.Member) { first = first.left; }
+    if (first.kind != KrtAstKind.Identifier) { return KrtNativeBindingError(binding,first); }
+
+    int64 start = path.kind == KrtAstKind.Member ? path.name_start : path.start;
+    int64 length = path.kind == KrtAstKind.Member ? path.name_length : path.length;
+    bool resolved = KrtNativeExpressionTypeName(path,binding) != null;
+    KrtAstNode owner = binding.unit.native_owner;
+    if (!resolved && path.kind == KrtAstKind.Member) {
+        owner = KrtNativeExpressionTypeName(path.left,binding);
+        if (owner == null && KrtNativeNamespaceCallable(path,binding)) {
+            path.native_static = true;
+        } else if (owner == null) {
+            if (!KrtNativeBindExpression(path.left,binding)) { return false; }
+            owner = path.left.native_type;
+        }
+    }
+    if (!resolved && owner != null) {
+        KrtAstNode field_owner = KrtNativeFieldOwner(owner,binding.source,start,length);
+        KrtAstNode field = field_owner == null ? null : field_owner.body;
+        while (field != null) {
+            if (KrtSemanticSameName(binding.source,start,length,field.name_start,field.name_length)) {
+                if (!KrtNativeAccessAllowed(field,binding,owner,false)) { return KrtNativeAccessError(binding,path); }
+                resolved = true;
+                break;
+            }
+            field = field.next;
+        }
+    }
+    if (!resolved) { resolved = KrtNameOfMethod(path,owner,start,length,binding); }
+    if (!resolved && !KrtNativeBindExpression(path,binding)) { return false; }
+    call.kind = KrtAstKind.String;
+    call.start = start;
+    call.length = length;
+    return KrtNativeBindExpression(call,binding);
+}

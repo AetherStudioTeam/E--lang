@@ -7,6 +7,7 @@ links emitted KROs through the absolute ArkLink path.
 """
 import argparse
 import ast
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -41,6 +42,22 @@ NATIVE_DRIVER_MODULES = (
     "Test.SelfHost.test_native_exceptions",
     "Test.SelfHost.test_native_collections",
 )
+
+
+
+def compiler_sources(root=ROOT):
+    return sorted(p for p in (root / "SelfHost").rglob("*.krt") if p.name != "project.krt")
+
+
+def seed_support(root=ROOT):
+    """Linux platform adapters exist only in the C compiler's translation unit."""
+    return tuple(root / "SelfHost" / name for name in (
+        "Bootstrap/Stage0Linux.krt.inc", "Runtime/PlatformLinux.krt.inc", "Bootstrap/HostLinux.krt.inc",
+    ))
+
+
+def seed_source_bundle(sources, root=ROOT):
+    return "\n".join(path.read_text() for path in (*sources, *seed_support(root)))
 
 
 def file_sha256(path):
@@ -87,10 +104,6 @@ PROBES = {
 }
 
 
-# Read the actual runtime sources for isolated language probes. Compiler
-# generations instead receive the original source-file paths through their CLI.
-CONSOLE_SOURCE = "\n".join((ROOT / "libs/System" / name).read_text()
-                             for name in ("Sys.krt", "Console.krt"))
 PROBES.update({
     "methods": ('class Left { int32 value; public void Set(int32 n) { value=n; } '
                 'public int32 Get() { return value; } } '
@@ -119,13 +132,14 @@ PROBES.update({
                       'string combined=a+b; string nothing=null; string copied=nothing+a; '
                       'if(a!=same || a==b || combined!="abcd" || combined.Length!=4 || copied!=a) { return 1; } '
                       'if(nothing!=null || nothing.Length!=0) { return 2; } return 0; }', 0),
-    "array_length_delete": ('int32 main() { byte[] data=new byte[4096]; int64[] empty=new int64[0]; '
-                            'if(data==null || empty==null || data.Length!=4096 || empty.Length!=0) { return 1; } '
-                            'unsafe(using krt.mem;) { byte* vector=stackalloc byte[1]; int64 address=(int64)data-16; '
-                            'if(syscall(27,address,4096,(int64)vector,0,0,0)!=0) { return 2; } delete data; '
-                            'if(syscall(27,address,4096,(int64)vector,0,0,0)!=-12) { return 3; } } '
-                            'delete empty; delete null; return 0; }', 0),
-    "console_library": (CONSOLE_SOURCE + '\nint32 main() { Console.WriteLine("hello"); '
+    "array_length_delete": ('using System;using System.GC;int32 main(){GC.Enable(false);'
+                            'int64 objects=GC.LiveObjects();int64 bytes=GC.LiveBytes();'
+                            'byte[] data=new byte[4096];int64[] empty=new int64[0];'
+                            'if(data==null||empty==null||data.Length!=4096||empty.Length!=0){return 1;}'
+                            'if(GC.LiveObjects()!=objects+2||GC.LiveBytes()<=bytes){return 2;}'
+                            'delete data;delete empty;delete null;'
+                            'return GC.LiveObjects()==objects&&GC.LiveBytes()==bytes?0:3;}',0),
+    "console_library": ('using System.Console;int32 main() { Console.WriteLine("hello"); '
                         'Console.WriteLine((int32)17); Console.WriteLine((uint64)-1); Console.WriteLine(true); return 0; }', 0),
 })
 PROBE_STDOUT = {"console_library": "hello\n17\n18446744073709551615\nTrue\n"}
@@ -252,17 +266,19 @@ ERROR_CASES = {
 }
 
 class Bootstrap:
+    low_memory = False
+
     def __init__(self, work):
         self.work = Path(work).resolve()
         self.work.mkdir(parents=True, exist_ok=True)
         self.commands = []
         self.report = {"complete": False, "commands": self.commands, "hashes": {}, "probes": {}}
-        self.sources = sorted(p for p in (ROOT / "SelfHost").rglob("*.krt") if p.name != "project.krt")
-        self.source = "\n".join(p.read_text() for p in self.sources)
+        self.sources = compiler_sources()
+        self.source = seed_source_bundle(self.sources)
         self.report["source_sha256"] = hashlib.sha256(self.source.encode()).hexdigest()
         self.report["source_files"] = [str(path.relative_to(ROOT)) for path in self.sources]
         self.report["source_file_sha256"] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-                                            for path in self.sources}
+                                            for path in (*self.sources, *seed_support())}
         self.report["seed_compiler"] = str(KRTC)
         self.report["seed_sha256"] = hashlib.sha256(KRTC.read_bytes()).hexdigest()
         self.report["linker"] = str(ARKLINK)
@@ -278,8 +294,8 @@ class Bootstrap:
         try:
             build.report = json.loads((build.work / "report.json").read_text())
             build.commands = build.report["commands"]
-            build.sources = sorted(p for p in (ROOT / "SelfHost").rglob("*.krt") if p.name != "project.krt")
-            build.source = "\n".join(path.read_text() for path in build.sources)
+            build.sources = compiler_sources()
+            build.source = seed_source_bundle(build.sources)
             build.validate_saved_stages()
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise RuntimeError(f"Invalid saved bootstrap report: {error}") from error
@@ -287,7 +303,7 @@ class Bootstrap:
 
     def source_hashes(self):
         return {str(path.relative_to(ROOT)): file_sha256(path)
-                for path in sorted(p for p in (ROOT / "SelfHost").rglob("*.krt") if p.name != "project.krt")}
+                for path in (*compiler_sources(), *seed_support())}
 
     def record_artifacts(self, *paths):
         hashes = self.report.setdefault("artifact_sha256", {})
@@ -479,14 +495,20 @@ class Bootstrap:
     def save(self):
         (self.work / "report.json").write_text(json.dumps(self.report, indent=2) + "\n")
 
-    def run(self, argv, cwd, expected=0, isolated=False, timeout=120):
+    def run(self, argv, cwd, expected=0, isolated=False, timeout=120, file_backed=False):
         env = os.environ.copy()
         if isolated:
+            env["KAIROTE_ROOT"] = str(ROOT)
             env["PATH"] = str(self.work / "empty-path")
-        result = subprocess.run(list(map(str, argv)), cwd=cwd, env=env,
-                                capture_output=True, text=True, timeout=timeout)
+        with (tempfile.TemporaryDirectory(dir=cwd, prefix=".heap-") if file_backed else nullcontext()) as heap:
+            if heap:
+                env["KAIROTE_HEAP_FILE"] = str(Path(heap) / "slabs")
+            result = subprocess.run(list(map(str, argv)), cwd=cwd, env=env,
+                                    capture_output=True, text=True, timeout=timeout)
         record = {"argv": list(map(str, argv)), "cwd": str(cwd), "isolated_path": isolated,
                   "returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
+        if file_backed:
+            record["file_backed_heap"] = True
         self.commands.append(record)
         self.save()
         if result.returncode != expected:
@@ -527,7 +549,8 @@ class Bootstrap:
         work.mkdir(exist_ok=True)
         output = work / "stage1-probe.kro"
         output.unlink(missing_ok=True)
-        self.run([compiler, *sources, "-c", "-o", output], work, isolated=True, timeout=300)
+        self.run([compiler, *sources, "-c", "-o", output], work, isolated=True,
+                 timeout=600 if self.low_memory else 300, file_backed=self.low_memory)
         if not output.is_file():
             raise RuntimeError(f"Native CLI produced no KRO: {work}")
         digest = hashlib.sha256(output.read_bytes()).hexdigest()
@@ -742,6 +765,8 @@ class Bootstrap:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, default=ROOT / "build/selfhost")
+    parser.add_argument("--low-memory", action="store_true",
+                        help="back compiler slabs with temporary files under --work during self-compilation")
     parser.add_argument("--probes-only", action="store_true", help="Develop native features without claiming bootstrap completion")
     parser.add_argument("--resume-native-driver", action="store_true",
                         help="Validate saved generations and rerun both complete native acceptance suites")
@@ -751,6 +776,7 @@ def main():
     build = None
     try:
         build = Bootstrap.load_resume(args.work) if args.resume_native_driver else Bootstrap(args.work)
+        build.low_memory = args.low_memory
         if args.resume_native_driver:
             build.resume_native_driver()
         else:

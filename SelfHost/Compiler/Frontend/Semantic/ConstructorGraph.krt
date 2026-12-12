@@ -1,0 +1,87 @@
+// Construction follows direct base declaration order. An ancestor reached by
+// several paths is constructed by the first path only; other initializers are
+// type checked, while their arguments are not evaluated. Context specializations
+// make the rule independent of runtime flags and preserve ordinary recursion.
+class KrtNativeConstructorPlan {
+    public KrtAstNode root;
+    public KrtAstNode visited;
+    public KrtAstNode instances;
+    public KrtNativeConstructorPlan next;
+}
+
+bool KrtNativePrepareConstructorCalls(KrtAstNode type,KrtAstNode method,KrtAstNode module,int64 source) {
+    KrtAstNode call = method.native_base_call;
+    while (call != null) {
+        if (call.syntax_type == null) { call.native_type = type.native_base; }
+        else {
+            call.native_scope = method.native_scope; call.native_context = method.native_context;
+            call.native_using_scope = method.native_using_scope;
+            if (!KrtNativeAnnotateType(call,module,source,call.type_start,call.type_length)) { return false; }
+        }
+        bool direct = false; KrtAstNode parent = type.left;
+        while (parent != null) { if (parent.native_type == call.native_type && parent.native_type.value == 1) { direct = true; } parent = parent.next; }
+        if (!direct) { return false; }
+        KrtAstNode previous = method.native_base_call;
+        while (previous != call) { if (previous.native_type == call.native_type) { return false; } previous = previous.next; }
+        call = call.next;
+    }
+    KrtAstNode first = null; KrtAstNode tail = null; KrtAstNode parent = type.left;
+    while (parent != null && parent.native_type.value == 1) {
+        call = method.native_base_call;
+        while (call != null && call.native_type != parent.native_type) { call = call.next; }
+        if (call == null) { call = KrtAstMake(KrtAstKind.Call,method.start,0); call.op = 222; call.native_type = parent.native_type; }
+        KrtAstNode statement = KrtAstMake(KrtAstKind.Expression,call.start,call.length);
+        statement.left = call; call.native_scope = method.native_scope; call.native_context = method.native_context;
+        call.native_using_scope = method.native_using_scope;
+        if (tail == null) { first = statement; } else { tail.next = statement; } tail = statement;
+        method.left.child_count = method.left.child_count + 1; parent = parent.next;
+    }
+    if (tail != null) { tail.next = method.left.left; method.left.left = first; }
+    return true;
+}
+
+bool KrtNativeConstructorVisited(KrtNativeConstructorPlan plan,KrtAstNode owner) {
+    KrtAstNode entry = plan.visited;
+    while (entry != null) { if (entry.native_type == owner) { return true; } entry = entry.next; }
+    entry = KrtAstMake(KrtAstKind.Type,owner.start,0); entry.native_type = owner;
+    entry.next = plan.visited; plan.visited = entry; return false;
+}
+
+void KrtNativePrepareConstructorPlan(KrtAstNode unit,KrtAstNode module) {
+    if (unit.op != 220 || unit.native_owner == null || unit.native_owner.native_class_bases == null || unit.native_constructor_plan != null) { return; }
+    KrtNativeConstructorPlan plan = new KrtNativeConstructorPlan(); plan.root = unit;
+    plan.next = module.native_constructor_plans; module.native_constructor_plans = plan;
+    unit.native_constructor_plan = plan; KrtNativeConstructorVisited(plan,unit.native_owner);
+}
+
+bool KrtNativeBindConstructorInPlan(KrtAstNode call,KrtNativeBinding binding) {
+    KrtNativeConstructorPlan plan = binding.unit.native_constructor_plan;
+    if (plan == null || call.native_target == null) { return true; }
+    if (KrtNativeConstructorVisited(plan,call.native_type)) { call.native_target = null; return true; }
+    KrtAstNode origin = call.native_target;
+    if (origin.op == 221 || origin.native_external_constructor) {
+        // Legacy source interfaces do not retain constructor templates. Their
+        // complete primary prefix can be reused only when every ancestor has
+        // its original area and has not been constructed by another path.
+        KrtAstNode ancestor = origin.native_owner;
+        while (ancestor != null) {
+            KrtAstNode area = KrtNativeClassBaseEntry(plan.root.native_owner,ancestor);
+            if (area == null || area.native_offset != ancestor.native_class_own_offset ||
+                (ancestor != origin.native_owner && KrtNativeConstructorVisited(plan,ancestor))) {
+                binding.module.native_error = 17; return KrtNativeBindingError(binding,call);
+            }
+            ancestor = ancestor.native_base;
+        }
+        return true;
+    }
+    KrtAstNode instance = KrtNativeCloneAst(origin,origin.native_context,false);
+    instance.native_constructor_plan = plan; instance.native_constructor_origin = origin;
+    instance.native_bound = false;
+    KrtAstNode entry = KrtAstMake(KrtAstKind.Type,origin.start,0); entry.native_target = instance;
+    entry.next = plan.instances; plan.instances = entry;
+    KrtParserAppendDeclaration(binding.module,instance); call.native_target = instance;
+    // Bind depth first so shared ancestors and their arguments follow source
+    // base order even when declarations or overloads appear in another order.
+    if (!KrtNativeBindFunction(instance,binding.module,binding.source)) { return KrtNativeBindingError(binding,call); }
+    return true;
+}

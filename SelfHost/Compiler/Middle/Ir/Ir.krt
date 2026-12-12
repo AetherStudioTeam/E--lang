@@ -176,7 +176,7 @@ bool KrtNativeLowerCreateCell(KrtAstNode declaration, KrtNativeModule module) {
     // Allocate keeps the ordinary heap header for Free. The cell payload holds
     // reference count, typed byte size, then an independently owned value.
     return KrtNativeEmit(module,(int32)KrtNativeOp.Const,storage + 16,0) >= 0 &&
-        KrtNativeEmit(module,(int32)KrtNativeOp.Allocate,0,0) >= 0 &&
+        KrtNativeLowerClosureOwnedAllocate(module,0) &&
         KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,declaration.native_cell_slot,0) >= 0 &&
         KrtNativeLowerCellPointer(declaration,module) &&
         KrtNativeEmit(module,(int32)KrtNativeOp.Const,1,0) >= 0 &&
@@ -215,14 +215,9 @@ bool KrtNativeLowerReleaseCellValue(KrtNativeModule module) {
     // releasing the previous value, whose bytes may be the new value's source.
     if (KrtNativeEmit(module,(int32)KrtNativeOp.Dup,0,0) < 0) { return false; }
     int32 present = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
-    if (present < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.Dup,0,0) < 0 ||
+    if (present < 0 || module.managed_functions == null || module.managed_functions[12] < 0 ||
         KrtNativeEmit(module,(int32)KrtNativeOp.Dup,0,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Load,0,8) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Const,1,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Sub,0,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Store,0,8) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Dup,0,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Load,0,8) < 0) { return false; }
+        KrtNativeEmit(module,(int32)KrtNativeOp.Call,module.managed_functions[12],1) < 0) { return false; }
     int32 referenced = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
     if (referenced < 0) { return false; }
     int32 free_start = module.count;
@@ -263,22 +258,18 @@ bool KrtNativeLowerClosure(KrtAstNode expression, KrtNativeModule module) {
     KrtNativeCapture capture = target.native_captures; int32 count = 0;
     while (capture != null) { count = count + 1; capture = capture.next; }
     if (KrtNativeEmit(module,(int32)KrtNativeOp.Const,count,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Allocate,8,0) < 0 ||
+        !KrtNativeLowerClosureOwnedAllocate(module,8) ||
         KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,expression.native_closure_environment_temp_slot,0) < 0) { return false; }
     capture = target.native_captures;
     while (capture != null) {
         if (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,expression.native_closure_environment_temp_slot,0) < 0 ||
             KrtNativeEmit(module,(int32)KrtNativeOp.Address,0,capture.index * 8) < 0 ||
             !KrtNativeLowerCellPointer(capture.provider,module) || KrtNativeEmit(module,(int32)KrtNativeOp.Store,0,8) < 0 ||
-            !KrtNativeLowerCellPointer(capture.provider,module) || KrtNativeEmit(module,(int32)KrtNativeOp.Dup,0,0) < 0 ||
-            KrtNativeEmit(module,(int32)KrtNativeOp.Load,0,8) < 0 ||
-            KrtNativeEmit(module,(int32)KrtNativeOp.Const,1,0) < 0 ||
-            KrtNativeEmit(module,(int32)KrtNativeOp.Add,0,0) < 0 ||
-            KrtNativeEmit(module,(int32)KrtNativeOp.Store,0,8) < 0) { return false; }
+            !KrtNativeLowerCellPointer(capture.provider,module) || !KrtNativeLowerRetainCellValue(module)) { return false; }
         capture = capture.next;
     }
     return KrtNativeEmit(module,(int32)KrtNativeOp.Const,16,0) >= 0 &&
-        KrtNativeEmit(module,(int32)KrtNativeOp.Allocate,0,0) >= 0 &&
+        KrtNativeLowerClosureOwnedAllocate(module,0) &&
         KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,expression.native_closure_descriptor_slot,0) >= 0 &&
         KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,expression.native_closure_descriptor_slot,0) >= 0 &&
         KrtNativeLowerFunctionAddress(expression,module) && KrtNativeEmit(module,(int32)KrtNativeOp.Store,0,8) >= 0 &&
@@ -286,6 +277,10 @@ bool KrtNativeLowerClosure(KrtAstNode expression, KrtNativeModule module) {
         KrtNativeEmit(module,(int32)KrtNativeOp.Address,0,8) >= 0 &&
         KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,expression.native_closure_environment_temp_slot,0) >= 0 &&
         KrtNativeEmit(module,(int32)KrtNativeOp.Store,0,8) >= 0 &&
+        module.managed_functions != null && module.managed_functions[13] >= 0 &&
+        KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,expression.native_closure_descriptor_slot,0) >= 0 &&
+        KrtNativeEmit(module,(int32)KrtNativeOp.FunctionAddress,module.managed_functions[13],0) >= 0 &&
+        KrtNativeEmit(module,(int32)KrtNativeOp.RegisterFinalizer,0,0) >= 0 &&
         KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,expression.native_closure_descriptor_slot,0) >= 0 &&
         KrtNativeEmit(module,(int32)KrtNativeOp.Const,-9223372036854775807 - 1,0) >= 0 &&
         KrtNativeEmit(module,(int32)KrtNativeOp.Or,0,0) >= 0;
@@ -299,45 +294,15 @@ bool KrtNativeLowerDeleteClosure(KrtNativeModule module, int32 scratch) {
         KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
         KrtNativeEmit(module,(int32)KrtNativeOp.Compare,60,0) < 0) { return false; }
     int32 tagged = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
-    if (tagged < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,scratch,0) < 0 ||
+    if (tagged < 0) { return false; } module.args[tagged] = module.count;
+    if (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,scratch,0) < 0 ||
         KrtNativeEmit(module,(int32)KrtNativeOp.Const,9223372036854775807,0) < 0 ||
         KrtNativeEmit(module,(int32)KrtNativeOp.And,0,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,scratch,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,scratch,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Address,0,8) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Load,0,8) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,scratch + 1,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,scratch + 2,0) < 0) { return false; }
-    int32 condition = module.count;
-    if (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,scratch + 2,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,scratch + 1,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Address,0,-16) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Load,0,8) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Compare,60,0) < 0) { return false; }
-    int32 remaining = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
-    if (remaining < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,scratch + 1,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,scratch + 2,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Address,1,8) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Load,0,8) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,scratch + 3,0) < 0 ||
-        !KrtNativeLowerReleaseCell(module,scratch + 3) ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,scratch + 2,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Const,1,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Add,0,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,scratch + 2,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Jump,condition,0) < 0) { return false; }
-    int32 free_environment = module.count;
-    if (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,scratch + 1,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Free,0,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,scratch,0) < 0 ||
         KrtNativeEmit(module,(int32)KrtNativeOp.Free,0,0) < 0) { return false; }
-    module.args[tagged] = tagged + 1; module.extra[tagged] = module.count;
-    module.args[remaining] = remaining + 1; module.extra[remaining] = free_environment;
-    return true;
+    module.extra[tagged] = module.count; return true;
 }
 
-bool KrtNativeLowerCellOwnerBlock(KrtAstNode block, KrtAstNode ast, KrtAstNode unit, KrtNativeModule module, int64 source, int32[] breaks, int32[] continues, ref int32 depth) {
+bool KrtNativeLowerCellOwnerBlock(KrtAstNode block, KrtAstNode ast, KrtAstNode unit, KrtNativeModule module, int64 source, KrtNativeControlSlots breaks, KrtNativeControlSlots continues, ref int32 depth) {
     if (block.native_closure_record_slot < 0) { return false; }
     KrtNativeCellOwner owner = block.native_cell_owners;
     KrtAstNode cleanup = KrtAstMake(KrtAstKind.Block,block.start,0); KrtAstNode tail = null;
@@ -383,10 +348,12 @@ bool KrtNativeLowerTemporaryClosureCall(KrtAstNode call, KrtAstNode ast, KrtNati
     KrtAstNode unit = module.function_ast; int32 index = 0;
     while (unit != null && index < module.lower_function_index) { unit = unit.next; index = index + 1; }
     if (unit == null) { return false; }
-    int32[] breaks = new int32[64]; int32[] continues = new int32[64]; int32 depth = 0;
+    int32 control_capacity = KrtNativeControlCapacity(guarded); if (control_capacity <= 0) { return false; }
+    KrtNativeControlSlots breaks = KrtNativeControlNew(control_capacity); KrtNativeControlSlots continues = KrtNativeControlNew(control_capacity);
+    if (breaks == null || continues == null) { KrtNativeControlFree(breaks); KrtNativeControlFree(continues); return false; } int32 depth = 0;
     bool lowered = KrtNativeLowerTry(guarded,ast,unit,module,source,breaks,continues,ref depth) &&
         KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,call.native_closure_environment_temp_slot,0) >= 0;
-    delete breaks; delete continues; return lowered;
+    KrtNativeControlFree(breaks); KrtNativeControlFree(continues); return lowered;
 }
 
 KrtNativeExceptionFrame KrtNativeExceptionFrameCreate(KrtNativeModule module) {
@@ -414,11 +381,11 @@ bool KrtNativeLowerThrow(KrtAstNode statement, KrtAstNode module_ast, KrtNativeM
     return KrtNativeLowerRuntimeThrow(statement.left,module_ast,module,source);
 }
 
-bool KrtNativeLowerCleanup(KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, int32[] breaks, int32[] continues, ref int32 depth, bool returning) {
+bool KrtNativeLowerCleanup(KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, KrtNativeControlSlots breaks, KrtNativeControlSlots continues, ref int32 depth, bool returning) {
     return KrtNativeLowerCleanupAtDepth(module_ast, unit, module, source, breaks, continues, ref depth, returning, depth);
 }
 
-bool KrtNativeLowerCleanupAtDepth(KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, int32[] breaks, int32[] continues, ref int32 depth, bool returning, int32 cleanup_depth) {
+bool KrtNativeLowerCleanupAtDepth(KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, KrtNativeControlSlots breaks, KrtNativeControlSlots continues, ref int32 depth, bool returning, int32 cleanup_depth) {
     KrtNativeExceptionFrame saved = module.exception_frame; KrtNativeExceptionFrame frame = saved;
     while (frame != null && (returning || frame.loop_depth >= cleanup_depth)) {
         module.exception_frame = frame.previous;
@@ -432,14 +399,13 @@ bool KrtNativeLowerCleanupAtDepth(KrtAstNode module_ast, KrtAstNode unit, KrtNat
 
 // A pending packet stays alive while finally runs. A replacement exception or
 // an explicit exit must release it before leaving this handler.
-bool KrtNativeLowerPendingFinally(KrtAstNode finally_body,int32 packet_slot,KrtAstNode module_ast,KrtAstNode unit,KrtNativeModule module,int64 source,int32[] breaks,int32[] continues,ref int32 depth) {
+bool KrtNativeLowerPendingFinally(KrtAstNode finally_body,int32 packet_slot,KrtAstNode module_ast,KrtAstNode unit,KrtNativeModule module,int64 source,KrtNativeControlSlots breaks,KrtNativeControlSlots continues,ref int32 depth) {
     if (finally_body == null) { return true; }
     int32 record_slot = KrtNativeBoxTemporary(module); int32 index = 1;
     if (record_slot < 0) { return false; }
     while (index < 6) { if (KrtNativeBoxTemporary(module) != record_slot+index) { return false; } index = index+1; }
     KrtNativeExceptionFrame outer = module.exception_frame;
-    KrtNativeExceptionFrame frame = KrtNativeExceptionFrameCreate(module);
-    if (frame == null) { return false; }
+    KrtNativeExceptionFrame frame = KrtNativeExceptionFrameCreate(module); if (frame == null) { return false; }
     frame.previous = outer; frame.record_slot = record_slot; frame.loop_depth = depth;
     frame.active_handler = true; frame.owns_packet = true; frame.packet_slot = packet_slot;
     int32 enter = KrtNativeEmit(module,(int32)KrtNativeOp.TryEnter,-1,record_slot);
@@ -454,10 +420,9 @@ bool KrtNativeLowerPendingFinally(KrtAstNode finally_body,int32 packet_slot,KrtA
     module.args[done] = module.count; return true;
 }
 
-bool KrtNativeLowerTry(KrtAstNode statement, KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, int32[] breaks, int32[] continues, ref int32 depth) {
+bool KrtNativeLowerTry(KrtAstNode statement, KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, KrtNativeControlSlots breaks, KrtNativeControlSlots continues, ref int32 depth) {
     KrtNativeExceptionFrame outer = module.exception_frame;
-    KrtNativeExceptionFrame frame = KrtNativeExceptionFrameCreate(module);
-    if (frame == null) { return false; }
+    KrtNativeExceptionFrame frame = KrtNativeExceptionFrameCreate(module); if (frame == null) { return false; }
     frame.previous = outer; frame.finally_body = statement.alternate; frame.record_slot = statement.local_slot;
     frame.loop_depth = depth; frame.active_handler = true;
     int32 enter = KrtNativeEmit(module, (int32)KrtNativeOp.TryEnter, -1, statement.local_slot);
@@ -518,6 +483,13 @@ bool KrtNativeConvertValue(KrtNativeModule module, KrtAstNode original, KrtAstNo
     if (original == null) { origin_format = target_format; }
     if (origin_format != 0 && target.native_boolean) {
         return KrtNativeEmit(module, (int32)KrtNativeOp.FloatBool, 0, origin_format) >= 0;
+    }
+    // Scalar truth conversion must inspect the complete source word. A bool
+    // source can hold a noncanonical byte loaded through unsafe storage, so
+    // equal source/target types still require normalization to exactly 0/1.
+    if (target.native_boolean) {
+        return KrtNativeEmit(module, (int32)KrtNativeOp.BoolNot, 0, 0) >= 0 &&
+            KrtNativeEmit(module, (int32)KrtNativeOp.BoolNot, 0, 0) >= 0;
     }
     if (origin_format != 0 || target_format != 0) {
         if (origin_format == 0 && original != null && original.native_unsigned && original.native_width == 8) { origin_format = -8; }
@@ -710,8 +682,9 @@ int32 KrtNativeGeneratorEmit(KrtNativeModule module, int32 op, int64 arg, int64 
     KrtNativeGeneratorPlan plan = module.generator; int32 first = module.count;
     if (plan == null || module.generator_raw_emit) { return KrtNativeGeneratorRaw(module,op,arg,extra); }
     if ((op == (int32)KrtNativeOp.LoadLocal || op == (int32)KrtNativeOp.StoreLocal || op == (int32)KrtNativeOp.Ref) &&
-        arg >= 0 && arg < plan.body_locals) {
-        int32 offset = plan.slots_offset + (int32)arg*8;
+        arg >= 0 && arg != plan.receiver_slot && arg != plan.scratch_slot) {
+        int32 offset = KrtNativeGeneratorSlotOffset(plan,(int32)arg);
+        if (offset < 0) { return -1; }
         if (op == (int32)KrtNativeOp.StoreLocal &&
             KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,plan.scratch_slot,0) < 0) { return -1; }
         if (!KrtNativeGeneratorAddress(module,offset)) { return -1; }
@@ -746,7 +719,10 @@ bool KrtNativeGeneratorError(KrtNativeModule module, int32 value) {
 }
 
 bool KrtNativeGeneratorGuardBusy(KrtNativeModule module) {
-    if (!KrtNativeGeneratorRead(module,24)) { return false; }
+    if (!KrtNativeGeneratorAddress(module,24) ||
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,1,0) < 0 ||
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.AtomicCompareExchange,0,0) < 0) { return false; }
     int32 guard = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,-1);
     if (guard < 0 || !KrtNativeGeneratorError(module,-2147483602)) { return false; }
     module.args[guard] = guard+1; module.extra[guard] = module.count;
@@ -779,11 +755,16 @@ bool KrtNativeGeneratorLeaveHandlers(KrtNativeExceptionFrame frame, KrtNativeMod
 bool KrtNativeGeneratorRestoreHandlers(KrtNativeExceptionFrame frame, KrtNativeModule module) {
     if (frame == null) { return true; }
     if (!KrtNativeGeneratorRestoreHandlers(frame.previous,module)) { return false; }
-    return !frame.active_handler || (frame.handler_enter >= 0 && frame.handler_enter < module.count &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.TryEnter,module.args[frame.handler_enter],frame.record_slot) >= 0);
+    if (frame.active_handler && !(frame.handler_enter >= 0 && frame.handler_enter < module.count &&
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.TryEnter,module.args[frame.handler_enter],frame.record_slot) >= 0)) { return false; }
+    if (module.generator != null && module.generator.asynchronous) {
+        if (frame.active_handler && !KrtNativeAsyncRestorePacket(module,module.generator,frame.record_slot)) { return false; }
+        if (frame.owns_packet && !KrtNativeAsyncRestorePacket(module,module.generator,frame.packet_slot)) { return false; }
+    }
+    return true;
 }
 
-bool KrtNativeLowerYield(KrtAstNode statement, KrtAstNode ast, KrtAstNode unit, KrtNativeModule module, int64 source, int32[] breaks, int32[] continues, ref int32 depth) {
+bool KrtNativeLowerYield(KrtAstNode statement, KrtAstNode ast, KrtAstNode unit, KrtNativeModule module, int64 source, KrtNativeControlSlots breaks, KrtNativeControlSlots continues, ref int32 depth) {
     KrtNativeGeneratorPlan plan = module.generator;
     if (plan == null || unit.native_generator_role != 3) { return false; }
     if (statement.kind == KrtAstKind.YieldBreak) {
@@ -818,7 +799,14 @@ bool KrtNativeGeneratorAllocate(KrtAstNode type, int32 slot, KrtAstNode ast, Krt
     KrtAstNode allocation = KrtAstMake(KrtAstKind.New,type.start,0);
     allocation.native_type = type; allocation.native_width = 8; allocation.native_size = type.native_size;
     allocation.local_slot = slot;
-    return KrtNativeLowerNew(allocation,ast,module,source);
+    int32 size_instruction = module.count;
+    if (!KrtNativeLowerNew(allocation,ast,module,source) ||
+        !KrtNativeGeneratorLayoutPatch(type.native_generator,size_instruction,1)) { return false; }
+    KrtAstNode release = type.native_generator_role == 1 ? type.native_generator.sequence_release : type.native_generator.cursor_release;
+    if (release == null) { return true; }
+    return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Dup,0,0) >= 0 &&
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.FunctionAddress,release.value,0) >= 0 &&
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.RegisterFinalizer,0,0) >= 0;
 }
 
 bool KrtNativeGeneratorAllocationGuard(KrtNativeModule module, int32 slot) {
@@ -832,17 +820,15 @@ bool KrtNativeGeneratorAllocationGuard(KrtNativeModule module, int32 slot) {
 
 bool KrtNativeGeneratorStoreParameter(KrtNativeGeneratorPlan plan, KrtAstNode parameter, int32 index, int32 object_slot, KrtNativeModule module) {
     if (KrtNativeInlineValue(parameter) || KrtNativeWideKind(parameter)) {
+        int32 storage = KrtNativeValueStorage(parameter);
+        if (parameter.native_frame_offset < 0 || storage <= 0 ||
+            parameter.native_frame_offset > plan.body_frame_bytes-storage) { return false; }
         int32 offset = plan.aggregate_offset+parameter.native_frame_offset;
         if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,object_slot,0) < 0 ||
             KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,offset) < 0 ||
             KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,index,0) < 0 ||
             KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.AggregateCopy,KrtNativeValueStorage(parameter),KrtNativeValueAlignment(parameter)) < 0) { return false; }
-        if (!KrtNativeWideKind(parameter)) { return true; }
-        return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,object_slot,0) >= 0 &&
-            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.slots_offset+index*8) >= 0 &&
-            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,object_slot,0) >= 0 &&
-            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,offset) >= 0 &&
-            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,8) >= 0;
+        return KrtNativeGeneratorRebaseParameter(plan,parameter,index,object_slot,module);
     }
     return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,object_slot,0) >= 0 &&
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.slots_offset+index*8) >= 0 &&
@@ -852,7 +838,10 @@ bool KrtNativeGeneratorStoreParameter(KrtNativeGeneratorPlan plan, KrtAstNode pa
 
 bool KrtNativeLowerGeneratorFactory(KrtAstNode ast, KrtAstNode unit, KrtNativeModule module, int64 source) {
     KrtNativeGeneratorPlan plan = unit.native_generator;
-    if (module.initializer_index >= 0 && module.lower_function_index != module.initializer_index &&
+    if (unit.native_closure_function &&
+        (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.ClosureEnvironment,0,0) < 0 ||
+         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,unit.native_closure_environment_slot,0) < 0)) { return false; }
+    if (!unit.native_runtime_builtin && module.initializer_index >= 0 && module.lower_function_index != module.initializer_index &&
         (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Call,module.initializer_index,0) < 0 ||
          KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Drop,0,0) < 0)) { return false; }
     KrtAstNode type = plan.sequence_type == null ? plan.cursor_type : plan.sequence_type;
@@ -864,7 +853,12 @@ bool KrtNativeLowerGeneratorFactory(KrtAstNode ast, KrtAstNode unit, KrtNativeMo
         if (!KrtNativeGeneratorStoreParameter(plan,parameter,index,plan.factory_slot,module)) { return false; }
         parameter = parameter.next; index = index+1;
     }
-    return index == unit.parameter_count && KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,plan.factory_slot,0) >= 0 &&
+    if (index != unit.parameter_count || !KrtNativeGeneratorOwnEnvironment(plan,module,plan.factory_slot,unit.native_closure_environment_slot)) { return false; }
+    if (plan.asynchronous && !plan.async_iterator &&
+        (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,plan.factory_slot,0) < 0 ||
+         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Call,plan.move_method.value,1) < 0 ||
+         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Drop,0,0) < 0)) { return false; }
+    return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,plan.factory_slot,0) >= 0 &&
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) >= 0;
 }
 
@@ -876,27 +870,31 @@ bool KrtNativeLowerGeneratorGet(KrtAstNode ast, KrtAstNode unit, KrtNativeModule
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,1,0) < 0 ||
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,8) < 0 ||
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,0,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,8) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.AggregateCopy,plan.object_size-8,8) < 0) { return false; }
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,8) < 0) { return false; }
+    int32 copied = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.AggregateCopy,plan.object_size-8,8);
+    if (copied < 0 || !KrtNativeGeneratorLayoutPatch(plan,copied,2)) { return false; }
     KrtAstNode parameter = plan.parameters; int32 index = 0;
     while (parameter != null) {
-        if (KrtNativeWideKind(parameter) &&
-            (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,1,0) < 0 ||
-             KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.slots_offset+index*8) < 0 ||
-             KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,1,0) < 0 ||
-             KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.aggregate_offset+parameter.native_frame_offset) < 0 ||
-             KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,8) < 0)) { return false; }
+        if (!KrtNativeGeneratorRebaseParameter(plan,parameter,index,1,module)) { return false; }
         parameter = parameter.next; index = index+1;
     }
+    if (plan.environment_count > 0 &&
+        (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,0,0) < 0 ||
+         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.environment_offset) < 0 ||
+         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,2,0) < 0 ||
+         !KrtNativeGeneratorOwnEnvironment(plan,module,1,2))) { return false; }
     return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,1,0) >= 0 &&
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) >= 0;
 }
 
 bool KrtNativeLowerGeneratorCurrent(KrtAstNode unit, KrtNativeModule module) {
     KrtNativeGeneratorPlan plan = unit.native_generator;
+    if (plan.asynchronous && !plan.async_iterator && !KrtNativeLowerAsyncFaultResult(plan,module)) { return false; }
     if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,0,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,16) < 0 ||
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.asynchronous && !plan.async_iterator ? 8 : 16) < 0 ||
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Load,0,8) < 0) { return false; }
+    if (plan.asynchronous && !plan.async_iterator && (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Compare,60,0) < 0)) { return false; }
     int32 valid = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,-1);
     if (valid < 0 || !KrtNativeGeneratorError(module,-2147483601)) { return false; }
     module.extra[valid] = valid+1; module.args[valid] = module.count;
@@ -920,31 +918,44 @@ bool KrtNativeLowerGeneratorMove(KrtAstNode ast, KrtAstNode unit, KrtNativeModul
     KrtNativeGeneratorPlan plan = unit.native_generator; module.generator = plan;
     if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,0,0) < 0 ||
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,plan.receiver_slot,0) < 0 ||
-        !KrtNativeGeneratorGuardBusy(module) || !KrtNativeGeneratorRead(module,8) ||
+        !KrtNativeGeneratorGuardBusy(module)) { return false; }
+    if (plan.dispose_operation != null && !plan.async_iterator) {
+        if (!KrtNativeGeneratorRead(module,plan.operation_offset)) { return false; }
+        int32 disposing = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,-1); if (disposing < 0) { return false; }
+        module.args[disposing] = module.count;
+        if (!KrtNativeGeneratorWrite(module,24,0) || !KrtNativeGeneratorError(module,-2147483602)) { return false; }
+        module.extra[disposing] = module.count;
+    }
+    if (!KrtNativeGeneratorRead(module,8) ||
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Compare,60,0) < 0) { return false; }
     int32 completed = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,-1);
-    if (completed < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
+    if (completed < 0 || !KrtNativeGeneratorWrite(module,24,0) ||
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,plan.asynchronous && !plan.async_iterator ? 1 : 0,0) < 0 ||
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) < 0) { return false; }
     module.args[completed] = completed+1; module.extra[completed] = module.count;
     if (!KrtNativeGeneratorWrite(module,24,1) || !KrtNativeGeneratorWrite(module,16,0)) { return false; }
     int32 dispatch = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Jump,-1,0);
     if (dispatch < 0) { return false; }
     int32 initial = module.count;
+    plan.lower_body_start = initial;
     int32 enter = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.TryEnter,-1,plan.handler_slot);
     if (enter < 0) { return false; }
     KrtNativeExceptionFrame frame = KrtNativeExceptionFrameCreate(module); if (frame == null) { return false; } frame.active_handler = true;
     frame.record_slot = plan.handler_slot; frame.handler_enter = enter; frame.loop_depth = -1;
     module.exception_frame = frame;
-    int32[] breaks = new int32[64]; int32[] continues = new int32[64]; int32 depth = 0;
+    int32 control_capacity = KrtNativeControlCapacity(plan.factory.left); if (control_capacity <= 0) { return false; }
+    KrtNativeControlSlots breaks = KrtNativeControlNew(control_capacity); KrtNativeControlSlots continues = KrtNativeControlNew(control_capacity);
+    if (breaks == null || continues == null) { KrtNativeControlFree(breaks); KrtNativeControlFree(continues); return false; } int32 depth = 0;
     if (!KrtNativeLowerBlock(plan.body,ast,unit,module,source,breaks,continues,ref depth) ||
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.TryLeave,plan.handler_slot,0) < 0 ||
-        !KrtNativeGeneratorWrite(module,8,-1) || !KrtNativeGeneratorWrite(module,16,0) || !KrtNativeGeneratorWrite(module,24,0) ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
+        !KrtNativeGeneratorWrite(module,8,-1) || !KrtNativeGeneratorWrite(module,16,plan.asynchronous && !plan.async_iterator ? 1 : 0) || !KrtNativeGeneratorWrite(module,24,0) ||
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,plan.asynchronous && !plan.async_iterator ? 1 : 0,0) < 0 ||
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) < 0) { return false; }
     module.exception_frame = null; module.args[enter] = module.count;
-    if (!KrtNativeGeneratorWrite(module,8,-1) || !KrtNativeGeneratorWrite(module,16,0) || !KrtNativeGeneratorWrite(module,24,0) ||
-        !KrtNativeLowerSavedThrow(module,plan.handler_slot)) { return false; }
+    if (!KrtNativeGeneratorWrite(module,8,-1) || !KrtNativeGeneratorWrite(module,16,0) || !KrtNativeGeneratorWrite(module,24,0)) { return false; }
+    if (plan.asynchronous) { if (!KrtNativeLowerAsyncCaptureFault(plan,module)) { return false; } }
+    else if (!KrtNativeLowerSavedThrow(module,plan.handler_slot)) { return false; }
     module.args[dispatch] = module.count;
     if (!KrtNativeGeneratorRead(module,8) || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Compare,61,0) < 0) { return false; }
@@ -961,15 +972,19 @@ bool KrtNativeLowerGeneratorMove(KrtAstNode ast, KrtAstNode unit, KrtNativeModul
         module.extra[selected] = module.count; resume = resume.next;
     }
     if (!KrtNativeGeneratorWrite(module,8,-1) || !KrtNativeGeneratorWrite(module,24,0) ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,plan.asynchronous && !plan.async_iterator ? 1 : 0,0) < 0 ||
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) < 0) { return false; }
-    delete breaks; delete continues; module.generator = null;
+    KrtNativeControlFree(breaks); KrtNativeControlFree(continues); module.generator = null; plan.move_state_count = plan.state_count;
     return true;
 }
 
 bool KrtNativeGeneratorFree(KrtNativeModule module) {
-    return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,module.generator.receiver_slot,0) >= 0 &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Free,0,0) >= 0;
+    return (!module.generator.asynchronous || KrtNativeLowerAsyncReleaseFault(module.generator,module,module.generator.receiver_slot)) &&
+        (!(module.generator.async_iterator || module.generator.dispose_operation != null) || KrtNativeLowerAsyncCancelOperation(module.generator,module,module.generator.receiver_slot)) &&
+        KrtNativeGeneratorReleaseEnvironment(module.generator,module,module.generator.receiver_slot) &&
+        (module.generator.lower_finalizer ||
+         (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,module.generator.receiver_slot,0) >= 0 &&
+          KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Free,0,0) >= 0));
 }
 
 KrtAstNode KrtNativeGeneratorCleanupTree(KrtNativeExceptionFrame frame, KrtAstNode site) {
@@ -990,6 +1005,16 @@ KrtAstNode KrtNativeGeneratorCleanupTree(KrtNativeExceptionFrame frame, KrtAstNo
 
 bool KrtNativeLowerGeneratorDispose(KrtAstNode ast, KrtAstNode unit, KrtNativeModule module, int64 source) {
     KrtNativeGeneratorPlan plan = unit.native_generator; module.generator = plan;
+    if (plan.async_iterator && !plan.lower_finalizer) { return KrtNativeLowerAsyncIteratorDispose(ast,unit,module,source); }
+    if (plan.async_cleanup_method != null && !plan.lower_finalizer) {
+        module.generator = null; int32 poll = module.count;
+        if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,0,0) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Call,plan.async_cleanup_method.value,1) < 0) { return false; }
+        int32 complete = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,poll); if (complete < 0) { return false; }
+        module.args[complete] = module.count;
+        return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) >= 0 && KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) >= 0;
+    }
+    plan.lower_dispose = true;
     if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,0,0) < 0 ||
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,plan.receiver_slot,0) < 0 ||
         !KrtNativeGeneratorGuardBusy(module) || !KrtNativeGeneratorRead(module,8) ||
@@ -1001,7 +1026,9 @@ bool KrtNativeLowerGeneratorDispose(KrtAstNode ast, KrtAstNode unit, KrtNativeMo
     KrtNativeExceptionFrame frame = KrtNativeExceptionFrameCreate(module); if (frame == null) { return false; } frame.active_handler = true;
     frame.record_slot = plan.handler_slot; frame.handler_enter = enter; frame.loop_depth = -1;
     module.exception_frame = frame;
-    int32[] breaks = new int32[64]; int32[] continues = new int32[64]; int32 depth = 0; int32 exits = -1;
+    int32 control_capacity = KrtNativeControlCapacity(plan.factory.left); if (control_capacity <= 0) { return false; }
+    KrtNativeControlSlots breaks = KrtNativeControlNew(control_capacity); KrtNativeControlSlots continues = KrtNativeControlNew(control_capacity);
+    if (breaks == null || continues == null) { KrtNativeControlFree(breaks); KrtNativeControlFree(continues); return false; } int32 depth = 0; int32 exits = -1;
     KrtNativeGeneratorResume resume = plan.resumes;
     while (resume != null) {
         if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,plan.scratch_slot,0) < 0 ||
@@ -1009,6 +1036,7 @@ bool KrtNativeLowerGeneratorDispose(KrtAstNode ast, KrtAstNode unit, KrtNativeMo
             KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Compare,61,0) < 0) { return false; }
         int32 selected = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,-1);
         if (selected < 0) { return false; } module.args[selected] = module.count;
+        if (plan.asynchronous && !KrtNativeAsyncReleaseSuspendedPackets(plan,module,resume.frames)) { return false; }
         KrtAstNode cleanup = KrtNativeGeneratorCleanupTree(resume.frames,unit);
         if (cleanup != null && !KrtNativeLowerBlock(cleanup,ast,unit,module,source,breaks,continues,ref depth)) { return false; }
         int32 exit = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Jump,-1,exits);
@@ -1021,7 +1049,7 @@ bool KrtNativeLowerGeneratorDispose(KrtAstNode ast, KrtAstNode unit, KrtNativeMo
         KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) < 0) { return false; }
     module.exception_frame = null; module.args[enter] = module.count;
     if (!KrtNativeGeneratorFree(module) || !KrtNativeLowerSavedThrow(module,plan.handler_slot)) { return false; }
-    delete breaks; delete continues; module.generator = null;
+    KrtNativeControlFree(breaks); KrtNativeControlFree(continues); module.generator = null; plan.lower_dispose = false;
     return true;
 }
 
@@ -1041,11 +1069,33 @@ bool KrtNativeLowerGeneratorFunction(KrtAstNode ast, KrtAstNode unit, KrtNativeM
     if (unit.native_generator_role == 3) { return KrtNativeLowerGeneratorMove(ast,unit,module,source); }
     if (unit.native_generator_role == 4) { return KrtNativeLowerGeneratorCurrent(unit,module); }
     if (unit.native_generator_role == 5) { return KrtNativeLowerGeneratorDispose(ast,unit,module,source); }
+    if (unit.native_generator_role == 6) { return KrtNativeLowerGeneratorFinalizer(ast,unit,module,source); }
+    if (unit.native_generator_role == 7) { return KrtNativeLowerAsyncCompleted(unit.native_generator,module); }
+    if (unit.native_generator_role == 8) {
+        return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,0,0) >= 0 &&
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) >= 0;
+    }
+    if (unit.native_generator_role == 9 || unit.native_generator_role == 10) { return KrtNativeLowerAsyncOperationFactory(unit,module,ast,source); }
+    if (unit.native_generator_role == 11) { return KrtNativeLowerAsyncOperationResume(unit,module); }
+    if (unit.native_generator_role == 13 || unit.native_generator_role == 14) { return KrtNativeLowerAsyncOperationDispose(unit,module,unit.native_generator_role == 14); }
+    if (unit.native_generator_role == 15 || unit.native_generator_role == 17) { return KrtNativeLowerAsyncOperationDisposeAsync(unit,ast,module,source); }
+    if (unit.native_generator_role == 16) { return KrtNativeLowerAsyncIteratorDispose(ast,unit,module,source); }
+    if (unit.native_generator_role == 18) {
+        return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,1,0) >= 0 && KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) >= 0;
+    }
     return false;
 }
 
 // The receiver/function pointer is already on the operand stack. Named actuals
 // are evaluated once in source order, then loaded in formal parameter order.
+// Kairote references keep the view alive. Only expose the payload pointer at
+// an explicit address conversion or a native boundary accepting raw bytes.
+bool KrtNativeLowerArrayData(KrtAstNode value, KrtNativeModule module) {
+    if (!value.native_array || value.native_fixed_length > 0 || module.managed_functions == null) { return true; }
+    int32 helper = module.managed_functions[15];
+    return helper >= 0 && KrtNativeEmit(module,(int32)KrtNativeOp.Call,helper,1) >= 0;
+}
+
 bool KrtNativeLowerArguments(KrtAstNode arguments, KrtAstNode target, int32 extra, KrtAstNode ast, KrtNativeModule module, int64 source) {
     bool named = KrtNativeHasNamedArguments(arguments);
     KrtAstNode argument = arguments; int32 position = extra;
@@ -1054,15 +1104,20 @@ bool KrtNativeLowerArguments(KrtAstNode arguments, KrtAstNode target, int32 extr
         if (named) { index = argument.native_argument_index; }
         if (index < 0 || target == null || index >= target.parameter_count) { return false; }
         KrtAstNode expected = KrtAstMake(KrtAstKind.Type, argument.start, argument.length);
-        if (!KrtNativeSignatureType(expected,target,index,ast,source)) { return false; }
-        if (!target.parameter_refs[index] && KrtNativeInlineValue(expected)) {
-            // Snapshot immediately after evaluating this actual. A later
-            // actual can mutate its original through a ref or method call.
-            if (!KrtNativeLowerAggregateArgument(argument,expected,ast,module,source)) { return false; }
-        } else {
-            if (!KrtNativeLowerExpression(argument,ast,module,source)) { return false; }
-            if (!target.parameter_refs[index] && !KrtNativeConvertValue(module,argument,expected)) { return false; }
-        }
+        try {
+            if (!KrtNativeSignatureType(expected,target,index,ast,source)) { return false; }
+            if (!target.parameter_refs[index] && KrtNativeInlineValue(expected)) {
+                // Snapshot immediately after evaluating this actual. A later
+                // actual can mutate its original through a ref or method call.
+                if (!KrtNativeLowerAggregateArgument(argument,expected,ast,module,source)) { return false; }
+            } else {
+                if (!KrtNativeLowerExpression(argument,ast,module,source)) { return false; }
+                if (target.syntax_foreign_c && target.op == 221 && !target.parameter_refs[index] &&
+                    !KrtNativeLowerArrayData(argument,module)) { return false; }
+                if (!target.parameter_refs[index] && !KrtNativeConvertValue(module,argument,expected)) { return false; }
+                if (!target.parameter_refs[index] && !KrtNativeLowerLegacyClassGuard(expected,module)) { return false; }
+            }
+        } finally { delete expected; }
         if (named && (argument.native_argument_slot < 0 ||
             KrtNativeEmit(module, (int32)KrtNativeOp.StoreLocal, argument.native_argument_slot, 0) < 0)) { return false; }
         position = position + 1; argument = argument.next;
@@ -1093,7 +1148,13 @@ int32 KrtNativeCompoundOperation(int32 operation) {
 bool KrtNativeLowerCompound(KrtAstNode statement, KrtAstNode module_ast, KrtNativeModule module, int64 source) {
     int32 operation = KrtNativeCompoundOperation(statement.op);
     if (operation < 0) { return false; }
+    bool local = KrtNativeScalarLocal(statement.left);
     if (statement.left.native_string) {
+        if (local) {
+            return operation == 43 && KrtNativeLowerExpression(statement.left,module_ast,module,source) &&
+                KrtNativeLowerExpression(statement.right,module_ast,module,source) && KrtNativeEmit(module,36,0,0) >= 0 &&
+                KrtNativeEmit(module,3,KrtNativeSlot(statement.left.local_slot),0) >= 0;
+        }
         // Read the immutable string value before the RHS can update the same
         // storage. The saved lvalue address is evaluated only once.
         return operation == 43 && KrtNativeLowerLValue(statement.left,module_ast,module,source) &&
@@ -1111,10 +1172,12 @@ bool KrtNativeLowerCompound(KrtAstNode statement, KrtAstNode module_ast, KrtNati
         return KrtNativeLowerFloatingCompound(statement, module_ast, module, source);
     }
     int32 arithmetic = KrtNativeBinaryOp(operation);
-    if (arithmetic < 0 || !KrtNativeLowerLValue(statement.left, module_ast, module, source) ||
-        KrtNativeEmit(module, (int32)KrtNativeOp.Dup, 0, 0) < 0 ||
-        KrtNativeEmit(module, (int32)KrtNativeOp.Load, 0, KrtNativeValueWidth(statement.left)) < 0 ||
-        !KrtNativeLowerExpression(statement.right, module_ast, module, source)) { return false; }
+    if (arithmetic < 0) { return false; }
+    if (local) {
+        if (!KrtNativeLowerExpression(statement.left,module_ast,module,source)) { return false; }
+    } else if (!KrtNativeLowerLValue(statement.left,module_ast,module,source) || KrtNativeEmit(module,32,0,0) < 0 ||
+        KrtNativeEmit(module,22,0,KrtNativeValueWidth(statement.left)) < 0) { return false; }
+    if (!KrtNativeLowerExpression(statement.right,module_ast,module,source)) { return false; }
     int32 stride = KrtNativeSemanticStride(statement.left);
     if ((operation == 43 || operation == 45) && stride > 0) {
         if (KrtNativeEmit(module, (int32)KrtNativeOp.Const, stride, 0) < 0 ||
@@ -1122,7 +1185,7 @@ bool KrtNativeLowerCompound(KrtAstNode statement, KrtAstNode module_ast, KrtNati
     }
     return KrtNativeEmit(module, arithmetic, 0, statement.left.native_unsigned ? 1 : 0) >= 0 &&
         KrtNativeEmit(module, (int32)KrtNativeOp.Cast, KrtNativeValueWidth(statement.left), 0) >= 0 &&
-        KrtNativeEmit(module, (int32)KrtNativeOp.Store, 0, KrtNativeWidth(statement.left)) >= 0;
+        (local ? KrtNativeEmit(module,3,KrtNativeSlot(statement.left.local_slot),0) : KrtNativeEmit(module,23,0,KrtNativeWidth(statement.left))) >= 0;
 }
 
 bool KrtNativeLowerBaseConstructor(KrtAstNode expression, KrtAstNode module_ast, KrtNativeModule module, int64 source) {
@@ -1132,14 +1195,17 @@ bool KrtNativeLowerBaseConstructor(KrtAstNode expression, KrtAstNode module_ast,
     return KrtNativeLowerArguments(expression.right, target, 1, module_ast, module, source) &&
         KrtNativeEmit(module, (int32)KrtNativeOp.Call, target.value, target.parameter_count) >= 0;
 }
+
 bool KrtNativeLowerCatchMatch(KrtAstNode expected,int32 slot,KrtAstNode ast,KrtNativeModule module) {
     return KrtNativeLowerRuntimeCatchMatch(expected,slot,module);
 }
+
 bool KrtNativeLowerClassThrow(KrtAstNode value,KrtAstNode ast,KrtNativeModule module,int64 source) {
     return KrtNativeLowerRuntimeThrow(value,ast,module,source);
 }
 
 enum KrtIrOpcode { Nop = 0, Constant = 1, Add = 2, Sub = 3, Mul = 4, Div = 5, Compare = 6, Call = 7, Jump = 8, Branch = 9, Return = 10, StoreLocal = 11, LoadLocal = 12, StackAlloc = 13, AddressOffset = 14, Load = 15, Store = 16 }
+
 enum KrtIrType { Void = 0, Bool = 1, Int32 = 2, Int64 = 3, Pointer = 4 }
 
 class KrtIrFunction {
@@ -1215,45 +1281,40 @@ bool KrtIrValidateFunction(KrtIrFunction ir_function) {
 }
 
 bool KrtIrTryEvaluateConstant(KrtAstNode node, ref int64 value) {
-    if (node == null) { return false; }
-    if (node.kind == KrtAstKind.Integer || node.kind == KrtAstKind.Boolean) { value = node.value; return true; }
+    if (!KrtIrScalarConstantType(node)) { return false; }
+    if (node.kind == KrtAstKind.Integer || node.kind == KrtAstKind.Boolean) { value = KrtIrNormalizeConstant(node, node.value); return true; }
     if (node.kind == KrtAstKind.Null) { value = 0; return true; }
+    if(node.kind==KrtAstKind.Call&&node.op==303&&node.right==null){value=node.value;return true;}
+    if (node.kind == KrtAstKind.Sizeof && node.native_bits > 0) { value = node.value; return true; }
+    if (node.kind == KrtAstKind.DefaultValue && node.native_bits > 0) { value = 0; return true; }
+    if (node.kind == KrtAstKind.Cast) {
+        int64 operand = 0;
+        if (node.native_bits <= 0 || !KrtIrTryEvaluateConstant(node.left, ref operand)) { return false; }
+        value = KrtIrNormalizeConstant(node, operand); return true;
+    }
     if (node.kind == KrtAstKind.Unary) {
         int64 operand = 0;
         if (!KrtIrTryEvaluateConstant(node.left, ref operand)) { return false; }
-        if (node.op == 43) { value = operand; return true; }
-        if (node.op == 45) { value = -operand; return true; }
-        if (node.op == 126) { value = ~operand; return true; }
-        if (node.op == 33) { value = operand == 0 ? 1 : 0; return true; }
-        return false;
+        return KrtIrFoldConstantUnary(node, operand, ref value);
     }
     if (node.kind == KrtAstKind.Ternary) {
         int64 condition = 0;
         if (!KrtIrTryEvaluateConstant(node.left, ref condition)) { return false; }
-        if (condition != 0) { return KrtIrTryEvaluateConstant(node.right, ref value); }
-        return KrtIrTryEvaluateConstant(node.alternate, ref value);
+        int64 result = 0;
+        if (!KrtIrTryEvaluateConstant(condition != 0 ? node.right : node.alternate, ref result)) { return false; }
+        value = KrtIrNormalizeConstant(node, result); return true;
     }
     if (node.kind != KrtAstKind.Binary) { return false; }
     int64 left = 0; int64 right = 0;
-    if (!KrtIrTryEvaluateConstant(node.left, ref left) || !KrtIrTryEvaluateConstant(node.right, ref right)) { return false; }
-    if (node.op == 43) { value = left + right; return true; }
-    if (node.op == 45) { value = left - right; return true; }
-    if (node.op == 42) { value = left * right; return true; }
-    if (node.op == 47) { if (right == 0) { return false; } value = left / right; return true; }
-    if (node.op == 37) { if (right == 0) { return false; } value = left % right; return true; }
-    if (node.op == 61) { value = left == right ? 1 : 0; return true; }
-    if (node.op == 101) { value = left != right ? 1 : 0; return true; }
-    if (node.op == 60) { value = left < right ? 1 : 0; return true; }
-    if (node.op == 62) { value = left > right ? 1 : 0; return true; }
-    if (node.op == 102) { value = left <= right ? 1 : 0; return true; }
-    if (node.op == 103) { value = left >= right ? 1 : 0; return true; }
-    if (node.op == 104) { value = (left != 0 && right != 0) ? 1 : 0; return true; }
-    if (node.op == 105) { value = (left != 0 || right != 0) ? 1 : 0; return true; }
-    return false;
+    if(!KrtIrTryEvaluateConstant(node.left,ref left)){return false;}
+    if(node.op==104&&left==0){value=0;return true;}
+    if(node.op==105&&left!=0){value=1;return true;}
+    if(!KrtIrTryEvaluateConstant(node.right,ref right)){return false;}
+    return KrtIrFoldConstantBinary(node, left, right, ref value);
 }
 
 bool KrtIrTryEvaluateWithLocals(KrtAstNode node, KrtAstNode unit, KrtAstNode before, ref int64 value) {
-    if (node == null) { return false; }
+    if (!KrtIrScalarConstantType(node)) { return false; }
     if (node.kind == KrtAstKind.Identifier) {
         KrtAstNode statement = unit.left.left;
         bool found = false;
@@ -1268,43 +1329,35 @@ bool KrtIrTryEvaluateWithLocals(KrtAstNode node, KrtAstNode unit, KrtAstNode bef
             }
             statement = statement.next;
         }
+        if (found) { value = KrtIrNormalizeConstant(node, value); }
         return found;
     }
-    if (node.kind == KrtAstKind.Integer || node.kind == KrtAstKind.Boolean) { value = node.value; return true; }
+    if (node.kind == KrtAstKind.Integer || node.kind == KrtAstKind.Boolean || node.kind == KrtAstKind.Sizeof || node.kind == KrtAstKind.DefaultValue) { return KrtIrTryEvaluateConstant(node, ref value); }
     if (node.kind == KrtAstKind.Null) { value = 0; return true; }
+    if (node.kind == KrtAstKind.Cast) {
+        int64 operand = 0;
+        if (node.native_bits <= 0 || !KrtIrTryEvaluateWithLocals(node.left, unit, before, ref operand)) { return false; }
+        value = KrtIrNormalizeConstant(node, operand); return true;
+    }
     if (node.kind == KrtAstKind.Ternary) {
         int64 condition = 0;
         if (!KrtIrTryEvaluateWithLocals(node.left, unit, before, ref condition)) { return false; }
-        if (condition != 0) { return KrtIrTryEvaluateWithLocals(node.right, unit, before, ref value); }
-        return KrtIrTryEvaluateWithLocals(node.alternate, unit, before, ref value);
+        int64 result = 0;
+        if (!KrtIrTryEvaluateWithLocals(condition != 0 ? node.right : node.alternate, unit, before, ref result)) { return false; }
+        value = KrtIrNormalizeConstant(node, result); return true;
     }
     if (node.kind == KrtAstKind.Unary) {
         int64 operand = 0;
         if (!KrtIrTryEvaluateWithLocals(node.left, unit, before, ref operand)) { return false; }
-        if (node.op == 43) { value = operand; return true; }
-        if (node.op == 45) { value = -operand; return true; }
-        if (node.op == 126) { value = ~operand; return true; }
-        if (node.op == 33) { value = operand == 0 ? 1 : 0; return true; }
-        return false;
+        return KrtIrFoldConstantUnary(node, operand, ref value);
     }
     if (node.kind != KrtAstKind.Binary) { return false; }
     int64 left = 0; int64 right = 0;
-    if (!KrtIrTryEvaluateWithLocals(node.left, unit, before, ref left) ||
-        !KrtIrTryEvaluateWithLocals(node.right, unit, before, ref right)) { return false; }
-    if (node.op == 43) { value = left + right; return true; }
-    if (node.op == 45) { value = left - right; return true; }
-    if (node.op == 42) { value = left * right; return true; }
-    if (node.op == 47) { if (right == 0) { return false; } value = left / right; return true; }
-    if (node.op == 37) { if (right == 0) { return false; } value = left % right; return true; }
-    if (node.op == 61) { value = left == right ? 1 : 0; return true; }
-    if (node.op == 101) { value = left != right ? 1 : 0; return true; }
-    if (node.op == 60) { value = left < right ? 1 : 0; return true; }
-    if (node.op == 62) { value = left > right ? 1 : 0; return true; }
-    if (node.op == 102) { value = left <= right ? 1 : 0; return true; }
-    if (node.op == 103) { value = left >= right ? 1 : 0; return true; }
-    if (node.op == 104) { value = (left != 0 && right != 0) ? 1 : 0; return true; }
-    if (node.op == 105) { value = (left != 0 || right != 0) ? 1 : 0; return true; }
-    return false;
+    if (!KrtIrTryEvaluateWithLocals(node.left, unit, before, ref left)) { return false; }
+    if (node.op == 104 && left == 0) { value = 0; return true; }
+    if (node.op == 105 && left != 0) { value = 1; return true; }
+    if (!KrtIrTryEvaluateWithLocals(node.right, unit, before, ref right)) { return false; }
+    return KrtIrFoldConstantBinary(node, left, right, ref value);
 }
 
 bool KrtIrContainsIdentifier(KrtAstNode node) {
@@ -1538,6 +1591,7 @@ bool KrtIrLowerByteBuffer(KrtAstNode unit, KrtIrFunction output) {
     }
     return KrtIrValidateMemory(output);
 }
+
 // A compact, backend-neutral stack IR used by the self-host compiler.
 // Values occupy one 64-bit stack slot.  Local slots are 64-bit as well;
 // Parameters come first in the frame, followed by bound local declarations.
@@ -1554,36 +1608,30 @@ enum KrtNativeOp {
     GlobalAddress = 44, FunctionAddress = 45, IndirectCall = 46,
     TryEnter = 50, TryLeave = 51, Throw = 52, CatchValue = 53, CatchType = 54,
     AggregateFrameAddress = 70, AggregateCopy = 71, AggregateZero = 72,
-    ClosureEnvironment = 73, RuntimeDescriptor = 74, GlobalGuardEnter = 75, GlobalGuardFinish = 76
+    ClosureEnvironment = 73, RuntimeDescriptor = 74, GlobalGuardEnter = 75, GlobalGuardFinish = 76,
+    MonitorEnter = 77, MonitorExit = 78, Pin = 79, Unpin = 80, RegisterFinalizer = 81, ClassFieldAddress = 82, AtomicCompareExchange = 83, CallbackAddress = 84,
+    GcCallerStack = 85, OwnerPin = 87, OwnerUnpin = 88,
+    GcSavedRegisters = 89, GcSavedRegisterBytes = 90
 }
 
 bool KrtNativeInit(KrtNativeModule module) {
     if (module == null) { return false; }
     module.ssa = null;
-    module.exception_frame = null; module.allocated_exception_frames = null;
     module.count = 0;
     module.capacity = 8192;
     module.ops = new int32[module.capacity];
     module.args = new int64[module.capacity];
     module.extra = new int64[module.capacity];
+    module.instruction_positions = new int64[module.capacity];
+    module.current_source_position = -1;
     module.function_count = 0;
-    module.function_ast = null; module.external_head = null; module.external_used = new bool[16384];
+    module.function_ast = null; module.external_head = null; module.function_capacity=0;
     module.external_count = 0; module.external_reloc_count = 0;
-    module.starts = new int32[16384];
-    module.local_counts = new int32[16384];
-    module.parameter_counts = new int32[16384];
-    module.aggregate_return_sizes = new int32[16384];
-    module.aggregate_return_alignments = new int32[16384];
-    module.hidden_result_slots = new int32[16384];
-    module.function_frame_bytes = new int32[16384];
-    int32 metadata_index = 0;
-    while (metadata_index < 16384) { module.hidden_result_slots[metadata_index] = -1; metadata_index = metadata_index + 1; }
-    module.function_name_starts = new int32[16384];
-    module.function_name_lengths = new int32[16384];
+    if(!KrtNativeReserveFunctions(module,64)){return false;}
     module.entry = -1; module.global_count = 0; module.initializer_index = -1;
     module.errors = 0;
     module.error_start = 0;
-    module.data_storage = new byte[262144];
+    module.data_capacity = 4096; module.data_storage = new byte[module.data_capacity];
     module.data_length = 0;
     module.data = 0;
     return true;
@@ -1593,14 +1641,29 @@ bool KrtNativeGrowInstructions(KrtNativeModule module) {
     int32 capacity = module.capacity * 2; if (capacity == 0) { capacity = 8192; }
     if (capacity > 16777216) { return false; }
     int32[] ops = new int32[capacity]; int64[] args = new int64[capacity]; int64[] extra = new int64[capacity];
+    int64[] positions = new int64[capacity];
     int32 index = 0;
-    while (index < module.count) { ops[index] = module.ops[index]; args[index] = module.args[index]; extra[index] = module.extra[index]; index = index + 1; }
+    while (index < module.count) {
+        ops[index] = module.ops[index]; args[index] = module.args[index]; extra[index] = module.extra[index];
+        positions[index] = module.instruction_positions == null ? -1 : module.instruction_positions[index];
+        index = index + 1;
+    }
     delete module.ops; delete module.args; delete module.extra;
+    delete module.instruction_positions; module.instruction_positions = positions;
     module.ops = ops; module.args = args; module.extra = extra; module.capacity = capacity; return true;
 }
 
 int32 KrtNativeEmit(KrtNativeModule module, int32 op, int64 arg, int64 extra) {
     if (module != null && module.generator != null && !module.generator_raw_emit) { return KrtNativeGeneratorEmit(module,op,arg,extra); }
+    if (module != null && module.managed_functions != null && (op == 24 || op == 34 || op == 36 || (op >= 77 && op <= 81) || op == 87 || op == 88)) {
+        int32 helper = op == 24 ? 0 : op == 34 ? 1 : op == 36 ? 7 : op-75;
+        if (op == 87 || op == 88) { helper = op == 87 ? 9 : 10; }
+        if (helper < 0 || helper >= 11 || module.managed_functions[helper] < 0) { module.errors=module.errors+1; return -1; }
+        if (op == 24 && KrtNativeEmit(module,(int32)KrtNativeOp.Const,arg,0) < 0) { return -1; }
+        int32 called = KrtNativeEmit(module,(int32)KrtNativeOp.Call,module.managed_functions[helper],op == 24 || op == 36 || op == 81 || op == 87 || op == 88 ? 2 : 1);
+        if (called < 0) { return -1; }
+        return op == 24 || op == 36 ? called : KrtNativeEmit(module,(int32)KrtNativeOp.Drop,0,0);
+    }
     module.ssa = null;
     if (module == null || module.ops == null || module.count < 0 || (module.count >= module.capacity && !KrtNativeGrowInstructions(module))) {
         if (module != null) { module.errors = module.errors + 1; }
@@ -1608,6 +1671,7 @@ int32 KrtNativeEmit(KrtNativeModule module, int32 op, int64 arg, int64 extra) {
     }
     int32 index = module.count;
     module.ops[index] = op; module.args[index] = arg; module.extra[index] = extra;
+    if (module.instruction_positions != null) { module.instruction_positions[index] = module.current_source_position; }
     module.count = index + 1;
     return index;
 }
@@ -1688,13 +1752,6 @@ int32 KrtNativeBinaryOp(int32 op) {
     return -1;
 }
 
-int64 KrtNativeHexDigit(byte value) {
-    if (value >= 48 && value <= 57) { return value - 48; }
-    if (value >= 65 && value <= 70) { return value - 55; }
-    if (value >= 97 && value <= 102) { return value - 87; }
-    return -1;
-}
-
 int32 KrtNativeTypeWidth(int64 source, int64 start, int64 length) {
     unsafe(using krt.mem;) {
         byte* bytes = (byte*)source;
@@ -1710,44 +1767,27 @@ int32 KrtNativeTypeWidth(int64 source, int64 start, int64 length) {
     return 8;
 }
 
-bool KrtNativeAppendData(KrtNativeModule module, int64 source, int64 start, int64 length, ref int32 offset) {
-    if (module == null || module.data_storage == null || length < 0 || module.data_length + length + 1 >= 262144) { return false; }
+bool KrtNativeAppendData(KrtNativeModule module, int64 source, int64 start, int64 length, ref int32 offset, bool part) {
+    if (module == null || length < 0 || length > 2147483646-module.data_length || !KrtNativeReserveData(module,module.data_length+(int32)length+1)) { return false; }
     offset = module.data_length;
     int64 i = 0; int32 write = module.data_length;
     unsafe(using krt.mem;) {
         byte* bytes = (byte*)source;
-        // String and character literals arrive with their quote delimiters.
-        // Decode the byte escapes supported by the native literal path.
+        // Delimiters are retained in AST spans; the shared decoder handles
+        // the contents, including embedded NUL and UTF8 continuation bytes.
         int64 begin = start;
         int64 end = start + length;
-        if (length >= 2 && (bytes[start] == 34 || bytes[start] == 39)) { begin = start + 1; end = end - 1; }
+        if (!part && length >= 2 && (bytes[start] == 34 || bytes[start] == 39)) { begin = start + 1; end = end - 1; }
         i = begin;
-        while (i < end) {
-            byte value = bytes[i];
-            if (value == 92 && i + 1 < end) {
-                i = i + 1; value = bytes[i];
-                bool known = value == 92 || value == 34 || value == 39;
-                if (value == 110) { value = 10; known = true; }
-                else if (value == 114) { value = 13; known = true; }
-                else if (value == 116) { value = 9; known = true; }
-                else if (value == 48) { value = 0; known = true; }
-                else if (value == 97) { value = 7; known = true; }
-                else if (value == 98) { value = 8; known = true; }
-                else if (value == 102) { value = 12; known = true; }
-                else if (value == 120 || value == 88) {
-                    int64 parsed = 0; int32 digits = 0; i = i + 1;
-                    while (i < end && digits < 2) {
-                        int64 digit = KrtNativeHexDigit(bytes[i]);
-                        if (digit < 0) { break; }
-                        parsed = parsed * 16 + digit; i = i + 1; digits = digits + 1;
-                    }
-                    module.data_storage[write] = (byte)parsed; write = write + 1;
-                    continue;
-                }
-                if (!known) { module.data_storage[write] = 92; write = write + 1; }
-            }
-            module.data_storage[write] = value; write = write + 1; i = i + 1;
+        int32 pending = 0; int32 remaining = 0; int32 error = 0;
+        while (true) {
+            if (part && remaining == 0 && i+1 < end &&
+                (bytes[i] == 123 || bytes[i] == 125) && bytes[i] == bytes[i+1]) { i++; }
+            int64 value = KrtLiteralNext(source, end, ref i, ref pending, ref remaining, ref error, false);
+            if (value < 0) { break; }
+            module.data_storage[write] = (byte)value; write++;
         }
+        if (error != 0) { return false; }
     }
     module.data_storage[write] = 0; module.data_length = write + 1;
     return true;
@@ -1756,10 +1796,20 @@ bool KrtNativeAppendData(KrtNativeModule module, int64 source, int64 start, int6
 bool KrtNativeLowerLogical(KrtAstNode expression, KrtAstNode module_ast, KrtNativeModule module, int64 source) {
     if (expression == null || expression.left == null || expression.right == null) { return false; }
     bool is_and = expression.op == 104;
+    int64 condition=0;
+    if(KrtIrTryEvaluateBoundConstant(expression.left,ref condition)){
+        if((is_and&&condition==0)||(!is_and&&condition!=0)){
+            return KrtNativeEmit(module,(int32)KrtNativeOp.Const,is_and?0:1,0)>=0;
+        }
+        return KrtNativeLowerTruth(expression.right,module_ast,module,source)&&
+            KrtNativeEmit(module,(int32)KrtNativeOp.BoolNot,0,0)>=0&&
+            KrtNativeEmit(module,(int32)KrtNativeOp.BoolNot,0,0)>=0;
+    }
     if (!KrtNativeLowerTruth(expression.left, module_ast, module, source)) { return false; }
     int32 branch = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
     if (branch < 0) { return false; }
     int32 right_start = module.count;
+    if (is_and) { module.args[branch] = right_start; } else { module.extra[branch] = right_start; }
     if (!KrtNativeLowerTruth(expression.right, module_ast, module, source) ||
         KrtNativeEmit(module, (int32)KrtNativeOp.BoolNot, 0, 0) < 0 ||
         KrtNativeEmit(module, (int32)KrtNativeOp.BoolNot, 0, 0) < 0) { return false; }
@@ -1806,24 +1856,6 @@ int32 KrtNativeValueWidth(KrtAstNode expression) {
     return KrtNativeWidth(expression);
 }
 
-bool KrtNativeLowerBoundsTrap(KrtNativeModule module) {
-    if (KrtNativeEmit(module,(int32)KrtNativeOp.Const,60,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Const,70,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Syscall,0,2) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Drop,0,0) < 0) { return false; }
-    int32 loop = module.count;
-    return KrtNativeEmit(module,(int32)KrtNativeOp.Jump,loop,0) >= 0;
-}
-
-bool KrtNativeLowerBoundsGuard(KrtNativeModule module) {
-    int32 branch = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
-    if (branch < 0) { return false; }
-    module.extra[branch] = module.count;
-    if (!KrtNativeLowerBoundsTrap(module)) { return false; }
-    module.args[branch] = module.count;
-    return true;
-}
-
 bool KrtNativeLowerLValue(KrtAstNode expression, KrtAstNode module_ast, KrtNativeModule module, int64 source) {
     if (expression == null) { return false; }
     if (expression.native_global > 0) { return KrtNativeLowerGlobalAddress(expression, module); }
@@ -1841,42 +1873,23 @@ bool KrtNativeLowerLValue(KrtAstNode expression, KrtAstNode module_ast, KrtNativ
     }
     if (expression.kind == KrtAstKind.Index) {
         int32 stride = KrtNativeSemanticStride(expression.left);
-        if (stride <= 0) { return false; }
-        bool managed_array = !expression.left.native_string &&
-            (expression.left.native_array || expression.left.native_fixed_length > 0);
-        int32 base_slot = -1;
-        int32 index_slot = -1;
-        if (managed_array) {
-            base_slot = KrtNativeBoxTemporary(module); index_slot = KrtNativeBoxTemporary(module);
-            if (base_slot < 0 || index_slot < 0 ||
-                !KrtNativeLowerExpression(expression.left,module_ast,module,source) ||
-                KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,base_slot,0) < 0 ||
-                !KrtNativeLowerExpression(expression.right,module_ast,module,source) ||
-                KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,index_slot,0) < 0) { return false; }
-            bool dynamic_array = expression.left.native_array && expression.left.native_fixed_length == 0;
-            if (!expression.right.native_unsigned &&
-                (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,index_slot,0) < 0 ||
-                 KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
-                 KrtNativeEmit(module,(int32)KrtNativeOp.Compare,103,0) < 0)) { return false; }
-            if (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,index_slot,0) < 0) { return false; }
-            if (dynamic_array) {
-                if (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,base_slot,0) < 0 ||
-                    KrtNativeEmit(module,(int32)KrtNativeOp.Address,0,-16) < 0 ||
-                    KrtNativeEmit(module,(int32)KrtNativeOp.Load,0,8) < 0) { return false; }
-            } else if (KrtNativeEmit(module,(int32)KrtNativeOp.Const,expression.left.native_fixed_length,0) < 0) {
-                return false;
-            }
-            if (KrtNativeEmit(module,(int32)KrtNativeOp.Compare,60,expression.right.native_unsigned ? 1 : 0) < 0) { return false; }
-            if (!expression.right.native_unsigned && KrtNativeEmit(module,(int32)KrtNativeOp.And,0,0) < 0) { return false; }
-            if (!KrtNativeLowerBoundsGuard(module) ||
-                KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,base_slot,0) < 0 ||
-                KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,index_slot,0) < 0) { return false; }
-        } else if (!KrtNativeLowerExpression(expression.left, module_ast, module, source) ||
-                   !KrtNativeLowerExpression(expression.right, module_ast, module, source)) { return false; }
-        return KrtNativeEmit(module, (int32)KrtNativeOp.Address, 1, stride) >= 0;
+        if (stride <= 0 || !KrtNativeLowerExpression(expression.left, module_ast, module, source) ||
+            !KrtNativeLowerExpression(expression.right, module_ast, module, source)) { return false; }
+        // Address mode 0 adds a field offset. Mode 1 indexes raw storage,
+        // mode 2 reads the array length and larger modes encode 2 + fixed length.
+        // The address consumes each operand once, including for ref and +=.
+        int64 mode = 1;
+        if (!expression.left.native_string && (expression.left.native_array || expression.left.native_fixed_length > 0)) {
+            mode = 2 + (int64)expression.left.native_fixed_length;
+        }
+        return KrtNativeEmit(module, (int32)KrtNativeOp.Address, mode, stride) >= 0;
     }
     if (expression.kind == KrtAstKind.Member) {
         if (expression.native_offset < -16 || !KrtNativeLowerExpression(expression.left, module_ast, module, source)) { return false; }
+        if (expression.native_context != null && expression.native_context.value == 1 && expression.native_offset >= 0) {
+            return KrtNativeLowerRuntimeDescriptor(KrtNativeRuntimeDeclaredShape(expression.native_context),module) &&
+                KrtNativeEmit(module,(int32)KrtNativeOp.ClassFieldAddress,expression.native_offset,0) >= 0;
+        }
         if (KrtNativeEmit(module, (int32)KrtNativeOp.Address, 0, expression.native_offset) < 0) { return false; }
         return true;
     }
@@ -1887,6 +1900,20 @@ bool KrtNativeLowerLValue(KrtAstNode expression, KrtAstNode module_ast, KrtNativ
 }
 
 bool KrtNativeLowerExpression(KrtAstNode expression, KrtAstNode module_ast, KrtNativeModule module, int64 source) {
+    if(expression != null && expression.kind == KrtAstKind.Call && expression.op == 320){return KrtNativeLowerBoundMethodGroup(expression,module_ast,module,source);}
+    if (expression != null) { module.current_source_position = expression.start; }
+    if (expression != null && expression.kind == KrtAstKind.Tuple) { return KrtNativeLowerTuple(expression,module_ast,module,source); }
+    if (expression != null && expression.kind == KrtAstKind.Call && (expression.op == 302 || expression.op == 303)) {
+        return KrtNativeEmit(module,expression.op == 303 ? 1 : (int32)expression.value,expression.op == 303 ? expression.value : 0,0) >= 0;
+    }
+    if (expression != null && expression.kind == KrtAstKind.Call && expression.op == 254) { return KrtNativeLowerForeignCallbackCreate(expression,module_ast,module,source); }
+    if (expression != null && expression.kind == KrtAstKind.Call && (expression.op == 300 || expression.op == 301)) {
+        KrtAstNode operand = expression.right;
+        while (operand != null) { if (!KrtNativeLowerExpression(operand,module_ast,module,source)) { return false; } operand = operand.next; }
+        if(expression.op==300){return KrtNativeEmit(module,(int32)KrtNativeOp.AtomicCompareExchange,0,0) >= 0;}
+        return KrtNativeEmit(module,(int32)KrtNativeOp.RegisterFinalizer,0,0)>=0&&KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0)>=0;
+    }
+    if (expression != null && expression.kind == KrtAstKind.Await) { return KrtNativeLowerAwait(expression,module_ast,module,source); }
     if (expression != null && expression.kind == KrtAstKind.Call && expression.op == 248) { return KrtNativeLowerIteratorBoxKind(expression,module_ast,module,source); }
     if (expression != null && expression.kind == KrtAstKind.Call && expression.op == 249) { return KrtNativeLowerIteratorBoxCleanup(expression,module_ast,module,source); }
     if (expression != null && expression.kind == KrtAstKind.NullConditional) { return KrtNativeLowerNullConditional(expression,module_ast,module,source); }
@@ -1911,9 +1938,13 @@ bool KrtNativeLowerExpression(KrtAstNode expression, KrtAstNode module_ast, KrtN
     if (expression.kind == KrtAstKind.Integer || expression.kind == KrtAstKind.Boolean || expression.kind == KrtAstKind.Null) {
         return KrtNativeEmit(module, (int32)KrtNativeOp.Const, expression.value, 0) >= 0;
     }
-    if (expression.kind == KrtAstKind.String) {
+    if (expression.kind == KrtAstKind.InterpolatedString) {
+        KrtAstNode first = expression.left;
+        return KrtNativeLowerInterpolation(ref first,expression.child_count,module_ast,module,source);
+    }
+    if (expression.kind == KrtAstKind.String || expression.kind == KrtAstKind.StringPart) {
         int32 offset = 0;
-        if (!KrtNativeAppendData(module, source, expression.start, expression.length, ref offset)) { return false; }
+        if (!KrtNativeAppendData(module,source,expression.start,expression.length,ref offset,expression.kind == KrtAstKind.StringPart)) { return false; }
         return KrtNativeEmit(module, (int32)KrtNativeOp.Data, offset, module.data_length - offset) >= 0;
     }
     if (expression.kind == KrtAstKind.Identifier) {
@@ -1955,18 +1986,32 @@ bool KrtNativeLowerExpression(KrtAstNode expression, KrtAstNode module_ast, KrtN
     if (expression.kind == KrtAstKind.ArrayLiteral) { return KrtNativeLowerArrayLiteral(expression, module_ast, module, source); }
     if (expression.kind == KrtAstKind.StackAlloc) {
         int32 stride = KrtNativeSemanticStride(expression);
-        if (stride <= 0 || !KrtNativeLowerExpression(expression.left, module_ast, module, source) ||
-            KrtNativeEmit(module, (int32)KrtNativeOp.Const, stride, 0) < 0 ||
-            KrtNativeEmit(module, (int32)KrtNativeOp.Mul, 0, 0) < 0) { return false; }
-        return KrtNativeEmit(module, (int32)KrtNativeOp.StackAllocate, 0, 0) >= 0;
+        if (stride <= 0 || !KrtNativeLowerExpression(expression.left, module_ast, module, source)) { return false; }
+        // Preserve the original count until the checked allocation. A
+        // separate multiply could wrap or be folded before the size check.
+        return KrtNativeEmit(module, (int32)KrtNativeOp.StackAllocate, stride, KrtNativeWideKind(expression.left) ? 1 : 0) >= 0;
     }
     if (expression.kind == KrtAstKind.Cast) {
         if (!KrtNativeLowerExpression(expression.left, module_ast, module, source)) { return false; }
+        KrtAstNode operand = expression.left;
+        if (expression.native_array && !operand.native_array && operand.kind != KrtAstKind.Null &&
+            (KrtNativePointerValue(operand) || KrtNativePointerCastInteger(operand) || operand.native_string)) {
+            int32 stride = KrtNativeSemanticStride(expression);
+            return stride > 0 && module.managed_functions != null && module.managed_functions[14] >= 0 &&
+                KrtNativeEmit(module,(int32)KrtNativeOp.Const,stride,0) >= 0 &&
+                KrtNativeEmit(module,(int32)KrtNativeOp.Call,module.managed_functions[14],2) >= 0;
+        }
+        if (operand.native_array && !expression.native_array &&
+            (KrtNativePointerValue(expression) || KrtNativePointerCastInteger(expression) || expression.native_string) &&
+            !KrtNativeLowerArrayData(operand,module)) { return false; }
         return KrtNativeConvertValue(module, expression.left, expression);
     }
     if (expression.kind == KrtAstKind.Unary) {
         if (expression.op == 38 || expression.op == 200) { return KrtNativeLowerLValue(expression.left, module_ast, module, source); }
         if (expression.op == 201 || expression.op == 202) {
+            if (KrtNativeScalarLocal(expression.left) && !KrtNativeWideKind(expression.left) && KrtNativeFloatKind(expression.left) == 0) {
+                return KrtNativeLowerLocalIncrement(expression,module_ast,module,source);
+            }
             if (KrtNativeWideKind(expression.left) && expression.left.native_bits > 0 && expression.left.native_bits < 128) { return KrtNativeLowerPreciseWideIncrement(expression,module_ast,module,source); }
             if (!KrtNativeLowerLValue(expression.left, module_ast, module, source)) { return false; }
             bool prefix = expression.value == 1;
@@ -2034,17 +2079,25 @@ bool KrtNativeLowerExpression(KrtAstNode expression, KrtAstNode module_ast, KrtN
         return KrtNativeEmit(module, (int32)KrtNativeOp.Compare, expression.op, (expression.left.native_unsigned && expression.left.native_width == 8) || (expression.right.native_unsigned && expression.right.native_width == 8) ? 1 : 0) >= 0;
     }
     if (expression.kind == KrtAstKind.Ternary) {
+        int64 condition=0;
+        if(KrtIrTryEvaluateBoundConstant(expression.left,ref condition)){
+            KrtAstNode selected=condition!=0?expression.right:expression.alternate;
+            return KrtNativeLowerExpression(selected,module_ast,module,source)&&KrtNativeConvertValue(module,selected,expression);
+        }
         if (!KrtNativeLowerTruth(expression.left, module_ast, module, source)) { return false; }
         int32 branch = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
-        if (branch < 0 || !KrtNativeLowerExpression(expression.right, module_ast, module, source) || !KrtNativeConvertValue(module, expression.right, expression)) { return false; }
+        if (branch < 0) { return false; } module.args[branch] = module.count;
+        if (!KrtNativeLowerExpression(expression.right, module_ast, module, source) || !KrtNativeConvertValue(module, expression.right, expression)) { return false; }
         int32 jump = KrtNativeEmit(module, (int32)KrtNativeOp.Jump, -1, 0);
         if (jump < 0) { return false; }
         int32 alternate = module.count;
+        module.extra[branch] = alternate;
         if (!KrtNativeLowerExpression(expression.alternate, module_ast, module, source) || !KrtNativeConvertValue(module, expression.alternate, expression)) { return false; }
         module.args[branch] = branch + 1; module.extra[branch] = alternate; module.args[jump] = module.count;
         return true;
     }
     if (expression.kind == KrtAstKind.Call) {
+        if (expression.native_target != null && expression.native_target.syntax_foreign_variadic) { return KrtNativeLowerForeignVariadicCall(expression,module_ast,module,source); }
         if (expression.op == 222) { return KrtNativeLowerBaseConstructor(expression, module_ast, module, source); }
         if (expression.native_virtual) { return KrtNativeLowerDispatch(expression, module_ast, module, source); }
         KrtAstNode callee = expression.left;
@@ -2065,11 +2118,21 @@ bool KrtNativeLowerExpression(KrtAstNode expression, KrtAstNode module_ast, KrtN
         } else {
             while (argument != null) {
                 if (!KrtNativeLowerExpression(argument, module_ast, module, source)) { return false; }
+                if (is_syscall && !KrtNativeLowerArrayData(argument,module)) { return false; }
                 argument_count = argument_count + 1; argument = argument.next;
             }
         }
         if (is_syscall) {
             if (argument_count < 1 || argument_count > 7) { return false; }
+            // Windows has no Linux syscall ABI. Preserve argument effects but
+            // never issue a Linux service number to the Windows kernel.
+            if (KrtDriverPlatformTarget == 1) {
+                while (argument_count > 0) {
+                    if (KrtNativeEmit(module,(int32)KrtNativeOp.Drop,0,0) < 0) { return false; }
+                    argument_count--;
+                }
+                return KrtNativeEmit(module,(int32)KrtNativeOp.Const,-38,0) >= 0;
+            }
             return KrtNativeEmit(module, (int32)KrtNativeOp.Syscall, 0, argument_count) >= 0;
         }
         if (function_index_local < 0 && (expression.native_target == null || expression.native_target.op != 221)) { module.errors = module.errors + 1; return false; }
@@ -2080,7 +2143,8 @@ bool KrtNativeLowerExpression(KrtAstNode expression, KrtAstNode module_ast, KrtN
         }
         if (function_node == null || function_node.parameter_count != argument_count) { return false; }
         if (KrtNativeInlineValue(expression)) {
-            return KrtNativeEmit(module,(int32)KrtNativeOp.Call,function_index_local,argument_count + 1) >= 0;
+            return KrtNativeEmit(module,(int32)KrtNativeOp.Call,function_index_local,argument_count + 1) >= 0 &&
+                KrtNativeLowerWideCallResult(expression,module);
         }
         return KrtNativeEmit(module, (int32)KrtNativeOp.Call, function_index_local, argument_count) >= 0 &&
             (KrtNativeWideKind(expression) ? KrtNativeNormalizeWide(module,expression) : KrtNativeEmit(module, (int32)KrtNativeOp.Cast, KrtNativeValueWidth(expression), 0) >= 0);
@@ -2096,8 +2160,12 @@ bool KrtNativePatchLoop(KrtNativeModule module, int32 head, int32 target) {
     return true;
 }
 
-bool KrtNativeLowerStatement(KrtAstNode statement, KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, int32[] breaks, int32[] continues, ref int32 depth) {
+bool KrtNativeLowerStatement(KrtAstNode statement, KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, KrtNativeControlSlots breaks, KrtNativeControlSlots continues, ref int32 depth) {
     if (statement == null) { return false; }
+    module.current_source_position = statement.start;
+    if (statement.kind == KrtAstKind.UsingResource) { return KrtNativeLowerBlock(statement.native_target,module_ast,unit,module,source,breaks,continues,ref depth); }
+    if (statement.kind == KrtAstKind.Fixed) { return KrtNativeLowerFixed(statement,module_ast,unit,module,source,breaks,continues,ref depth); }
+    if (statement.kind == KrtAstKind.Lock) { return KrtNativeLowerLock(statement,module_ast,unit,module,source,breaks,continues,ref depth); }
     if (statement.kind == KrtAstKind.UsingDirective) { return true; }
     if (statement.kind == KrtAstKind.Print) { return KrtNativeLowerPrint(statement,module_ast,module,source); }
     if (statement.kind == KrtAstKind.Block) { return KrtNativeLowerBlock(statement, module_ast, unit, module, source, breaks, continues, ref depth); }
@@ -2161,6 +2229,9 @@ bool KrtNativeLowerStatement(KrtAstNode statement, KrtAstNode module_ast, KrtAst
         return KrtNativeLowerExpression(statement.left, module_ast, module, source) && KrtNativeEmit(module, discard, 0, 0) >= 0;
     }
     if (statement.kind == KrtAstKind.Return) {
+        if (module.generator != null && module.generator.asynchronous) {
+            return KrtNativeLowerAsyncReturn(statement,module_ast,unit,module,source,breaks,continues,ref depth);
+        }
         bool is_void = unit.native_closure_function ? unit.native_closure_signature != null && unit.native_closure_signature.native_readonly :
             unit.op == 220 || unit.type_length == 0 || KrtNativeSpanWord(source, unit.type_start, unit.type_length, "void");
         if ((statement.left == null && !is_void) || (statement.left != null && is_void)) { return false; }
@@ -2182,19 +2253,26 @@ bool KrtNativeLowerStatement(KrtAstNode statement, KrtAstNode module_ast, KrtAst
         return KrtNativeLowerBlock(statement.left, module_ast, unit, module, source, breaks, continues, ref depth);
     }
     if (statement.kind == KrtAstKind.If) {
+        int64 condition=0;
+        if(KrtIrTryEvaluateBoundConstant(statement.left,ref condition)){
+            if(condition!=0){return KrtNativeLowerBlock(statement.right,module_ast,unit,module,source,breaks,continues,ref depth);}
+            return statement.alternate==null||KrtNativeLowerStatement(statement.alternate,module_ast,unit,module,source,breaks,continues,ref depth);
+        }
         if (!KrtNativeLowerTruth(statement.left, module_ast, module, source)) { return false; }
         int32 branch = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
-        if (branch < 0 || !KrtNativeLowerBlock(statement.right, module_ast, unit, module, source, breaks, continues, ref depth)) { return false; }
+        if (branch < 0) { return false; } module.args[branch] = module.count;
+        if (!KrtNativeLowerBlock(statement.right, module_ast, unit, module, source, breaks, continues, ref depth)) { return false; }
         int32 jump = KrtNativeEmit(module, (int32)KrtNativeOp.Jump, -1, 0);
         if (jump < 0) { return false; }
         int32 alternate = module.count;
+        module.extra[branch] = alternate;
         if (statement.alternate != null && !KrtNativeLowerStatement(statement.alternate, module_ast, unit, module, source, breaks, continues, ref depth)) { return false; }
         module.args[branch] = branch + 1; module.extra[branch] = alternate; module.args[jump] = module.count;
         return true;
     }
     if (statement.kind == KrtAstKind.Foreach) { return KrtNativeLowerForeach(statement, module_ast, unit, module, source, breaks, continues, ref depth); }
     if (statement.kind == KrtAstKind.While || statement.kind == KrtAstKind.DoWhile || statement.kind == KrtAstKind.For) {
-        if (depth >= 64) { return false; }
+        if (!KrtNativeControlFits(breaks,continues,depth)) { return false; }
         if (statement.kind == KrtAstKind.For && statement.left != null &&
             !KrtNativeLowerStatement(statement.left, module_ast, unit, module, source, breaks, continues, ref depth)) { return false; }
         int32 condition = module.count; int32 branch = -1; int32 body_start = module.count;
@@ -2204,14 +2282,16 @@ bool KrtNativeLowerStatement(KrtAstNode statement, KrtAstNode module_ast, KrtAst
             branch = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
             if (branch < 0) { return false; }
             body_start = module.count;
+            module.args[branch] = body_start;
         } else if (statement.kind == KrtAstKind.For) {
             if (statement.right == null) { if (KrtNativeEmit(module, (int32)KrtNativeOp.Const, 1, 0) < 0) { return false; } }
             else if (!KrtNativeLowerTruth(statement.right, module_ast, module, source)) { return false; }
             branch = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
             if (branch < 0) { return false; }
             body_start = module.count; body = statement.body;
+            module.args[branch] = body_start;
         } else { body = statement.left; }
-        breaks[depth] = -1; continues[depth] = -1; depth = depth + 1;
+        breaks.values[depth] = -1; continues.values[depth] = -1; depth = depth + 1;
         if (!KrtNativeLowerBlock(body, module_ast, unit, module, source, breaks, continues, ref depth)) { return false; }
         int32 continue_target = condition;
         if (statement.kind == KrtAstKind.For) {
@@ -2230,23 +2310,23 @@ bool KrtNativeLowerStatement(KrtAstNode statement, KrtAstNode module_ast, KrtAst
         } else if (KrtNativeEmit(module, (int32)KrtNativeOp.Jump, condition, 0) < 0) { return false; }
         int32 end = module.count; module.args[branch] = body_start; module.extra[branch] = end;
         depth = depth - 1;
-        return KrtNativePatchLoop(module, breaks[depth], end) && KrtNativePatchLoop(module, continues[depth], continue_target);
+        return KrtNativePatchLoop(module, breaks.values[depth], end) && KrtNativePatchLoop(module, continues.values[depth], continue_target);
     }
     if (statement.kind == KrtAstKind.Break || statement.kind == KrtAstKind.Continue) {
         int32 context = depth - 1;
-        if (statement.kind == KrtAstKind.Continue) { while (context >= 0 && continues[context] == -2) { context = context - 1; } }
+        if (statement.kind == KrtAstKind.Continue) { while (context >= 0 && continues.values[context] == -2) { context = context - 1; } }
         if (context < 0 || !KrtNativeLowerCleanupAtDepth(module_ast, unit, module, source, breaks, continues, ref depth, false, context + 1)) { return false; }
-        int32 head = statement.kind == KrtAstKind.Break ? breaks[context] : continues[context];
+        int32 head = statement.kind == KrtAstKind.Break ? breaks.values[context] : continues.values[context];
         int32 jump = KrtNativeEmit(module, (int32)KrtNativeOp.Jump, -1, head);
         if (jump < 0) { return false; }
-        if (statement.kind == KrtAstKind.Break) { breaks[context] = jump; }
-        else { continues[context] = jump; }
+        if (statement.kind == KrtAstKind.Break) { breaks.values[context] = jump; }
+        else { continues.values[context] = jump; }
         return true;
     }
     return false;
 }
 
-bool KrtNativeLowerBlock(KrtAstNode block, KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, int32[] breaks, int32[] continues, ref int32 depth) {
+bool KrtNativeLowerBlock(KrtAstNode block, KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, KrtNativeControlSlots breaks, KrtNativeControlSlots continues, ref int32 depth) {
     if (block == null || block.kind != KrtAstKind.Block) { return false; }
     if (block.native_cell_owners != null && !block.native_closure_lowering) {
         return KrtNativeLowerCellOwnerBlock(block,module_ast,unit,module,source,breaks,continues,ref depth);
@@ -2258,7 +2338,9 @@ bool KrtNativeLowerBlock(KrtAstNode block, KrtAstNode module_ast, KrtAstNode uni
     }
     KrtAstNode statement = block.left;
     while (statement != null) {
-        if (!KrtNativeLowerStatement(statement, module_ast, unit, module, source, breaks, continues, ref depth)) { return false; }
+        if (!KrtNativeLowerStatement(statement, module_ast, unit, module, source, breaks, continues, ref depth)) {
+            KrtDiagnostic("E_LOWER_STATEMENT",17,statement.start); module.error_start = statement.start; return false;
+        }
         // Binding has checked every source statement. Only normal completion
         // reaches the next statement in this block; abrupt paths retain their
         // enclosing loop, switch and exception cleanup targets.
@@ -2269,9 +2351,9 @@ bool KrtNativeLowerBlock(KrtAstNode block, KrtAstNode module_ast, KrtAstNode uni
 }
 
 bool KrtNativeAlwaysReturns(KrtAstNode statement) {
-    // Return and throw both terminate a function. A switch consumes its own
-    // breaks, and a loop still has a possible normal exit.
-    return KrtNativeSwitchStatementFlow(statement) == 2;
+    // Return, throw and divergence do not fall through to a missing value.
+    // Break/continue remain invalid here unless an enclosing construct consumes them.
+    return (KrtNativeSwitchStatementFlow(statement) & 13) == 0;
 }
 
 bool KrtNativeLowerFunction(KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, int32 function_index) {
@@ -2291,20 +2373,24 @@ bool KrtNativeLowerFunction(KrtAstNode module_ast, KrtAstNode unit, KrtNativeMod
     }
     if (unit.native_abstract) { return KrtNativeLowerDispatchTrap(module) && KrtNativeEmit(module, (int32)KrtNativeOp.Const, 0, 0) >= 0 && KrtNativeEmit(module, (int32)KrtNativeOp.Return, 0, 1) >= 0; }
     if (unit.op == 230) { return KrtNativeLowerGlobalInitializers(module_ast,unit,module,source,function_index); }
-    int32[] breaks = new int32[64]; int32[] continues = new int32[64];
+    int32 control_capacity = KrtNativeControlCapacity(unit.left); if (control_capacity <= 0) { return false; }
+    KrtNativeControlSlots breaks = KrtNativeControlNew(control_capacity); KrtNativeControlSlots continues = KrtNativeControlNew(control_capacity);
+    if (breaks == null || continues == null) { KrtNativeControlFree(breaks); KrtNativeControlFree(continues); return false; }
     int32 depth = 0;
     if (unit.native_closure_function && (unit.native_closure_environment_slot < 0 ||
         KrtNativeEmit(module,(int32)KrtNativeOp.ClosureEnvironment,0,0) < 0 ||
         KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,unit.native_closure_environment_slot,0) < 0)) { return false; }
     if (!KrtNativeLowerAggregateParameters(unit,module)) { return false; }
-    if (module.initializer_index >= 0 && function_index != module.initializer_index &&
+    // Initialization guards use runtime services themselves. Those services
+    // must remain callable before the user module has finished initializing.
+    if (!unit.native_runtime_builtin && module.initializer_index >= 0 && function_index != module.initializer_index &&
         (KrtNativeEmit(module,(int32)KrtNativeOp.Call,module.initializer_index,0) < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.Drop,0,0) < 0)) { return false; }
     if (!KrtNativeLowerBlock(unit.left, module_ast, unit, module, source, breaks, continues, ref depth)) { return false; }
     // A final return is also a target for branches that fall out of a trailing
     // conditional. It must exist even when the last emitted arm returns.
     if (KrtNativeEmit(module, (int32)KrtNativeOp.Const, 0, 0) < 0 ||
         KrtNativeEmit(module, (int32)KrtNativeOp.Return, 0, 1) < 0) { return false; }
-    delete breaks; delete continues;
+    KrtNativeControlFree(breaks); KrtNativeControlFree(continues);
     return true;
 }
 
@@ -2321,18 +2407,37 @@ bool KrtNativeLowerModule(KrtAstNode module_ast, int64 source, KrtNativeModule o
         if (declaration.op != 0 && declaration.native_generic_parameters == null) { output.error_start = declaration.start; return false; }
         declaration = declaration.next;
     }
-    int32[] name_starts = output.function_name_starts; int32[] name_lengths = output.function_name_lengths;
     output.function_ast = module_ast.left;
     KrtAstNode function_node = module_ast.left; int32 count = 0; int32 entry = -1;
-    while (function_node != null && count < 16384) {
+    while (function_node != null) {
+        if(!KrtNativeReserveFunctions(output,count+1)){output.error_start=function_node.start;return false;}
         function_node.value = count;
         if (function_node.op == 230) { output.initializer_index = count; }
-        name_starts[count] = (int32)function_node.name_start; name_lengths[count] = (int32)function_node.name_length;
+        output.function_name_starts[count] = (int32)function_node.name_start; output.function_name_lengths[count] = (int32)function_node.name_length;
         if (KrtSemanticIsMain(function_node, source)) { entry = count; }
         count = count + 1; function_node = function_node.next;
     }
     if (function_node != null || (!output.library_mode && (count <= 0 || entry < 0))) { return false; }
     output.function_count = count; output.entry = entry;
+    int32 managed_alloc = KrtManagedRuntimeFindFunction(output,"__KrtManagedAllocate");
+    if (managed_alloc >= 0) {
+        output.managed_functions = new int32[16]; output.managed_functions[0] = managed_alloc;
+        output.managed_functions[1] = KrtManagedRuntimeFindFunction(output,"__KrtManagedFree");
+        output.managed_functions[2] = KrtManagedRuntimeFindFunction(output,"__KrtManagedMonitorEnter");
+        output.managed_functions[3] = KrtManagedRuntimeFindFunction(output,"__KrtManagedMonitorExit");
+        output.managed_functions[4] = KrtManagedRuntimeFindFunction(output,"__KrtManagedPin");
+        output.managed_functions[5] = KrtManagedRuntimeFindFunction(output,"__KrtManagedUnpin");
+        output.managed_functions[6] = KrtManagedRuntimeFindFunction(output,"__KrtManagedRegisterFinalizer");
+        output.managed_functions[7] = KrtManagedRuntimeFindFunction(output,"__KrtManagedConcat");
+        output.managed_functions[8] = KrtManagedRuntimeFindFunction(output,"__KrtManagedRegisterRoot");
+        output.managed_functions[9] = KrtManagedRuntimeFindFunction(output,"__KrtManagedOwnerPin");
+        output.managed_functions[10] = KrtManagedRuntimeFindFunction(output,"__KrtManagedOwnerUnpin");
+        output.managed_functions[11] = KrtManagedRuntimeFindFunction(output,"__KrtManagedCellRetain");
+        output.managed_functions[12] = KrtManagedRuntimeFindFunction(output,"__KrtManagedCellRelease");
+        output.managed_functions[13] = KrtManagedRuntimeFindFunction(output,"__KrtManagedClosureFinalizer");
+        output.managed_functions[14] = KrtManagedRuntimeFindFunction(output,"__KrtManagedArrayView");
+        output.managed_functions[15] = KrtManagedRuntimeFindFunction(output,"__KrtManagedArrayData");
+    }
     function_node = module_ast.left; int32 index = 0;
     while (function_node != null) {
         if ((!function_node.native_bound && !KrtNativeBindFunction(function_node, module_ast, source)) ||
@@ -2343,7 +2448,7 @@ bool KrtNativeLowerModule(KrtAstNode module_ast, int64 source, KrtNativeModule o
         function_node = function_node.next; index = index + 1;
     }
     output.data = 0;
-    return output.errors == 0 && KrtNativeRuntimeBuild(output);
+    return output.errors == 0 && KrtNativeFinalizeGeneratorLayouts(output) && KrtNativeRuntimeBuild(output);
 }
 
 bool KrtNativeLowerNew(KrtAstNode expression, KrtAstNode module_ast, KrtNativeModule module, int64 source) {
@@ -2359,7 +2464,8 @@ bool KrtNativeLowerNew(KrtAstNode expression, KrtAstNode module_ast, KrtNativeMo
         KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, expression.local_slot, 0) < 0) { return false; }
     // Both the header write and constructor call require a successful allocation.
     int32 allocated = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
-    if (allocated < 0 || KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, expression.local_slot, 0) < 0 ||
+    if (allocated < 0) { return false; } module.args[allocated] = module.count;
+    if (KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, expression.local_slot, 0) < 0 ||
         !KrtNativeLowerRuntimeDescriptor(expression,module) || KrtNativeEmit(module, (int32)KrtNativeOp.Store, 0, 8) < 0) { return false; }
     if (expression.native_target != null) {
         if (KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, expression.local_slot, 0) < 0) { return false; }
@@ -2371,12 +2477,14 @@ bool KrtNativeLowerNew(KrtAstNode expression, KrtAstNode module_ast, KrtNativeMo
 }
 
 bool KrtNativeLowerArrayLiteral(KrtAstNode expression, KrtAstNode module_ast, KrtNativeModule module, int64 source) {
+    if(expression.native_fixed_length>0){return KrtNativeLowerFixedArrayLiteral(expression,module_ast,module,source);}
     int32 stride = KrtNativeSemanticStride(expression);
     if (stride <= 0 || KrtNativeEmit(module, (int32)KrtNativeOp.Const, expression.child_count, 0) < 0 ||
         KrtNativeEmit(module, (int32)KrtNativeOp.Allocate, stride, 0) < 0 ||
         KrtNativeEmit(module, (int32)KrtNativeOp.Dup, 0, 0) < 0) { return false; }
     int32 allocated = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
     if (allocated < 0) { return false; }
+    module.args[allocated] = module.count;
     KrtAstNode element = expression.left; int32 index = 0;
     KrtAstNode item_type = KrtNativeArrayElement(expression);
     while (element != null) {
@@ -2393,15 +2501,16 @@ bool KrtNativeLowerArrayLiteral(KrtAstNode expression, KrtAstNode module_ast, Kr
     return index == expression.child_count;
 }
 
-bool KrtNativeLowerForeach(KrtAstNode statement, KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, int32[] breaks, int32[] continues, ref int32 depth) {
+bool KrtNativeLowerForeach(KrtAstNode statement, KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, KrtNativeControlSlots breaks, KrtNativeControlSlots continues, ref int32 depth) {
     if (statement.native_target != null) { return KrtNativeLowerIteratorForeach(statement,module_ast,unit,module,source,breaks,continues,ref depth); }
-    if (depth >= 64 || !KrtNativeLowerExpression(statement.right, module_ast, module, source) ||
+    if (!KrtNativeControlFits(breaks,continues,depth) || !KrtNativeLowerExpression(statement.right, module_ast, module, source) ||
         KrtNativeEmit(module, (int32)KrtNativeOp.StoreLocal, statement.native_offset, 0) < 0 ||
         KrtNativeEmit(module, (int32)KrtNativeOp.Const, 0, 0) < 0 ||
         KrtNativeEmit(module, (int32)KrtNativeOp.StoreLocal, statement.native_size, 0) < 0 ||
         KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, statement.native_offset, 0) < 0) { return false; }
     int32 nonnull = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
-    if (nonnull < 0 || KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, statement.native_offset, 0) < 0) { return false; }
+    if (nonnull < 0) { return false; } module.args[nonnull] = module.count;
+    if (KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, statement.native_offset, 0) < 0) { return false; }
     if (statement.right.native_string) {
         if (KrtNativeEmit(module, (int32)KrtNativeOp.StringLength, 0, 0) < 0) { return false; }
     } else if (statement.right.native_fixed_length > 0) {
@@ -2414,6 +2523,7 @@ bool KrtNativeLowerForeach(KrtAstNode statement, KrtAstNode module_ast, KrtAstNo
         KrtNativeEmit(module, (int32)KrtNativeOp.Compare, 60, 0) < 0) { return false; }
     int32 branch = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
     if (branch < 0) { return false; }
+    module.args[branch] = module.count;
     if (KrtNativeInlineValue(statement.left) && !KrtNativeLowerAggregateFrame(statement.left,module)) { return false; }
     if (KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, statement.native_offset, 0) < 0 ||
         KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, statement.native_size, 0) < 0 ||
@@ -2424,7 +2534,7 @@ bool KrtNativeLowerForeach(KrtAstNode statement, KrtAstNode module_ast, KrtAstNo
         if (!KrtNativeConvertInlineValue(module,item,statement.left) || !KrtNativeLowerAggregateCopy(statement.left,module)) { return false; }
     } else if (!KrtNativeConvertValue(module,item,statement.left) ||
         KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,statement.left.local_slot,0) < 0) { return false; }
-    breaks[depth] = -1; continues[depth] = -1; depth = depth + 1;
+    breaks.values[depth] = -1; continues.values[depth] = -1; depth = depth + 1;
     if (!KrtNativeLowerBlock(statement.body, module_ast, unit, module, source, breaks, continues, ref depth)) { return false; }
     int32 continue_target = module.count;
     if (KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, statement.native_size, 0) < 0 ||
@@ -2435,7 +2545,7 @@ bool KrtNativeLowerForeach(KrtAstNode statement, KrtAstNode module_ast, KrtAstNo
     int32 end = module.count; depth = depth - 1;
     module.args[nonnull] = nonnull + 1; module.extra[nonnull] = end;
     module.args[branch] = branch + 1; module.extra[branch] = end;
-    return KrtNativePatchLoop(module, breaks[depth], end) && KrtNativePatchLoop(module, continues[depth], continue_target);
+    return KrtNativePatchLoop(module, breaks.values[depth], end) && KrtNativePatchLoop(module, continues.values[depth], continue_target);
 }
 
 // The binder prepares ordinary typed calls, locals, while and try/finally.
@@ -2469,7 +2579,7 @@ bool KrtNativeLowerIteratorBoxCleanup(KrtAstNode expression, KrtAstNode ast, Krt
     return KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) >= 0;
 }
 
-bool KrtNativeLowerIteratorForeach(KrtAstNode statement, KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, int32[] breaks, int32[] continues, ref int32 depth) {
+bool KrtNativeLowerIteratorForeach(KrtAstNode statement, KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, KrtNativeControlSlots breaks, KrtNativeControlSlots continues, ref int32 depth) {
     if (statement.native_target == null || statement.native_target.left == null) { return false; }
     KrtAstNode receiver = statement.native_target.left;
     if (receiver.native_ref) {
@@ -2529,25 +2639,44 @@ bool KrtNativePrintCall(KrtAstNode ast, KrtNativeModule module, int64 source, st
     return helper != null && KrtNativeEmit(module,(int32)KrtNativeOp.Call,helper.value,count) >= 0;
 }
 
+bool KrtNativeLowerFormattedValue(KrtAstNode value,KrtAstNode ast,KrtNativeModule module,int64 source) {
+    if (!KrtNativeLowerExpression(value,ast,module,source)) { return false; }
+    if (value.native_string || value.kind == KrtAstKind.Null || value.kind == KrtAstKind.StringPart) { return true; }
+    else if (KrtNativeFloatKind(value) != 0) {
+        int32 format = KrtNativeFloatKind(value);
+        if (format != 8 && KrtNativeEmit(module,(int32)KrtNativeOp.FloatConvert,format,8) < 0) { return false; }
+        if (!KrtNativePrintCall(ast,module,source,"__KrtPrintFloatBits",1)) { return false; }
+    } else if (KrtNativeWideKind(value)) {
+        if (!KrtNativePrintCall(ast,module,source,value.native_unsigned ? "__KrtPrintWideUnsigned" : "__KrtPrintWideSigned",1)) { return false; }
+    } else if (value.native_boolean) {
+        if (!KrtNativePrintCall(ast,module,source,"__KrtPrintBoolean",1)) { return false; }
+    } else if (value.native_character) {
+        if (!KrtNativePrintCall(ast,module,source,"__KrtPrintCharacter",1)) { return false; }
+    } else {
+        bool address = value.native_type != null || KrtNativeSemanticStride(value) > 0;
+        if (!KrtNativePrintCall(ast,module,source,value.native_unsigned || address ? "__KrtPrintUnsigned" : "__KrtPrintSigned",1)) { return false; }
+    }
+    return true;
+}
+
+// Concatenate a balanced tree, visiting the expressions left-to-right once.
+// This avoids repeatedly copying the entire prefix for a long format string.
+bool KrtNativeLowerInterpolation(ref KrtAstNode first,int32 count,KrtAstNode ast,KrtNativeModule module,int64 source) {
+    if (first == null || count <= 0) { return false; }
+    if (count == 1) {
+        KrtAstNode value = first; first = value.next;
+        return KrtNativeLowerFormattedValue(value,ast,module,source);
+    }
+    int32 left_count = count/2;
+    return KrtNativeLowerInterpolation(ref first,left_count,ast,module,source) &&
+           KrtNativeLowerInterpolation(ref first,count-left_count,ast,module,source) &&
+           KrtNativeEmit(module,(int32)KrtNativeOp.StringConcat,0,0) >= 0;
+}
+
 bool KrtNativeLowerPrint(KrtAstNode statement, KrtAstNode ast, KrtNativeModule module, int64 source) {
     KrtAstNode value = statement.left;
     while (value != null) {
-        if (!KrtNativeLowerExpression(value,ast,module,source)) { return false; }
-        if (value.native_string || value.kind == KrtAstKind.Null) { }
-        else if (KrtNativeFloatKind(value) != 0) {
-            int32 format = KrtNativeFloatKind(value);
-            if (format != 8 && KrtNativeEmit(module,(int32)KrtNativeOp.FloatConvert,format,8) < 0) { return false; }
-            if (!KrtNativePrintCall(ast,module,source,"__KrtPrintFloatBits",1)) { return false; }
-        } else if (KrtNativeWideKind(value)) {
-            if (!KrtNativePrintCall(ast,module,source,value.native_unsigned ? "__KrtPrintWideUnsigned" : "__KrtPrintWideSigned",1)) { return false; }
-        } else if (value.native_boolean) {
-            if (!KrtNativePrintCall(ast,module,source,"__KrtPrintBoolean",1)) { return false; }
-        } else if (value.native_character) {
-            if (!KrtNativePrintCall(ast,module,source,"__KrtPrintCharacter",1)) { return false; }
-        } else {
-            bool address = value.native_type != null || KrtNativeSemanticStride(value) > 0;
-            if (!KrtNativePrintCall(ast,module,source,value.native_unsigned || address ? "__KrtPrintUnsigned" : "__KrtPrintSigned",1)) { return false; }
-        }
+        if (!KrtNativeLowerFormattedValue(value,ast,module,source)) { return false; }
         if (!KrtNativePrintCall(ast,module,source,"__KrtPrintWrite",1) || KrtNativeEmit(module,(int32)KrtNativeOp.Drop,0,0) < 0) { return false; }
         value = value.next;
     }
@@ -2557,8 +2686,8 @@ bool KrtNativeLowerPrint(KrtAstNode statement, KrtAstNode ast, KrtNativeModule m
 // A switch is a break target, while continue searches its enclosing loop.
 // The selector travels through one reserved local, including string, IEEE and
 // wide integer values. Labels use the same equality machinery as expressions.
-bool KrtNativeLowerSwitch(KrtAstNode statement, KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, int32[] breaks, int32[] continues, ref int32 depth) {
-    if (depth >= 64 || statement.native_target == null || statement.local_slot < 0) { return false; }
+bool KrtNativeLowerSwitch(KrtAstNode statement, KrtAstNode module_ast, KrtAstNode unit, KrtNativeModule module, int64 source, KrtNativeControlSlots breaks, KrtNativeControlSlots continues, ref int32 depth) {
+    if (!KrtNativeControlFits(breaks,continues,depth) || statement.native_target == null || statement.local_slot < 0) { return false; }
     if (KrtNativeInlineValue(statement.native_target)) {
         // Keep the selector's value independent of the source and of temporary
         // storage reused while evaluating later labels.
@@ -2581,7 +2710,7 @@ bool KrtNativeLowerSwitch(KrtAstNode statement, KrtAstNode module_ast, KrtAstNod
     }
     int32 unmatched = KrtNativeEmit(module, (int32)KrtNativeOp.Jump, -1, 0);
     if (unmatched < 0) { return false; }
-    breaks[depth] = -1; continues[depth] = -2; depth = depth + 1;
+    breaks.values[depth] = -1; continues.values[depth] = -2; depth = depth + 1;
     clause = statement.right;
     while (clause != null) {
         if (clause == default_clause) { module.args[unmatched] = module.count; }
@@ -2591,11 +2720,20 @@ bool KrtNativeLowerSwitch(KrtAstNode statement, KrtAstNode module_ast, KrtAstNod
     }
     if (default_clause == null) { module.args[unmatched] = module.count; }
     depth = depth - 1;
-    return KrtNativePatchLoop(module, breaks[depth], module.count);
+    return KrtNativePatchLoop(module, breaks.values[depth], module.count);
 }
 
 bool KrtNativeLowerGlobalAddress(KrtAstNode node, KrtNativeModule module) {
-    return node.native_global > 0 && KrtNativeEmit(module, 44, node.native_global - 1, 0) >= 0;
+    if (node.native_global <= 0) { return false; }
+    int32 slot = node.native_global-1;
+    if (module.managed_functions != null && module.managed_functions[8] >= 0 && module.global_entries != null && slot < module.global_count) {
+        KrtNativeGlobalEntry entry = module.global_entries[slot];
+        if (entry != null && !entry.module_guard && !entry.declaration.native_runtime_builtin) {
+            if (KrtNativeEmit(module,44,slot,0) < 0 || KrtNativeEmit(module,1,entry.storage_size,0) < 0 ||
+                KrtNativeEmit(module,19,module.managed_functions[8],2) < 0 || KrtNativeEmit(module,27,0,0) < 0) { return false; }
+        }
+    }
+    return KrtNativeEmit(module,44,slot,0) >= 0;
 }
 
 bool KrtNativeLowerGlobalValue(KrtAstNode node, KrtNativeModule module) {
@@ -2604,7 +2742,7 @@ bool KrtNativeLowerGlobalValue(KrtAstNode node, KrtNativeModule module) {
         KrtNativeEmit(module, (int32)KrtNativeOp.Load, 0, KrtNativeValueWidth(node)) >= 0 && KrtNativeNormalizeWide(module,node);
 }
 
-bool KrtNativeLowerGlobalInitializerBody(KrtAstNode module_ast,KrtAstNode unit,KrtNativeModule module,int64 source,int32[] breaks,int32[] continues,ref int32 depth){
+bool KrtNativeLowerGlobalInitializerBody(KrtAstNode module_ast,KrtAstNode unit,KrtNativeModule module,int64 source,KrtNativeControlSlots breaks,KrtNativeControlSlots continues,ref int32 depth){
     KrtNativeGlobalEntry entry=module_ast.native_globals.first;
     while(entry!=null){
         if(entry.assignment!=null){
@@ -2629,8 +2767,10 @@ bool KrtNativeLowerGlobalInitializers(KrtAstNode ast,KrtAstNode unit,KrtNativeMo
     if(guard<0||guard>=module.global_count||KrtNativeEmit(module,44,guard,0)<0||KrtNativeEmit(module,75,0,0)<0){return false;}
     int32 branch=KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);if(branch<0){return false;}module.args[branch]=module.count;
     int32 handler=KrtNativeEmit(module,(int32)KrtNativeOp.TryEnter,-1,record);if(handler<0){return false;}
-    int32[] breaks=new int32[64];int32[] continues=new int32[64];int32 depth=0;
-    bool valid=KrtNativeLowerGlobalInitializerBody(ast,unit,module,source,breaks,continues,ref depth);delete breaks;delete continues;
+    int32 control_capacity=KrtNativeControlCapacity(ast);if(control_capacity<=0){return false;}
+    KrtNativeControlSlots breaks = KrtNativeControlNew(control_capacity);KrtNativeControlSlots continues = KrtNativeControlNew(control_capacity);
+    if (breaks == null || continues == null) { KrtNativeControlFree(breaks); KrtNativeControlFree(continues); return false; }int32 depth=0;
+    bool valid=KrtNativeLowerGlobalInitializerBody(ast,unit,module,source,breaks,continues,ref depth);KrtNativeControlFree(breaks);KrtNativeControlFree(continues);
     if(!valid||KrtNativeEmit(module,(int32)KrtNativeOp.TryLeave,record,0)<0||KrtNativeEmit(module,44,guard,0)<0||KrtNativeEmit(module,76,0,1)<0){return false;}
     int32 done=KrtNativeEmit(module,(int32)KrtNativeOp.Jump,-1,0);if(done<0){return false;}module.args[handler]=module.count;
     if(KrtNativeEmit(module,44,guard,0)<0||KrtNativeEmit(module,76,0,0)<0||!KrtNativeLowerSavedThrow(module,record)){return false;}
@@ -2650,17 +2790,23 @@ bool KrtNativeLowerIndirectCall(KrtAstNode node, KrtAstNode ast, KrtNativeModule
     if (signature == null || !KrtNativeLowerExpression(node.left, ast, module, source)) { return false; }
     if (KrtNativeInlineValue(node)) {
         return KrtNativeLowerAggregateFrame(node,module) && KrtNativeLowerArguments(node.right,signature,0,ast,module,source) &&
-            KrtNativeEmit(module,(int32)KrtNativeOp.IndirectCall,0,signature.parameter_count + 1) >= 0;
+            KrtNativeEmit(module,(int32)KrtNativeOp.IndirectCall,0,signature.parameter_count + 1) >= 0 &&
+            KrtNativeLowerWideCallResult(node,module);
     }
     return KrtNativeLowerArguments(node.right, signature, 0, ast, module, source) &&
         KrtNativeEmit(module,46,0,signature.parameter_count) >= 0 && KrtNativeNormalizeWide(module,node);
 }
 
-
 // A failed receiver/type guard terminates deterministically, like the existing
 // allocation guards. Its operands never read through a null object pointer.
 bool KrtNativeLowerDispatchTrap(KrtNativeModule module) {
-    return KrtNativeEmit(module, (int32)KrtNativeOp.Const, 60, 0) >= 0 &&
+    if (KrtDriverPlatformTarget == 1) {
+        int32 exit_function = KrtManagedRuntimeFindFunction(module,"__KrtPlatformExit");
+        return exit_function >= 0 && KrtNativeEmit(module,(int32)KrtNativeOp.Const,126,0) >= 0 &&
+            KrtNativeEmit(module,(int32)KrtNativeOp.Call,exit_function,1) >= 0 &&
+            KrtNativeEmit(module,(int32)KrtNativeOp.Drop,0,0) >= 0;
+    }
+    return KrtNativeEmit(module, (int32)KrtNativeOp.Const, KrtDriverPlatformTarget==2 ? 0 : 60, 0) >= 0 &&
         KrtNativeEmit(module, (int32)KrtNativeOp.Const, 126, 0) >= 0 &&
         KrtNativeEmit(module, (int32)KrtNativeOp.Syscall, 0, 2) >= 0 &&
         KrtNativeEmit(module, (int32)KrtNativeOp.Drop, 0, 0) >= 0;
@@ -2668,6 +2814,7 @@ bool KrtNativeLowerDispatchTrap(KrtNativeModule module) {
 
 bool KrtNativeLowerDispatch(KrtAstNode expression, KrtAstNode ast, KrtNativeModule module, int64 source) {
     KrtAstNode selected = expression.native_target;
+    if (KrtNativeGenericDispatchInstance(selected)) { return KrtNativeLowerGenericDispatch(expression,ast,module,source); }
     if (!KrtNativeLowerCallReceiver(expression,expression.left.left,ast,module,source) ||
         KrtNativeEmit(module, (int32)KrtNativeOp.StoreLocal, expression.local_slot, 0) < 0 ||
         KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, expression.local_slot, 0) < 0) { return false; }
@@ -2707,11 +2854,11 @@ bool KrtNativeLowerDispatch(KrtAstNode expression, KrtAstNode ast, KrtNativeModu
     if (KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, expression.local_slot, 0) < 0 ||
         !KrtNativeRuntimeLoad(module,entry,32) || KrtNativeEmit(module,(int32)KrtNativeOp.Add,0,0) < 0) { return false; }
     if (!KrtNativeLowerArguments(expression.right, selected, 1, ast, module, source)) { return false; }
-    if (KrtNativeInlineValue(expression)) { return KrtNativeEmit(module,(int32)KrtNativeOp.IndirectCall,0,selected.parameter_count + 1) >= 0; }
+    if (KrtNativeInlineValue(expression)) { return KrtNativeEmit(module,(int32)KrtNativeOp.IndirectCall,0,selected.parameter_count + 1) >= 0 &&
+        KrtNativeLowerWideCallResult(expression,module); }
     return KrtNativeEmit(module, (int32)KrtNativeOp.IndirectCall, 0, selected.parameter_count) >= 0 &&
         (KrtNativeWideKind(expression) ? KrtNativeNormalizeWide(module,expression) : KrtNativeEmit(module,(int32)KrtNativeOp.Cast,KrtNativeValueWidth(expression),0) >= 0);
 }
-
 
 bool KrtNativeLowerTypeTestMatch(KrtAstNode expression, KrtAstNode ast, KrtNativeModule module) {
     KrtAstNode target = expression.native_target; KrtAstNode source_type = expression.left;
@@ -2738,7 +2885,7 @@ bool KrtNativeLowerTypeTestMatch(KrtAstNode expression, KrtAstNode ast, KrtNativ
 }
 
 bool KrtNativeLowerTypeTestValue(KrtAstNode expression, KrtNativeModule module) {
-    KrtAstNode target = expression.right;
+    KrtAstNode target = expression.native_target;
     if (KrtNativeReferenceObjectValue(expression.left) && !KrtNativeReferenceObjectValue(target)) {
         return KrtNativeLowerBoxPayload(module,expression.local_slot,target);
     }
@@ -2752,6 +2899,20 @@ bool KrtNativeLowerTypeTest(KrtAstNode expression, KrtAstNode ast, KrtNativeModu
     if (!KrtNativeLowerExpression(expression.left,ast,module,source) ||
         KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,expression.local_slot,0) < 0 ||
         !KrtNativeLowerTypeTestMatch(expression,ast,module)) { return false; }
+    if (expression.op == 116) {
+        // Both branches produce a reference. The checked source is evaluated
+        // once above and a failed match must never touch a boxed payload.
+        int32 branch = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
+        if (branch < 0) { return false; }
+        module.args[branch] = module.count;
+        if (!KrtNativeLowerTypeTestValue(expression,module)) { return false; }
+        int32 jump = KrtNativeEmit(module,(int32)KrtNativeOp.Jump,-1,0);
+        if (jump < 0) { return false; }
+        module.extra[branch] = module.count;
+        if (KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) < 0) { return false; }
+        module.args[jump] = module.count;
+        return true;
+    }
     if (expression.right == null) { return true; }
     // Preserve the boolean, and materialize the typed result only on success.
     // This protects every scalar/aggregate/wide/capture path from false reads.
@@ -2777,6 +2938,7 @@ bool KrtNativeLegacyException(KrtAstNode type) {
     return type != null && type.native_type == null && !type.native_array &&
         type.native_function_pointer == null && type.native_pointer_depth == 0;
 }
+
 bool KrtNativeLowerRuntimeExceptionType(KrtAstNode type,KrtNativeModule module) {
     if (KrtNativeLegacyException(type)) {
         int64 identity = KrtNativeExceptionType(type,module.ast);
@@ -2786,11 +2948,13 @@ bool KrtNativeLowerRuntimeExceptionType(KrtAstNode type,KrtNativeModule module) 
         KrtNativeEmit(module,(int32)KrtNativeOp.Const,(-9223372036854775807-1),0) >= 0 &&
         KrtNativeEmit(module,(int32)KrtNativeOp.Or,0,0) >= 0;
 }
+
 bool KrtNativeRuntimePacketType(KrtNativeModule module,int32 slot) {
     return KrtNativeEmit(module,(int32)KrtNativeOp.CatchType,slot,0) >= 0 &&
         KrtNativeEmit(module,(int32)KrtNativeOp.Const,9223372036854775804,0) >= 0 &&
         KrtNativeEmit(module,(int32)KrtNativeOp.And,0,0) >= 0;
 }
+
 bool KrtNativeRuntimeTransferPacket(KrtNativeModule module,int32 slot) {
     if (KrtNativeEmit(module,(int32)KrtNativeOp.CatchType,slot,0) < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
         KrtNativeEmit(module,(int32)KrtNativeOp.Compare,60,0) < 0) { return false; }
@@ -2803,6 +2967,7 @@ bool KrtNativeRuntimeTransferPacket(KrtNativeModule module,int32 slot) {
     bool valid = KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,slot+1,0) >= 0;
     module.generator_raw_emit = saved; module.extra[encoded] = module.count; return valid;
 }
+
 bool KrtNativeLowerRuntimeReleasePacket(KrtNativeModule module,int32 slot) {
     if (KrtNativeEmit(module,(int32)KrtNativeOp.CatchType,slot,0) < 0 ||
         KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.Compare,60,0) < 0) { return false; }
@@ -2977,10 +3142,12 @@ bool KrtNativeRuntimeLoad(KrtNativeModule module,int32 slot,int32 offset) {
         KrtNativeEmit(module,(int32)KrtNativeOp.Address,0,offset) >= 0 &&
         KrtNativeEmit(module,(int32)KrtNativeOp.Load,0,8) >= 0;
 }
+
 bool KrtNativeLowerRuntimeDescriptor(KrtAstNode type,KrtNativeModule module) {
     KrtNativeRuntimeType record = KrtNativeRuntimeRegister(module,type);
     return record != null && KrtNativeEmit(module,(int32)KrtNativeOp.RuntimeDescriptor,record.index,0) >= 0;
 }
+
 bool KrtNativeRuntimePatch(KrtNativeModule module,int32 patch,int32 target) {
     if (patch < 0 || patch >= module.count || target < 0) { return false; }
     module.args[patch] = target; return true;
@@ -3048,8 +3215,13 @@ bool KrtNativeLowerRuntimeDescriptorMatch(KrtNativeModule module,int32 descripto
     if (!KrtNativeLowerRuntimeKeyEqual(module,current,expected)) { return false; }
     int32 matched = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
     if (matched < 0) { return false; } module.extra[matched] = module.count;
-    int32 exhausted = -1; int32 interface_match = -1;
+    int32 exhausted = -1; int32 interface_match = -1; int32 owner_match = -1;
     if (!exact) {
+        if (target.native_type != null && target.native_type.value == 1) {
+            if (!KrtNativeLowerRuntimeOwnersMatch(module,current,expected)) { return false; }
+            owner_match = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
+            if (owner_match < 0) { return false; } module.extra[owner_match] = module.count;
+        }
         if (!KrtNativeRuntimeLoad(module,current,56) || KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,count,0) < 0 ||
             !KrtNativeRuntimeLoad(module,current,64) || KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,table,0) < 0 ||
             KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,position,0) < 0) { return false; }
@@ -3078,6 +3250,7 @@ bool KrtNativeLowerRuntimeDescriptorMatch(KrtNativeModule module,int32 descripto
     if (KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) < 0) { return false; }
     int32 done = KrtNativeEmit(module,(int32)KrtNativeOp.Jump,-1,0);
     module.args[matched] = module.count; module.args[identical] = module.count; if (interface_match >= 0) { module.args[interface_match] = module.count; }
+    if (owner_match >= 0) { module.args[owner_match] = module.count; }
     if (done < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.Const,1,0) < 0) { return false; }
     return KrtNativeRuntimePatch(module,done,module.count);
 }
@@ -3121,28 +3294,26 @@ bool KrtNativeLowerRuntimeObjectIdentity(KrtNativeModule module,int32 pointer_sl
 
 class KrtSsaEscapeInfo { public bool[] values; }
 
-// All values use a 64-bit machine word. Semantic annotations distinguish
-// integer precision, floating bit patterns, pointers and boxed wide integers.
-// Cast and floating operators retain their explicit conversion formats.
 int32 KrtSsaInputs(KrtNativeModule module, int32 index) {
     int32 op = module.ops[index]; int32 arity = (int32)module.extra[index];
     if (op == 3 || op == 14 || op == 15 || op == 18 || op == 22 || op == 24 || op == 27 || op == 28 || op == 30 || op == 31 || op == 33 || op == 34 ||
-        op == 37 || op == 38 || op == 41 || op == 42 || op == 43 || op == 60 || op == 63 || op == 67 || op == 68 || op == 69 || op == 72 || op == 75 || op == 76) { return 1; }
-    if ((op >= 4 && op <= 13) || op == 16 || op == 23 || op == 35 || op == 36 || op == 39 || op == 40 || op == 52 || op == 61 || op == 62 || op == 71) { return 2; }
+        op == 37 || op == 38 || op == 41 || op == 42 || op == 43 || op == 60 || op == 63 || op == 67 || op == 68 || op == 69 || op == 72 || op == 75 || op == 76 || (op >= 77 && op <= 80)) { return 1; }
+    if ((op >= 4 && op <= 13) || op == 16 || op == 23 || op == 35 || op == 36 || op == 39 || op == 40 || op == 52 || op == 61 || op == 62 || op == 71 || op == 81 || op == 82) { return 2; }
     if (op == 19 || op == 26 || op == 20) { return arity; }
     if (op == 46) { return arity+1; }
+    if (op == 83) { return 3; }
     if (op == 21) { return module.args[index] == 0 ? 1 : 2; }
     if (op == 32) { return 1; }
     return 0;
 }
 
 bool KrtSsaHasResult(int32 op) {
-    return op != 0 && op != 3 && op != 17 && op != 18 && op != 20 && op != 23 && op != 27 && op != 34 && op != 50 && op != 51 && op != 52 && op != 71 && op != 72 && op != 76;
+    return op != 0 && op != 3 && op != 17 && op != 18 && op != 20 && op != 23 && op != 27 && op != 34 && op != 50 && op != 51 && op != 52 && op != 71 && op != 72 && op != 76 && (op < 77 || op > 81);
 }
 
 KrtSsaEscapeInfo KrtSsaEscapes(KrtNativeModule module, int32 function_index, int32 first, int32 last, bool handler) {
     int32 locals = module.local_counts[function_index]; bool[] escaped = new bool[locals];
-    if (handler) { int32 slot = 0; while (slot < locals) { escaped[slot] = true; slot = slot+1; } }
+    if (handler || KrtDriverDebug) { int32 slot = 0; while (slot < locals) { escaped[slot] = true; slot = slot+1; } }
     if (module.aggregate_return_sizes != null && module.aggregate_return_sizes[function_index] > 0) {
         if (module.hidden_result_slots == null) { return null; }
         int32 hidden = module.hidden_result_slots[function_index];
@@ -3168,21 +3339,24 @@ void KrtSsaResultType(KrtSsaModule ssa, int32 value) {
     if (op == 16 || op == 31 || op == 35 || op == 40 || op == 42 || op == 62 || op == 75) { width = 1; kind = 1; }
     if (op == 28 && (ssa.args[value] != 8 && ssa.args[value] != -8)) { width = (int32)ssa.args[value]; kind = 1; }
     if (op == 22) { width = (int32)ssa.extra[value]; kind = (width == 16 || width == -16) ? 4 : 1; }
-    if (op == 21 || op == 24 || op == 25 || op == 29 || op == 30 || op == 36 || op == 44 || op == 45 || op == 69 || op == 73 || op == 74) { width = 8; kind = 3; }
+    if (op == 21 || op == 24 || op == 25 || op == 29 || op == 30 || op == 36 || op == 44 || op == 45 || op == 69 || op == 73 || op == 74 || op == 82 || (op >= 84 && op <= 86) || op == 89) { width = 8; kind = 3; }
     if (op == 70) { width = (int32)ssa.extra[value]; kind = 5; }
     if (op == 37) { width = 4; kind = 1; }
     if (op == 39 || op == 41 || op == 43) { width = (int32)ssa.extra[value]; kind = 2; }
     if (op == 60) { width = ssa.args[value] == 2 ? 8 : 16; kind = ssa.args[value] == 2 ? 1 : 4; }
-    if (op == 61 || op == 63 || op == 66 || op == 67) { width = 16; kind = 4; }
-    if (op == 38 || op == 68) { width = (int32)ssa.extra[value]; kind = width == 4 || width == 8 ? 2 : 1; }
+    if (op == 61 || op == 66 || op == 67 || (op == 63 && ssa.args[value] != 33)) { width = 16; kind = 4; }
+    if (op == 63 && ssa.args[value] == 33) { width = 1; kind = 1; }
+    if (op == 68 && (ssa.args[value] == 3 || ssa.args[value] == 4)) { width = 16; kind = 4; }
+    if (op == 38 || (op == 68 && ssa.args[value] != 3 && ssa.args[value] != 4)) { width = (int32)ssa.extra[value]; kind = width == 4 || width == 8 ? 2 : 1; }
     if (!ssa.results[value]) { width = 0; kind = 0; }
     ssa.widths[value] = width; ssa.types[value] = kind;
 }
 
 KrtSsaModule KrtSsaBuild(KrtNativeModule module, KrtAstNode unit, int64 source) {
-    if (module == null || module.count <= 0 || module.count > 16777216 || module.function_count <= 0 || module.function_count > 16384) { return null; }
+    if (module == null || module.count <= 0 || module.count > 16777216 || module.function_count <= 0 || module.function_count > module.count) { return null; }
     KrtSsaModule ssa = new KrtSsaModule(); ssa.source = module; ssa.function_count = module.function_count;
     ssa.starts = new int32[module.function_count]; ssa.ends = new int32[module.function_count];
+    ssa.function_capacity = module.function_count;
     ssa.function_blocks = new int32[module.function_count]; ssa.function_block_counts = new int32[module.function_count]; ssa.handlers = new bool[module.function_count];
     int32 block_capacity = module.count+module.function_count+1;
     ssa.block_starts = new int32[block_capacity]; ssa.block_ends = new int32[block_capacity];
@@ -3195,7 +3369,7 @@ KrtSsaModule KrtSsaBuild(KrtNativeModule module, KrtAstNode unit, int64 source) 
     while (function_index < module.function_count) {
         int32 first = module.starts[function_index]; int32 last = module.count;
         if (function_index+1 < module.function_count) { last = module.starts[function_index+1]; }
-        if (first < 0 || first >= last || last > module.count || module.parameter_counts[function_index] < 0 || module.parameter_counts[function_index] > 128 ||
+        if (first < 0 || first >= last || last > module.count || module.parameter_counts[function_index] < 0 ||
             module.local_counts[function_index] < module.parameter_counts[function_index] || module.local_counts[function_index] > 16777216 ||
             !KrtKroNativeStackDepths(module,first,last,depths,queue)) { return null; }
         leaders[first] = true; int32 index = first;
@@ -3243,7 +3417,11 @@ KrtSsaModule KrtSsaBuild(KrtNativeModule module, KrtAstNode unit, int64 source) 
     }
     if (ssa.count > 16777216) { return null; }
     ssa.ops = new int32[ssa.count]; ssa.args = new int64[ssa.count]; ssa.extra = new int64[ssa.count];
+    ssa.value_capacity = ssa.count;
     ssa.types = new int32[ssa.count]; ssa.widths = new int32[ssa.count]; ssa.results = new bool[ssa.count];
+    ssa.source_indices = new int32[ssa.count];
+    int32 source_index = 0;
+    while (source_index < ssa.count) { ssa.source_indices[source_index] = -1; source_index = source_index + 1; }
     ssa.semantic_types = new int32[ssa.count]; ssa.semantic_widths = new int32[ssa.count];
     ssa.operand_starts = new int32[ssa.count]; ssa.operand_counts = new int32[ssa.count];
     ssa.uses = new int32[ssa.count]; ssa.value_blocks = new int32[ssa.count];
@@ -3296,7 +3474,7 @@ KrtSsaModule KrtSsaBuild(KrtNativeModule module, KrtAstNode unit, int64 source) 
         bool[] escaped = escape_info.values;
         int32 maximum = 0; int32 index = first;
         while (index < last) { if (depths[index] > maximum) { maximum = depths[index]; } index = index+1; }
-        maximum = maximum+130;
+        maximum = maximum+2;
         if ((int64)blocks*locals > 16777216 || (int64)blocks*maximum > 16777216) { return null; }
         int32[] final_locals = new int32[blocks*locals]; int32[] final_stack = new int32[blocks*maximum]; int32[] final_depths = new int32[blocks];
         int32[] names = new int32[locals]; int32[] stack = new int32[maximum];
@@ -3311,7 +3489,7 @@ KrtSsaModule KrtSsaBuild(KrtNativeModule module, KrtAstNode unit, int64 source) 
                     ssa.widths[value] = KrtNativeValueWidth(annotated);
                     if (function_ast.parameter_refs[parameter] || annotated.native_stride > 0 || annotated.native_type != null || annotated.native_function_pointer != null) { ssa.types[value] = 3; ssa.widths[value] = 8; }
                     else if (annotated.native_float != 0) { ssa.types[value] = 2; ssa.widths[value] = annotated.native_float; }
-                    else if (annotated.native_wide) { ssa.types[value] = 4; }
+                    else if (annotated.native_wide) { ssa.types[value] = 3; ssa.widths[value] = 8; }
                 }
             }
             parameter = parameter+1;
@@ -3334,8 +3512,9 @@ KrtSsaModule KrtSsaBuild(KrtNativeModule module, KrtAstNode unit, int64 source) 
             while (index < native_ends[block]) {
                 int32 value = native_values[index]; int32 op = module.ops[index];
                 if (depths[index] < 0) { index = index+1; continue; }
-                int32 need = KrtSsaInputs(module,index); if (depth < need || need > 130) { return null; }
+                int32 need = KrtSsaInputs(module,index); if (need < 0 || depth < need || need > maximum) { return null; }
                 ssa.ops[value] = op; ssa.args[value] = module.args[index]; ssa.extra[value] = module.extra[index];
+                ssa.source_indices[value] = index;
                 ssa.operand_starts[value] = ssa.operand_count; ssa.operand_counts[value] = need;
                 if (ssa.operand_count+need > ssa.operand_capacity) { return null; }
                 position = 0;
@@ -3390,27 +3569,37 @@ KrtSsaModule KrtSsaBuild(KrtNativeModule module, KrtAstNode unit, int64 source) 
         delete predecessor_heads; delete predecessor_next; delete predecessor_blocks;
         function_index = function_index+1;
     }
+    if (!KrtSsaPruneDeadPhis(ssa)) { return null; }
+    KrtSsaWideSnapshotInputs(ssa);
     bool changed = true; int32 rounds = 0;
     while (changed && rounds < ssa.block_count+1) {
         changed = false; int32 value = 0;
         while (value < ssa.count) {
-            if (ssa.ops[value] == 101 && ssa.widths[value] == 0) {
-                int32 operand = 0;
+            if (ssa.ops[value] == 101) {
+                int32 kind=ssa.types[value];int32 width=ssa.widths[value];int32 operand=0;
                 while (operand < ssa.operand_counts[value]) {
                     int32 incoming = ssa.operands[ssa.operand_starts[value]+operand];
-                    if (ssa.widths[incoming] != 0) { ssa.widths[value] = ssa.widths[incoming]; ssa.types[value] = ssa.types[incoming]; changed = true; break; }
+                    int32 incoming_kind=ssa.types[incoming];
+                    // A value phi takes a byte snapshot on its incoming edge.
+                    // The ordinary pointer phi used by an addressable local
+                    // has no wide-value input and keeps its pointer identity.
+                    if(incoming_kind==4||incoming_kind==6) {kind=4;width=16;}
+                    else if(width==0&&ssa.widths[incoming]!=0) {kind=incoming_kind;width=ssa.widths[incoming];}
                     operand = operand+1;
+                }
+                if(kind!=ssa.types[value]||width!=ssa.widths[value]) {
+                    ssa.types[value]=kind;ssa.widths[value]=width;changed=true;
                 }
             }
             value = value+1;
         }
         rounds = rounds+1;
     }
+    if (!KrtSsaCanonicalizeDefaultZeroPhis(ssa)) { return null; }
+    if (!KrtSsaPruneDeadPhis(ssa)) { return null; }
+    KrtSsaFinalizeResultTypes(ssa);
     int32 value = 0;
     while (value < ssa.count) {
-        if (ssa.results[value] && ssa.widths[value] == 0) { ssa.widths[value] = 8; ssa.types[value] = 1; }
-        ssa.semantic_types[value] = ssa.types[value]; ssa.semantic_widths[value] = ssa.widths[value];
-        if (ssa.results[value]) { ssa.types[value] = 1; ssa.widths[value] = 64; }
         int32 operand = 0;
         while (operand < ssa.operand_counts[value]) { int32 incoming = ssa.operands[ssa.operand_starts[value]+operand]; if (incoming < 0 || incoming >= ssa.count) { return null; } ssa.uses[incoming] = ssa.uses[incoming]+1; operand = operand+1; }
         value = value+1;
@@ -3446,7 +3635,7 @@ bool KrtSsaValidate(KrtSsaModule ssa) {
                 if (ssa.results[value] || ssa.operand_counts[value] != (op == 71 ? 2 : 1) || ssa.args[value] < 0 || ssa.args[value] > 16777216 ||
                     alignment <= 0 || alignment > 16 || (alignment & (alignment-1)) != 0) { return false; }
             } else if (op == 19 || op == 46) {
-                if (ssa.extra[value] < 0 || ssa.extra[value] > 129 || ssa.operand_counts[value] != ssa.extra[value]+(op == 46 ? 1 : 0)) { return false; }
+                if (ssa.extra[value] < 0 || ssa.extra[value] > 16777216 || ssa.operand_counts[value] != ssa.extra[value]+(op == 46 ? 1 : 0)) { return false; }
             } else if (op == 73 || op == 74) {
                 if ((op == 73 && ssa.args[value] != 0) || (op == 74 && (ssa.args[value] < 0 || ssa.args[value] >= ssa.source.runtime_type_count)) || ssa.extra[value] != 0 || ssa.operand_counts[value] != 0 || !ssa.results[value] ||
                     ssa.types[value] != 1 || ssa.widths[value] != 64 || ssa.semantic_types == null || ssa.semantic_widths == null ||
@@ -3454,6 +3643,16 @@ bool KrtSsaValidate(KrtSsaModule ssa) {
             } else if (op == 75 || op == 76) {
                 if (ssa.args[value] != 0 || ssa.operand_counts[value] != 1 || ssa.results[value] != (op == 75) ||
                     (op == 75 && ssa.extra[value] != 0) || (op == 76 && ssa.extra[value] != 0 && ssa.extra[value] != 1)) { return false; }
+            } else if (op >= 77 && op <= 81) {
+                if (ssa.args[value] != 0 || ssa.extra[value] != 0 || ssa.results[value] ||
+                    ssa.operand_counts[value] != (op == 81 ? 2 : 1)) { return false; }
+            } else if (op == 82) {
+                if (ssa.args[value] < 0 || ssa.extra[value] != 0 || !ssa.results[value] || ssa.operand_counts[value] != 2) { return false; }
+            } else if (op == 84) {
+                if (ssa.args[value] < 0 || ssa.args[value] >= ssa.source.foreign_callback_count || ssa.extra[value] != 0 ||
+                    !ssa.results[value] || ssa.operand_counts[value] != 0) { return false; }
+            } else if (op == 85 || op == 89 || op == 90) {
+                if (ssa.args[value] != 0 || ssa.extra[value] != 0 || !ssa.results[value] || ssa.operand_counts[value] != 0) { return false; }
             } else if (op == 101) {
                 if (phi_inputs < 0) {
                     int32 first_block = ssa.function_blocks[function_index]; int32 blocks = ssa.function_block_counts[function_index];
@@ -3558,7 +3757,12 @@ bool KrtSsaValidateDominance(KrtSsaModule ssa) {
                     int32 use_block = ssa.ops[value] == 101 ? ssa.phi_predecessors[position] : block;
                     int32 definition = ssa.value_blocks[incoming]-first;
                     if (reachable[use_block-first] && (dominators[(use_block-first)*words+definition/64] & ((uint64)1 << (definition%64))) == 0) { return false; }
-                    if (ssa.ops[value] == 101 && (ssa.types[incoming] != ssa.types[value] || ssa.widths[incoming] != ssa.widths[value])) { return false; }
+                    if (ssa.ops[value] == 101) {
+                        bool wide_edge=KrtSsaWidePayload(ssa,value) &&
+                            (KrtSsaWidePayload(ssa,incoming)||KrtSsaWideSnapshot(ssa,incoming)||
+                             (ssa.ops[incoming]==1&&ssa.args[incoming]==0));
+                        if(!wide_edge&&(ssa.types[incoming]!=ssa.types[value]||ssa.widths[incoming]!=ssa.widths[value])) {return false;}
+                    }
                     operand = operand+1;
                 }
                 value = value+1;
@@ -3588,7 +3792,7 @@ bool KrtSsaWriteIr(KrtSsaModule ssa, int64 descriptor) {
                     int64 line = (int64)"  ";
                     if (ssa.results[value]) {
                         line = KrtDriverConcat(line,KrtDriverConcat((int64)"%",KrtDriverNumber(value)));
-                        string kind = "i";
+                        string kind = ssa.types[value]==6?"wide-address":"i";
                         line = KrtDriverConcat(line,KrtDriverConcat((int64)":",(int64)kind));
                         line = KrtDriverConcat(line,KrtDriverConcat(KrtDriverNumber(ssa.widths[value]),(int64)" = "));
                     }
@@ -3608,7 +3812,7 @@ bool KrtSsaWriteIr(KrtSsaModule ssa, int64 descriptor) {
                         operand = operand+1;
                     }
                     if (ssa.results[value] && ssa.semantic_types[value] != 1 && ssa.semantic_types[value] != 0) {
-                        string semantic = ssa.semantic_types[value] == 2 ? "float" : ssa.semantic_types[value] == 3 ? "pointer" : ssa.semantic_types[value] == 5 ? "aggregate-address" : "boxed-wide";
+                        string semantic = ssa.semantic_types[value] == 2 ? "float" : ssa.semantic_types[value] == 3 ? "pointer" : ssa.semantic_types[value] == 5 ? "aggregate-address" : ssa.semantic_types[value] == 6 ? "wide-snapshot-address" : "wide-payload";
                         line = KrtDriverConcat(line,KrtDriverConcat((int64)" ; ",(int64)semantic));
                         int32 semantic_width = ssa.semantic_widths[value]; if (semantic_width < 0) { semantic_width = -semantic_width; }
                         line = KrtDriverConcat(line,KrtDriverNumber(semantic_width*8));
@@ -3662,6 +3866,23 @@ bool KrtNativeLowerAggregateDefault(KrtAstNode expression, KrtNativeModule modul
         KrtNativeEmit(module,(int32)KrtNativeOp.Dup,0,0) >= 0 && KrtNativeLowerAggregateZero(expression,module);
 }
 
+bool KrtNativeLowerTuple(KrtAstNode tuple, KrtAstNode ast, KrtNativeModule module, int64 source) {
+    if (!KrtNativeLowerAggregateDefault(tuple,module)) { return false; }
+    KrtAstNode field = tuple.native_type.body; KrtAstNode value = tuple.left;
+    while (field != null && value != null) {
+        // The destination stays on the stack throughout left-to-right evaluation.
+        if (KrtNativeEmit(module,(int32)KrtNativeOp.Dup,0,0) < 0 ||
+            KrtNativeEmit(module,(int32)KrtNativeOp.Address,0,field.native_offset) < 0 ||
+            !KrtNativeLowerExpression(value,ast,module,source)) { return false; }
+        if (KrtNativeInlineValue(field)) {
+            if (!KrtNativeConvertInlineValue(module,value,field) || !KrtNativeLowerAggregateCopy(field,module)) { return false; }
+        } else if (!KrtNativeConvertValue(module,value,field) ||
+                   KrtNativeEmit(module,(int32)KrtNativeOp.Store,0,KrtNativeWidth(field)) < 0) { return false; }
+        field = field.next; value = value.next;
+    }
+    return field == null && value == null;
+}
+
 bool KrtNativeLowerAggregateArgument(KrtAstNode argument, KrtAstNode expected, KrtAstNode ast, KrtNativeModule module, int64 source) {
     if (argument.native_argument_frame_offset < 0 || expected.native_storage_size <= 0) { return false; }
     return KrtNativeEmit(module,(int32)KrtNativeOp.AggregateFrameAddress,argument.native_argument_frame_offset,expected.native_storage_size) >= 0 &&
@@ -3677,7 +3898,13 @@ bool KrtNativeLowerCallReceiver(KrtAstNode call, KrtAstNode receiver, KrtAstNode
         if (KrtNativeInlineValue(expected)) { return KrtNativeLowerAggregateArgument(receiver,expected,ast,module,source); }
         return KrtNativeLowerExpression(receiver,ast,module,source) && KrtNativeConvertValue(module,receiver,expected);
     }
-    if (call.native_receiver_frame_offset < 0) { return KrtNativeLowerExpression(receiver,ast,module,source); }
+    if (call.native_receiver_frame_offset < 0) {
+        if (!KrtNativeLowerExpression(receiver,ast,module,source)) { return false; }
+        if (call.native_target != null && call.native_target.native_owner != null && call.native_target.native_owner.value == 1) {
+            return KrtNativeLowerLegacyClassGuard(KrtNativeRuntimeDeclaredShape(call.native_target.native_owner),module);
+        }
+        return true;
+    }
     if (!KrtNativeAggregateKind(receiver) || receiver.native_storage_size <= 0) { return false; }
     // A readonly or temporary receiver has its own mutable call copy. Evaluate
     // it once before explicit arguments, preserving the source call order.
@@ -3781,27 +4008,518 @@ bool KrtNativeLowerPreciseWideIncrement(KrtAstNode expression, KrtAstNode module
 }
 
 bool KrtNativeLowerWideBinary(KrtAstNode expression, KrtAstNode module_ast, KrtNativeModule module, int64 source) {
-    if ((expression.op == 106 || expression.op == 107) && !KrtNativeWideKind(expression.left)) {
-        return KrtNativeLowerExpression(expression.left, module_ast, module, source) &&
-            KrtNativeLowerExpression(expression.right, module_ast, module, source) && KrtNativeEmit(module, (int32)KrtNativeOp.WideConvert, 2, 0) >= 0 &&
-            KrtNativeEmit(module, expression.op == 106 ? (int32)KrtNativeOp.Shl : (int32)KrtNativeOp.Shr, 0, expression.native_unsigned ? 1 : 0) >= 0 &&
-            KrtNativeEmit(module, (int32)KrtNativeOp.Cast, KrtNativeValueWidth(expression), 0) >= 0;
+    bool comparison = expression.op == 61 || expression.op == 101 || expression.op == 102 || expression.op == 103 || expression.op == 60 || expression.op == 62;
+    bool shift=expression.op==106||expression.op==107;
+    KrtAstNode target = KrtNativeWideBinaryType(expression.left,expression.right,shift);
+    KrtAstNode right_target=target;
+    if(shift) {
+        // A shift amount has its own complete integer domain. Truncating it
+        // to the left precision loses both high words and the out-of-range
+        // decision, including a scalar left operand with a wide count.
+        right_target=KrtNativeWideShiftCountType(expression.right);
     }
-    KrtAstNode target = KrtNativeWideBinaryType(expression.left,expression.right,expression.op == 106 || expression.op == 107);
-    if (!KrtNativeLowerExpression(expression.left, module_ast, module, source) || !KrtNativeConvertValue(module, expression.left, target) ||
-        !KrtNativeLowerExpression(expression.right, module_ast, module, source) || !KrtNativeConvertValue(module, expression.right, target)) { return false; }
-    bool compare = expression.op == 61 || expression.op == 101 || expression.op == 60 || expression.op == 62 || expression.op == 102 || expression.op == 103;
-    if (KrtNativeEmit(module,compare ? (int32)KrtNativeOp.WideCompare : (int32)KrtNativeOp.WideBinary,expression.op,target.native_unsigned ? 1 : 0) < 0) { return false; }
-    return compare || KrtNativeNormalizeWide(module,expression);
+    if (!KrtNativeLowerExpression(expression.left,module_ast,module,source) || !KrtNativeConvertValue(module,expression.left,target) ||
+        !KrtNativeLowerExpression(expression.right,module_ast,module,source) || !KrtNativeConvertValue(module,expression.right,right_target)) { return false; }
+    if (comparison) { return KrtNativeEmit(module,(int32)KrtNativeOp.WideCompare,expression.op,target.native_unsigned ? 1 : 0) >= 0; }
+    if(KrtNativeEmit(module,(int32)KrtNativeOp.WideBinary,expression.op,target.native_unsigned ? 1 : 0)<0) {return false;}
+    return KrtNativeWideKind(expression)?KrtNativeNormalizeWide(module,expression):KrtNativeConvertValue(module,target,expression);
 }
 
 bool KrtNativeLowerWideCompound(KrtAstNode statement, KrtAstNode module_ast, KrtNativeModule module, int64 source) {
     int32 operation = KrtNativeCompoundOperation(statement.op);
     if (operation < 0) { return false; }
-    KrtAstNode target = KrtNativeWideBinaryType(statement.left,statement.right,operation == 106 || operation == 107);
+    bool shift=operation==106||operation==107;
+    KrtAstNode target = KrtNativeWideBinaryType(statement.left,statement.right,shift);
+    KrtAstNode right_target=shift?KrtNativeWideShiftCountType(statement.right):target;
     return KrtNativeLowerLValue(statement.left, module_ast, module, source) && KrtNativeEmit(module, (int32)KrtNativeOp.Dup, 0, 0) >= 0 &&
         KrtNativeEmit(module, (int32)KrtNativeOp.Load, 0, KrtNativeValueWidth(statement.left)) >= 0 && KrtNativeConvertValue(module, statement.left, target) &&
-        KrtNativeLowerExpression(statement.right, module_ast, module, source) && KrtNativeConvertValue(module, statement.right, target) &&
+        KrtNativeLowerExpression(statement.right, module_ast, module, source) && KrtNativeConvertValue(module, statement.right, right_target) &&
         KrtNativeEmit(module, (int32)KrtNativeOp.WideBinary, operation, target.native_unsigned ? 1 : 0) >= 0 &&
         KrtNativeConvertValue(module, target, statement.left) && KrtNativeEmit(module, (int32)KrtNativeOp.Store, 0, KrtNativeWidth(statement.left)) >= 0;
+}
+
+// Closure-owned allocations terminate on failure, like value boxes. Preserve
+// the successful pointer and any values below it before publishing an owner.
+bool KrtNativeLowerClosureOwnedAllocate(KrtNativeModule module, int64 stride) {
+    if (KrtNativeEmit(module,(int32)KrtNativeOp.Allocate,stride,0) < 0 ||
+        KrtNativeEmit(module,(int32)KrtNativeOp.Dup,0,0) < 0) { return false; }
+    int32 allocated = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
+    if (allocated < 0 || !KrtNativeLowerDispatchTrap(module)) { return false; }
+    module.extra[allocated] = allocated + 1; module.args[allocated] = module.count;
+    return true;
+}
+
+bool KrtNativeLowerRetainCellValue(KrtNativeModule module) {
+    return module.managed_functions != null && module.managed_functions[11] >= 0 &&
+        KrtNativeEmit(module,(int32)KrtNativeOp.Call,module.managed_functions[11],1) >= 0 &&
+        KrtNativeEmit(module,(int32)KrtNativeOp.Drop,0,0) >= 0;
+}
+
+bool KrtNativeScalarLocal(KrtAstNode target) {
+    return target != null && target.kind == KrtAstKind.Identifier && target.native_global == 0 &&
+        target.local_slot != -1 && !target.native_ref && !KrtNativeCellReference(target.native_variable) && !KrtNativeInlineValue(target);
+}
+
+bool KrtNativeLowerLocalIncrement(KrtAstNode expression,KrtAstNode ast,KrtNativeModule module,int64 source) {
+    KrtAstNode target = expression.left; bool prefix = expression.value == 1;
+    int64 increment = KrtNativeSemanticStride(target); if (increment <= 0) { increment = 1; }
+    if (expression.op == 202) { increment = -increment; }
+    if (!KrtNativeLowerExpression(target,ast,module,source) || (!prefix && KrtNativeEmit(module,32,0,0) < 0) ||
+        KrtNativeEmit(module,1,increment,0) < 0 || KrtNativeEmit(module,4,0,0) < 0 ||
+        KrtNativeEmit(module,28,KrtNativeValueWidth(target),0) < 0 || (prefix && KrtNativeEmit(module,32,0,0) < 0)) { return false; }
+    return KrtNativeEmit(module,3,KrtNativeSlot(target.local_slot),0) >= 0;
+}
+
+// A wide parameter or inline receiver is addressed through its local slot.
+// Both initial construction and cursor cloning must point at their own bytes.
+bool KrtNativeGeneratorRebaseParameter(KrtNativeGeneratorPlan plan, KrtAstNode parameter, int32 index, int32 object_slot, KrtNativeModule module) {
+    if (!KrtNativeWideKind(parameter) && !(KrtNativeInlineValue(parameter) && parameter.native_ref)) { return true; }
+    int32 storage = KrtNativeValueStorage(parameter);
+    if (index < 0 || index >= plan.factory.parameter_count || parameter.native_frame_offset < 0 || storage <= 0 ||
+        parameter.native_frame_offset > plan.body_frame_bytes-storage) { return false; }
+    return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,object_slot,0) >= 0 &&
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.slots_offset+index*8) >= 0 &&
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,object_slot,0) >= 0 &&
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.aggregate_offset+parameter.native_frame_offset) >= 0 &&
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,8) >= 0;
+}
+
+// Each activation carries an independent array of retained cell pointers.
+// The closure can be deleted immediately after creating a sequence, and each
+// cursor can outlive that sequence without borrowing its environment bytes.
+bool KrtNativeGeneratorOwnEnvironment(KrtNativeGeneratorPlan plan,KrtNativeModule module,int32 object_slot,int32 source_slot) {
+    if (plan.environment_count == 0) { return true; }
+    int32 index = 0;
+    while (index < plan.environment_count) {
+        if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,object_slot,0) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.environment_offset+index*8) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,source_slot,0) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,index*8) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Load,0,8) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,8) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,object_slot,0) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.environment_offset+index*8) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Load,0,8) < 0 ||
+            module.managed_functions == null || module.managed_functions[11] < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Call,module.managed_functions[11],1) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Drop,0,0) < 0) { return false; }
+        index = index+1;
+    }
+    return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,object_slot,0) >= 0 &&
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.slots_offset+plan.factory.native_closure_environment_slot*8) >= 0 &&
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,object_slot,0) >= 0 &&
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.environment_offset) >= 0 &&
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,8) >= 0;
+}
+
+bool KrtNativeGeneratorReleaseEnvironment(KrtNativeGeneratorPlan plan,KrtNativeModule module,int32 object_slot) {
+    int32 index = 0; bool previous = module.generator_raw_emit; module.generator_raw_emit = true;
+    while (index < plan.environment_count) {
+        if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,object_slot,0) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.environment_offset+index*8) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Load,0,8) < 0 ||
+            !KrtNativeLowerReleaseCellValue(module) ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,object_slot,0) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.environment_offset+index*8) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,8) < 0) { module.generator_raw_emit = previous; return false; }
+        index = index+1;
+    }
+    module.generator_raw_emit = previous; return true;
+}
+
+bool KrtNativeLowerGeneratorFinalizer(KrtAstNode ast,KrtAstNode unit,KrtNativeModule module,int64 source) {
+    KrtNativeGeneratorPlan plan = unit.native_generator;
+    if (unit.native_owner.native_generator_role == 1) {
+        return KrtNativeGeneratorReleaseEnvironment(plan,module,0) &&
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) >= 0 &&
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) >= 0;
+    }
+    if (plan.asynchronous) {
+        return KrtNativeLowerAsyncReleasePins(plan,module,0) && KrtNativeLowerAsyncAbandonPackets(plan,module,0) && KrtNativeLowerAsyncReleaseFault(plan,module,0) && KrtNativeGeneratorReleaseEnvironment(plan,module,0) &&
+            (!(plan.async_iterator || plan.dispose_operation != null) || KrtNativeLowerAsyncCancelOperation(plan,module,0)) &&
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) >= 0 &&
+            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) >= 0;
+    }
+    if (!KrtNativeAsyncRawField(module,0,24)) { return false; }
+    int32 busy = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,-1); if (busy < 0) { return false; }
+    module.extra[busy] = module.count;
+    plan.lower_finalizer = true;
+    bool lowered = KrtNativeLowerGeneratorDispose(ast,unit,module,source); plan.lower_finalizer = false;
+    if (!lowered) { return false; }
+    module.args[busy] = module.count;
+    return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) >= 0 &&
+        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) >= 0;
+}
+
+// Bound scalar expressions have the same conversions as emitted arithmetic.
+// Unbound component ASTs keep the original int64 contract. Wide values, floats,
+// managed references and addresses require their own lowering and are not
+// scalar constant proofs.
+bool KrtIrScalarConstantType(KrtAstNode node) {
+    return node != null && node.native_bits >= 0 && node.native_bits <= 64 &&
+        !node.native_wide && node.native_float == 0 &&
+        !node.native_string && !node.native_array && !node.native_aggregate &&
+        node.native_pointer_depth == 0 && node.native_stride == 0 &&
+        node.native_function_pointer == null && !node.native_void_pointer &&
+        (node.native_type == null || node.native_type.value == 4);
+}
+
+int64 KrtIrNormalizeConstant(KrtAstNode node, int64 value) {
+    return node.native_bits > 0 ? KrtNativeFoldCast(value, KrtNativeValueWidth(node)) : value;
+}
+
+bool KrtIrFoldConstantUnary(KrtAstNode node, int64 operand, ref int64 value) {
+    int64 result = 0;
+    if (node.op == 43) { result = operand; }
+    else if (node.op == 45) { result = -operand; }
+    else if (node.op == 126) { result = ~operand; }
+    else if (node.op == 33) { result = operand == 0 ? 1 : 0; }
+    else { return false; }
+    value = KrtIrNormalizeConstant(node, result); return true;
+}
+
+bool KrtIrFoldConstantBinary(KrtAstNode node, int64 left, int64 right, ref int64 value) {
+    int64 result = 0;
+    if (node.op == 106 || node.op == 107) {
+        int32 bits=node.left.native_bits;
+        if(bits<=0){bits=node.left.native_width*8;}
+        if(bits<=0||bits>64){return false;}
+        if((uint64)right>=(uint64)bits){
+            result=node.op==107&&!node.left.native_unsigned&&left<0?-1:0;
+            value=KrtIrNormalizeConstant(node,result);return true;
+        }
+    }
+    if (node.op == 104) { result = left != 0 && right != 0 ? 1 : 0; }
+    else if (node.op == 105) { result = left != 0 || right != 0 ? 1 : 0; }
+    else {
+        int32 arithmetic = KrtNativeBinaryOp(node.op);
+        bool unsigned_value = node.native_unsigned;
+        if (arithmetic < 0) {
+            if (node.op != 61 && node.op != 101 && node.op != 60 && node.op != 62 && node.op != 102 && node.op != 103) { return false; }
+            arithmetic = (int32)KrtNativeOp.Compare;
+            unsigned_value = (node.left.native_unsigned && node.left.native_width == 8) ||
+                (node.right.native_unsigned && node.right.native_width == 8);
+        }
+        if (!KrtNativeFoldBinary(arithmetic, left, right, unsigned_value, node.op, ref result)) { return false; }
+    }
+    value = KrtIrNormalizeConstant(node, result); return true;
+}
+
+bool KrtNativeLowerRuntimeOwnersMatch(KrtNativeModule module,int32 descriptor,int32 expected) {
+    int32 table = KrtNativeBoxTemporary(module); int32 count = KrtNativeBoxTemporary(module);
+    int32 position = KrtNativeBoxTemporary(module); int32 candidate = KrtNativeBoxTemporary(module);
+    if (table < 0 || count < 0 || position < 0 || candidate < 0 ||
+        !KrtNativeRuntimeLoad(module,descriptor,88) || KrtNativeEmit(module,(int32)KrtNativeOp.Const,4,0) < 0 ||
+        KrtNativeEmit(module,(int32)KrtNativeOp.And,0,0) < 0) { return false; }
+    int32 extended = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
+    if (extended < 0) { return false; } module.args[extended] = module.count;
+    if (!KrtNativeRuntimeLoad(module,descriptor,96) || KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,count,0) < 0 ||
+        !KrtNativeRuntimeLoad(module,descriptor,104) || KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,table,0) < 0 ||
+        KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,position,0) < 0) { return false; }
+    int32 loop = module.count;
+    if (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,position,0) < 0 ||
+        KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,count,0) < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.Compare,60,0) < 0) { return false; }
+    int32 available = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
+    if (available < 0) { return false; } module.args[available] = module.count;
+    if (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,table,0) < 0 ||
+        KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,position,0) < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.Const,16,0) < 0 ||
+        KrtNativeEmit(module,(int32)KrtNativeOp.Mul,0,0) < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.Add,0,0) < 0 ||
+        KrtNativeEmit(module,(int32)KrtNativeOp.Load,0,8) < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,candidate,0) < 0 ||
+        !KrtNativeLowerRuntimeKeyEqual(module,candidate,expected)) { return false; }
+    int32 matched = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
+    if (matched < 0) { return false; } module.extra[matched] = module.count;
+    if (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,position,0) < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.Const,1,0) < 0 ||
+        KrtNativeEmit(module,(int32)KrtNativeOp.Add,0,0) < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,position,0) < 0 ||
+        KrtNativeEmit(module,(int32)KrtNativeOp.Jump,loop,0) < 0) { return false; }
+    module.extra[extended] = module.count; module.extra[available] = module.count;
+    if (KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) < 0) { return false; }
+    int32 done = KrtNativeEmit(module,(int32)KrtNativeOp.Jump,-1,0);
+    module.args[matched] = module.count;
+    return done >= 0 && KrtNativeEmit(module,(int32)KrtNativeOp.Const,1,0) >= 0 && KrtNativeRuntimePatch(module,done,module.count);
+}
+
+// Ordinary carriers occupy one machine word. Wide integer values occupy two
+// payload words; a wide snapshot address remains a distinct carrier until an
+// explicit conversion or phi edge copies its bytes. Lvalue/ABI parameter
+// addresses remain ordinary pointers and never become immutable payload homes.
+bool KrtSsaWidePayload(KrtSsaModule ssa,int32 value) {
+    return ssa != null && value >= 0 && value < ssa.count && ssa.results[value] &&
+        ssa.types[value] == 4 && ssa.widths[value] == 128;
+}
+
+bool KrtSsaWideSnapshot(KrtSsaModule ssa,int32 value) {
+    return ssa != null && value >= 0 && value < ssa.count && ssa.results[value] &&
+        ssa.types[value] == 6 && ssa.widths[value] == 64;
+}
+
+// Phi nodes only transfer an already evaluated value along a CFG edge. Keep
+// every non-phi operation and all of its operand dependencies, even op 0 if
+// it carries metadata inputs. Unobserved phi components have no such root;
+// counting uses alone would retain a mutually dependent dead loop forever.
+bool KrtSsaPruneDeadPhis(KrtSsaModule ssa) {
+    if(ssa==null||ssa.count<=0||ssa.count>16777216||
+       ssa.operand_count<0||ssa.operand_count>ssa.operand_capacity||
+       ssa.ops==null||ssa.results==null||ssa.types==null||ssa.widths==null||
+       ssa.semantic_types==null||ssa.semantic_widths==null||
+       ssa.operand_starts==null||ssa.operand_counts==null||ssa.operands==null) {return false;}
+    bool[] live=null;int32[] queue=null;
+    try {
+        live=new bool[ssa.count];queue=new int32[ssa.count];
+        if(live==null||queue==null) {return false;}
+        int32 head=0;int32 tail=0;int32 value=0;
+        // Validate every recorded dependency before changing the graph. All
+        // non-phi input lists are roots, independently of result use counts.
+        while(value<ssa.count) {
+            int32 start=ssa.operand_starts[value];int32 count=ssa.operand_counts[value];
+            if(start<0||count<0||(int64)start+count>ssa.operand_count||
+               (ssa.ops[value]==101&&!ssa.results[value])) {return false;}
+            int32 operand=0;
+            while(operand<count) {
+                int32 incoming=ssa.operands[start+operand];
+                if(incoming<0||incoming>=ssa.count||!ssa.results[incoming]) {return false;}
+                if(ssa.ops[value]!=101&&ssa.ops[incoming]==101&&!live[incoming]) {
+                    live[incoming]=true;queue[tail]=incoming;tail++;
+                }
+                operand++;
+            }
+            value++;
+        }
+        // Each live phi enters the queue once. Non-phi definitions do not
+        // need expansion here: their inputs were all rooted by the scan.
+        while(head<tail) {
+            value=queue[head];head++;
+            int32 start=ssa.operand_starts[value];int32 operand=0;
+            while(operand<ssa.operand_counts[value]) {
+                int32 incoming=ssa.operands[start+operand];
+                if(ssa.ops[incoming]==101&&!live[incoming]) {
+                    live[incoming]=true;queue[tail]=incoming;tail++;
+                }
+                operand++;
+            }
+        }
+        value=0;
+        while(value<ssa.count) {
+            if(ssa.ops[value]==101&&!live[value]) {
+                // Retain value ids, operand storage, predecessor records,
+                // CFG ranges and source mappings. Build computes uses later.
+                ssa.ops[value]=0;ssa.results[value]=false;ssa.operand_counts[value]=0;
+                ssa.types[value]=0;ssa.widths[value]=0;
+                ssa.semantic_types[value]=0;ssa.semantic_widths[value]=0;
+            }
+            value++;
+        }
+        return true;
+    } finally {
+        delete live;delete queue;
+    }
+}
+
+// The stack IR's wide operands are snapshot addresses. Give those addresses
+// their real representation before joining phis; payload-producing operations
+// already carry kind 4. This includes indirect/foreign sret result carriers,
+// without guessing a callback's source name or changing its physical ABI.
+void KrtSsaWideSnapshotInputs(KrtSsaModule ssa) {
+    bool[] required=new bool[ssa.count];int32[] queue=new int32[ssa.count];
+    int32 head=0;int32 tail=0;int32 value=0;
+    while(value<ssa.count) {
+        int32 op=ssa.ops[value];
+        bool wide_inputs=(op==60&&(ssa.args[value]==2||ssa.args[value]==5)) ||
+            op==61||op==62||op==63||(op==68&&(ssa.args[value]==1||ssa.args[value]==2));
+        if(wide_inputs) {
+            int32 operand=0;
+            while(operand<ssa.operand_counts[value]) {
+                int32 incoming=ssa.operands[ssa.operand_starts[value]+operand];
+                if(!required[incoming]) {required[incoming]=true;queue[tail]=incoming;tail++;}
+                operand++;
+            }
+        }
+        value++;
+    }
+    while(head<tail) {
+        value=queue[head];head++;
+        if(ssa.ops[value]==101) {
+            ssa.types[value]=4;ssa.widths[value]=16;
+            int32 operand=0;
+            while(operand<ssa.operand_counts[value]) {
+                int32 incoming=ssa.operands[ssa.operand_starts[value]+operand];
+                if(!required[incoming]) {required[incoming]=true;queue[tail]=incoming;tail++;}
+                operand++;
+            }
+        } else if(ssa.types[value]!=4&&!(ssa.ops[value]==1&&ssa.args[value]==0)) {
+            ssa.types[value]=6;ssa.widths[value]=8;
+        }
+    }
+    delete required;delete queue;
+}
+
+// Physical SSA widths are bits; semantic widths retain their existing byte
+// or precision-code convention. Wide payloads must never be erased to i64.
+void KrtSsaFinalizeResultTypes(KrtSsaModule ssa) {
+    int32 value=0;
+    while(value<ssa.count) {
+        if(ssa.results[value]&&ssa.widths[value]==0) {ssa.widths[value]=8;ssa.types[value]=1;}
+        ssa.semantic_types[value]=ssa.types[value];ssa.semantic_widths[value]=ssa.widths[value];
+        if(ssa.results[value]) {
+            int32 representation=ssa.types[value];
+            ssa.types[value]=representation==4?4:representation==6?6:1;
+            ssa.widths[value]=representation==4?128:64;
+        }
+        value++;
+    }
+}
+
+// These helpers run before physical representation finalization. Only an
+// ordinary integer zero can be shared with the entry default initializer.
+// Wide payload and snapshot phis must retain their edge copy and identity.
+bool KrtSsaDefaultZeroCarrier(KrtSsaModule ssa,int32 value) {
+    return ssa.results[value]&&ssa.ops[value]==1&&ssa.args[value]==0&&
+        ssa.types[value]==1&&ssa.widths[value]==8;
+}
+
+bool KrtSsaDefaultZeroPhi(KrtSsaModule ssa,int32 value) {
+    return ssa.results[value]&&ssa.ops[value]==101&&ssa.operand_counts[value]>0&&
+        ((ssa.types[value]==1&&ssa.widths[value]==8)||
+         (ssa.types[value]==0&&ssa.widths[value]==0));
+}
+
+void KrtSsaRejectDefaultZeroUsers(bool[] candidates,int32[] heads,int32[] links,
+                                int32[] users,int32[] queue,int32 tail) {
+    int32 head=0;
+    while(head<tail) {
+        int32 value=queue[head];head++;
+        int32 edge=heads[value];
+        while(edge>=0) {
+            int32 user=users[edge];
+            if(candidates[user]) {candidates[user]=false;queue[tail]=user;tail++;}
+            edge=links[edge];
+        }
+    }
+}
+
+// SSA construction eagerly creates local phis, including unused default
+// locals later feeding a wide join. Prove scalar zero without removing any
+// phi or rewriting a wide/address carrier. The reverse graph takes linear
+// space and three bounded worklist walks. Rootless cycles are not defaults.
+bool KrtSsaCanonicalizeDefaultZeroPhis(KrtSsaModule ssa) {
+    if(ssa==null||ssa.source==null||ssa.count<=0||ssa.count>16777216||
+       ssa.function_count<=0||ssa.function_count!=ssa.source.function_count||
+       ssa.block_count<=0||ssa.operand_count<0||ssa.operand_count>ssa.operand_capacity) {return false;}
+    if(ssa.source.parameter_counts==null||ssa.starts==null||ssa.ends==null||
+       ssa.function_blocks==null||ssa.block_functions==null||ssa.value_blocks==null||
+       ssa.ops==null||ssa.args==null||ssa.results==null||ssa.types==null||ssa.widths==null||
+       ssa.operand_starts==null||ssa.operand_counts==null||ssa.operands==null) {return false;}
+    bool[] candidates=null;bool[] anchored=null;
+    int32[] heads=null;int32[] links=null;int32[] users=null;int32[] queue=null;
+    try {
+        candidates=new bool[ssa.count];anchored=new bool[ssa.count];
+        heads=new int32[ssa.count];queue=new int32[ssa.count];
+        links=new int32[ssa.operand_count];users=new int32[ssa.operand_count];
+        if(candidates==null||anchored==null||heads==null||queue==null||links==null||users==null) {return false;}
+        int32 function_index=0;
+        while(function_index<ssa.function_count) {
+            int64 zero=(int64)ssa.starts[function_index]+ssa.source.parameter_counts[function_index];
+            if(ssa.starts[function_index]<0||ssa.ends[function_index]>ssa.count||
+               ssa.source.parameter_counts[function_index]<0||zero<ssa.starts[function_index]||
+               zero>=ssa.ends[function_index]||!KrtSsaDefaultZeroCarrier(ssa,(int32)zero)||
+               ssa.value_blocks[(int32)zero]!=ssa.function_blocks[function_index]) {return false;}
+            function_index++;
+        }
+        int32 value=0;
+        while(value<ssa.count) {
+            int32 block=ssa.value_blocks[value];
+            if(block<0||block>=ssa.block_count) {return false;}
+            function_index=ssa.block_functions[block];
+            if(function_index<0||function_index>=ssa.function_count||
+               value<ssa.starts[function_index]||value>=ssa.ends[function_index]||
+               ssa.operand_starts[value]<0||ssa.operand_counts[value]<0||
+               (int64)ssa.operand_starts[value]+ssa.operand_counts[value]>ssa.operand_count) {return false;}
+            heads[value]=-1;candidates[value]=KrtSsaDefaultZeroPhi(ssa,value);value++;
+        }
+        int32 tail=0;int32 edge_count=0;value=0;
+        while(value<ssa.count) {
+            function_index=ssa.block_functions[ssa.value_blocks[value]];
+            bool eligible=KrtSsaDefaultZeroPhi(ssa,value);bool valid=eligible;
+            int32 operand=0;
+            while(operand<ssa.operand_counts[value]) {
+                int32 position=ssa.operand_starts[value]+operand;
+                int32 incoming=ssa.operands[position];
+                if(incoming<0||incoming>=ssa.count||
+                   ssa.block_functions[ssa.value_blocks[incoming]]!=function_index) {return false;}
+                if(eligible) {
+                    if(KrtSsaDefaultZeroPhi(ssa,incoming)) {
+                        if(edge_count>=ssa.operand_count) {return false;}
+                        users[edge_count]=value;links[edge_count]=heads[incoming];heads[incoming]=edge_count;edge_count++;
+                    } else if(!KrtSsaDefaultZeroCarrier(ssa,incoming)) {valid=false;}
+                }
+                operand++;
+            }
+            if(eligible&&!valid) {candidates[value]=false;queue[tail]=value;tail++;}
+            value++;
+        }
+        KrtSsaRejectDefaultZeroUsers(candidates,heads,links,users,queue,tail);
+        // Reach zero-anchored components. A cycle with no zero initializer
+        // remains unknown even when another consumer also has a zero input.
+        tail=0;value=0;
+        while(value<ssa.count) {
+            if(candidates[value]) {
+                int32 operand=0;
+                while(operand<ssa.operand_counts[value]&&!anchored[value]) {
+                    int32 incoming=ssa.operands[ssa.operand_starts[value]+operand];
+                    if(KrtSsaDefaultZeroCarrier(ssa,incoming)) {anchored[value]=true;queue[tail]=value;tail++;}
+                    operand++;
+                }
+            }
+            value++;
+        }
+        int32 head=0;
+        while(head<tail) {
+            value=queue[head];head++;int32 edge=heads[value];
+            while(edge>=0) {
+                int32 user=users[edge];
+                if(candidates[user]&&!anchored[user]) {anchored[user]=true;queue[tail]=user;tail++;}
+                edge=links[edge];
+            }
+        }
+        tail=0;value=0;
+        while(value<ssa.count) {
+            if(candidates[value]&&!anchored[value]) {candidates[value]=false;queue[tail]=value;tail++;}
+            value++;
+        }
+        KrtSsaRejectDefaultZeroUsers(candidates,heads,links,users,queue,tail);
+        // Keep definitions, operand order and predecessor records intact.
+        // The function entry zero dominates every reachable use; existing
+        // validation still checks the resulting edge and dominance rules.
+        value=0;
+        while(value<ssa.count) {
+            function_index=ssa.block_functions[ssa.value_blocks[value]];
+            int32 zero=ssa.starts[function_index]+ssa.source.parameter_counts[function_index];
+            int32 operand=0;
+            while(operand<ssa.operand_counts[value]) {
+                int32 position=ssa.operand_starts[value]+operand;
+                if(candidates[ssa.operands[position]]) {ssa.operands[position]=zero;}
+                operand++;
+            }
+            value++;
+        }
+        return true;
+    } finally {
+        delete candidates;delete anchored;delete heads;delete links;delete users;delete queue;
+    }
+}
+
+// Shift counts keep an independent full domain. Both ordinary and compound
+// lowering use this shape before any conversion to the left value precision.
+KrtAstNode KrtNativeWideShiftCountType(KrtAstNode input) {
+    KrtAstNode target=KrtAstMake(KrtAstKind.Type,input.start,0);
+    target.native_wide=true;target.native_width=16;target.native_bits=128;
+    target.native_unsigned=input.native_unsigned;return target;
+}
+
+// A physical sret/indirect/virtual result initially names caller-owned bytes.
+// Snapshot it immediately as a logical value before another call or loop
+// iteration can reuse that storage. SSA lowers this conversion to two words.
+bool KrtNativeLowerWideCallResult(KrtAstNode result,KrtNativeModule module) {
+    return !KrtNativeWideKind(result) ||
+        (KrtNativeEmit(module,(int32)KrtNativeOp.WideConvert,5,0)>=0 && KrtNativeNormalizeWide(module,result));
 }

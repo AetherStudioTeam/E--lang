@@ -93,7 +93,7 @@ class NativeLinkageBoundaries(unittest.TestCase):
         makers = [(name, symbol) for name, symbol in symbols if '$make$' in name]
         self.assertEqual(len(readers), 2)
         self.assertEqual(len({name for name, _ in readers}), 2)
-        self.assertTrue(all(name.startswith('_KRT3$') and symbol[4] == 1 for name, symbol in readers + makers))
+        self.assertTrue(all(name.startswith('_KRT4$') and symbol[4] == 1 for name, symbol in readers + makers))
         exported = [name for name, symbol in symbols if symbol[3] != 0 and symbol[4] == 1]
         self.assertEqual(len(exported), len(set(exported)))
         caller = self.object('main', 'extern int32 answer();int32 main(){return answer();}')
@@ -138,7 +138,7 @@ public class Api{public extern Api();public extern int32 Read();}
                     library = self.object(f'shape-{name}-provider-o{level}', provider, level)
                     caller = self.object(f'shape-{name}-consumer-o{level}', consumer, level)
                     names = {item for item, _ in read_object(library)[1]}
-                    self.assertIn('_KRT_ABI3_MANIFEST', names)
+                    self.assertIn('_KRT_ABI4_MANIFEST', names)
                     for objects in ((caller, library), (library, caller)):
                         self.execute(objects)
 
@@ -213,8 +213,8 @@ return invoke(&Raise);}'''
         symbols = read_object(library)[1]
         exported = [name for name, symbol in symbols if symbol[3] != 0 and symbol[4] == 1]
         self.assertIn('_KRT1$answer$$i32', exported)
-        self.assertTrue(any(name.startswith('_KRT3$First.Read$') for name in exported))
-        self.assertTrue(any(name.startswith('_KRT3$Second.Read$') for name in exported))
+        self.assertTrue(any(name.startswith('_KRT4$First.Read$') for name in exported))
+        self.assertTrue(any(name.startswith('_KRT4$Second.Read$') for name in exported))
         caller = self.object('main', 'int32 main(){Second value=new Second();Readable face=value;int32 result=face.Read();delete value;return result==25&&answer()==42?42:1;}', objects=(library,))
         for objects in ((caller, library), (library, caller)):
             self.execute(objects)

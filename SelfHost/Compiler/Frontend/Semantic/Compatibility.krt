@@ -1,0 +1,108 @@
+// A legacy keyword declaration has a machine-word result when its own
+// body returns a value. Determine the signature before any calls are bound,
+// including forward and recursive calls. Nested callables own their returns.
+bool KrtNativeReturnsValue(KrtAstNode node) {
+    while (node != null) {
+        if (node.kind == KrtAstKind.Return && node.left != null) { return true; }
+        if (node.kind != KrtAstKind.Lambda && node.kind != KrtAstKind.Function &&
+            (KrtNativeReturnsValue(node.left) || KrtNativeReturnsValue(node.right) ||
+             KrtNativeReturnsValue(node.alternate) || KrtNativeReturnsValue(node.body))) { return true; }
+        node = node.next;
+    }
+    return false;
+}
+
+// The parser has now flattened free functions and methods into one list.
+// Use the keyword span as the semantic result marker only after parsing, so
+// syntax consumers still see an omitted return type. Constructors and async
+// functions have their own result conventions.
+void KrtNativeResolveKeywordResults(KrtAstNode program) {
+    KrtAstNode function_node = program.left;
+    while (function_node != null) {
+        if (function_node.syntax_keyword_length != 0 && function_node.op != 220 &&
+            (function_node.syntax_modifiers & 512) == 0 && KrtNativeReturnsValue(function_node.left)) {
+            function_node.type_length = function_node.syntax_keyword_length;
+        }
+        function_node = function_node.next;
+    }
+}
+
+// Compare the parsed name, ignoring trivia between its components. An
+// unrelated FFI permission does not grant access to raw memory.
+bool KrtNativeMemoryPermission(KrtAstNode permission, int64 source) {
+    unsafe(using krt.mem;) {
+        int64* cursor = stackalloc int64[7];
+        int64* span = stackalloc int64[2];
+        byte* expected = (byte*)(int64)"krt.mem";
+        while (permission != null) {
+            span[0] = permission.name_start; span[1] = permission.name_length;
+            KrtNameReadInit((int64)cursor,source,(int64)span,1);
+            int32 i = 0;
+            while (i < 7 && KrtNameReadNext((int64)cursor) == expected[i]) { i++; }
+            if (i == 7 && KrtNameReadNext((int64)cursor) == -1) { return true; }
+            permission = permission.next;
+        }
+    }
+    return false;
+}
+
+bool KrtNativeCheckRawMemory(KrtNativeBinding binding, KrtAstNode node) {
+    if (!KrtDriverCompatReKrtC || binding.unsafe_depth > 0 ||
+        (binding.unit != null && binding.unit.native_runtime_builtin)) { return true; }
+    KrtDiagnosticMessage("E_UNSAFE_MEMORY",15,node.start,"Pointer operation requires unsafe(using krt.mem;) { ... }");
+    return KrtNativeBindingError(binding,node);
+}
+
+bool KrtNativeCheckStackCount(KrtNativeBinding binding, KrtAstNode count) {
+    // Keep the seed compiler's diagnostic for a negative literal. Computed
+    // lengths, including 128-bit values, are checked by the backend.
+    if (KrtDriverCompatReKrtC && count.kind == KrtAstKind.Unary && count.op == 45 &&
+        count.left.kind == KrtAstKind.Integer && (count.left.value != 0 || count.left.native_high != 0)) {
+        KrtDiagnosticMessage("E_STACK_SIZE",12,count.start,"stackalloc requires a nonnegative count");
+        return KrtNativeBindingError(binding,count);
+    }
+    return true;
+}
+
+// Legacy raw pointer offsets use the low address word. Keep the conversion
+// explicit for lowering, so the wide temporary is read once as a value and
+// the address of that temporary can never be used as the offset itself.
+KrtAstNode KrtNativeLegacyOffset(KrtAstNode pointer, KrtAstNode offset) {
+    if (!KrtDriverCompatReKrtC || !KrtNativeWideKind(offset) || !KrtNativePlainIntegerValue(offset) ||
+        !KrtNativePointerValue(pointer) || pointer.native_pointer_depth <= 0) { return offset; }
+    KrtAstNode word = KrtAstMake(KrtAstKind.Cast,offset.start,offset.length);
+    word.left = offset; word.native_width = 8; word.native_bits = 64;
+    word.native_base_width = 8; word.native_storage_size = 8; word.native_alignment = 8;
+    word.native_bound = true; word.native_readonly = true;
+    return word;
+}
+
+// Materialize exactly the reference nodes used by an explicit ref argument.
+// Their lvalues are already bound. Rebinding here would duplicate evaluation
+// and could change which overload a nested call selects.
+bool KrtNativeCommitImplicitRefs(KrtAstNode call, KrtAstNode target, KrtNativeBinding binding) {
+    KrtAstNode previous = null;
+    KrtAstNode argument = call.right;
+    while (argument != null) {
+        int32 index = argument.native_argument_index;
+        if (target.parameter_refs[index] && !(argument.kind == KrtAstKind.Unary && argument.op == 200)) {
+            if (!KrtNativeIsLvalue(argument)) { return KrtNativeBindingError(binding,argument); }
+            KrtAstNode wrapper = KrtAstMake(KrtAstKind.Unary,argument.start,argument.length);
+            wrapper.op = 200;
+            wrapper.left = argument;
+            wrapper.next = argument.next;
+            wrapper.syntax_argument_name_start = argument.syntax_argument_name_start;
+            wrapper.syntax_argument_name_length = argument.syntax_argument_name_length;
+            wrapper.native_argument_index = index;
+            KrtNativeCopyType(wrapper,argument);
+            if (!KrtNativeApplyTypeLayer(wrapper,false)) { return KrtNativeBindingError(binding,argument); }
+            wrapper.native_stack_borrow = KrtNativeLvalueStackBorrow(argument);
+            argument.next = null;
+            if (previous == null) { call.right = wrapper; } else { previous.next = wrapper; }
+            argument = wrapper;
+        }
+        previous = argument;
+        argument = argument.next;
+    }
+    return true;
+}

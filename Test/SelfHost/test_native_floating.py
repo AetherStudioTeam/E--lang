@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
+from Test.SelfHost.Bootstrap import compiler_sources, seed_source_bundle
+
 ROOT = Path(__file__).resolve().parents[2]
 KRTC = Path(os.environ.get('KRTC', ROOT / 'build/Re.KrtC/KrtC')).resolve()
 ARKLINK = Path(os.environ.get('ARKLINK', ROOT / 'build/ArkLink/ArkLink')).resolve()
@@ -48,8 +50,11 @@ class NativeFloatingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory(prefix='krt-floating-')
         cls.work = Path(cls.directory.name)
+        if "SELFHOST_COMPILER" in os.environ:
+            cls.compiler = Path(os.environ["SELFHOST_COMPILER"]).resolve()
+            return
         source = cls.work / 'compiler.krt'
-        source.write_text('\n'.join(p.read_text() for p in sorted(p for p in (ROOT / 'SelfHost').rglob('*.krt') if p.name != 'project.krt')))
+        source.write_text(seed_source_bundle(compiler_sources()))
         cls.compiler = cls.work / 'compiler'
         result = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(cls.compiler)], cwd=cls.work, capture_output=True, text=True, timeout=120)
         if result.returncode:

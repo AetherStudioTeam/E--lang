@@ -64,7 +64,7 @@ for(int32 i=0;i<8;i++){value=Step(value,i);uint128 before=carrier.value;carrier.
 if(i>0&&before!=value-(uint128)i){delete carrier;return 1;}}
 uint128 saved=carrier.value;delete carrier;return saved==original+28?0:2;}
 void Mark(string message,int32 length){syscall(1,1,(int64)message,length,0,0,0);}
-int32 Gate(){unsafe(using krt.mem;){byte token[1];int64 read=syscall(0,0,(int64)&token[0],1,0,0,0);delete token;return read==1?1:0;}}
+int32 Gate(){unsafe(using krt.mem;){byte token[1];int64 read=syscall(0,0,(int64)&token[0],1,0,0,0);return read==1?1:0;}}
 int32 main(){for(int32 i=0;i<100;i++){if(Check(i)!=0){return 1;}}
 Mark("READY\\n",6);if(Gate()!=1){return 2;}
 for(int32 i=0;i<25000;i++){if(Check(i)!=0){return 3;}}

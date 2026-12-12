@@ -1,0 +1,74 @@
+// HTTPS is transported by the system curl executable. Package selection,
+// content identities, archives and publication remain native Kairote code.
+class KrtPackageCandidate {
+    public int64 version;public int64 hash;public int64 artifact;public int64 uri;
+    public KrtPackageCandidate next;
+}
+
+class KrtPackageRegistryIndex {
+    public int64 name;public KrtPackageCandidate candidates;public KrtPackageRegistryIndex next;
+}
+
+static int64 KrtPackageDownloadDirectory=0;
+
+static KrtPackageRegistryIndex KrtPackageRegistryIndexes=null;
+
+bool KrtPackageRemoteRegistry(int64 registry){return KrtDriverStartsWith(registry,"https://");}
+
+KrtPackageCandidate KrtPackageSortCandidate(KrtPackageCandidate candidates,KrtPackageCandidate item){
+    KrtPackageCandidate previous=null;KrtPackageCandidate cursor=candidates;
+    while(cursor!=null&&KrtPackageCompareVersions(KrtPackageParseVersion(cursor.version),KrtPackageParseVersion(item.version))>0){previous=cursor;cursor=cursor.next;}
+    item.next=cursor;if(previous==null){return item;}previous.next=item;return candidates;
+}
+
+bool KrtPackageDownload(int64 uri,int64 output){
+    if(!KrtDriverStartsWith(uri,"https://")){KrtDriverError("E_PACKAGE_REGISTRY","remote registries require HTTPS");return false;}
+    int64 transport=KrtDriverGetEnv("KAIROTE_PACKAGE_TRANSPORT");
+    if(KrtDriverStringLength(transport)==0){transport=__krt_target_windows()?__KrtHostFindExecutable((int64)"curl.exe"):(KrtDriverFileExists((int64)"/usr/bin/curl")?(int64)"/usr/bin/curl":(int64)"/bin/curl");}
+    if(!KrtDriverFileExists(transport)){KrtDriverError("E_PACKAGE_TRANSPORT","HTTPS registry requires curl or KAIROTE_PACKAGE_TRANSPORT");return false;}
+    KrtDriverPath command=null;command=KrtDriverAppend(command,(int64)"--fail");command=KrtDriverAppend(command,(int64)"--silent");command=KrtDriverAppend(command,(int64)"--show-error");
+    command=KrtDriverAppend(command,(int64)"--location");command=KrtDriverAppend(command,(int64)"--proto");command=KrtDriverAppend(command,(int64)"=https");
+    command=KrtDriverAppend(command,(int64)"--proto-redir");command=KrtDriverAppend(command,(int64)"=https");command=KrtDriverAppend(command,(int64)"--max-redirs");command=KrtDriverAppend(command,(int64)"5");
+    command=KrtDriverAppend(command,(int64)"--connect-timeout");command=KrtDriverAppend(command,(int64)"15");command=KrtDriverAppend(command,(int64)"--max-time");command=KrtDriverAppend(command,(int64)"120");
+    command=KrtDriverAppend(command,(int64)"--max-filesize");command=KrtDriverAppend(command,(int64)"2147483646");
+    int64 certificate=KrtDriverGetEnv("KAIROTE_PACKAGE_CA_FILE");if(KrtDriverStringLength(certificate)>0){command=KrtDriverAppend(command,(int64)"--cacert");command=KrtDriverAppend(command,certificate);}
+    command=KrtDriverAppend(command,(int64)"--output");command=KrtDriverAppend(command,output);command=KrtDriverAppend(command,(int64)"--");command=KrtDriverAppend(command,uri);
+    if(KrtDriverRun(transport,command)!=0){KrtDriverRemoveFile(output);KrtDriverError("E_PACKAGE_TRANSPORT",(string)KrtDriverConcat((int64)"HTTPS download failed: ",uri));return false;}return true;
+}
+
+KrtPackageCandidate KrtPackageReadRegistryIndex(int64 path,int64 registry,int64 name){
+    KrtDriverBuffer input=new KrtDriverBuffer();if(!KrtDriverReadFile(path,input)){return null;}
+    KrtProjectParser parser=KrtPackageJsonParser(path,input.data,input.length);KrtProjectTake(parser,"{");int64 key=KrtProjectQuoted(parser,false);KrtProjectTake(parser,":");
+    if(!KrtProjectEqual(key,"versions")){KrtDriverError("E_PACKAGE_REGISTRY","registry index must contain versions");return null;}
+    KrtProjectTake(parser,"[");KrtDriverPath seen_versions=null;KrtPackageCandidate candidates=null;
+    if(!KrtProjectIs(parser,"]")){while(parser.errors==0){KrtProjectTake(parser,"{");KrtDriverPath seen=null;KrtPackageCandidate item=new KrtPackageCandidate();
+        while(parser.errors==0){int64 field=KrtProjectQuoted(parser,false);KrtProjectTake(parser,":");int64 value=KrtProjectQuoted(parser,false);
+            if(KrtDriverContains(seen,field)){KrtProjectFail(parser,"duplicate registry version key");break;}seen=KrtDriverAppend(seen,field);
+            if(KrtProjectEqual(field,"version")){item.version=value;}else if(KrtProjectEqual(field,"sha256")){item.hash=value;}else{KrtProjectFail(parser,"registry versions use version and sha256");break;}
+            if(!KrtProjectIs(parser,",")){break;}KrtProjectNext(parser);
+        }KrtProjectTake(parser,"}");KrtPackageVersion version=KrtPackageParseVersion(item.version);
+        if(!version.ok||!KrtPackageHashText(item.hash)||KrtDriverContains(seen_versions,item.version)){KrtProjectFail(parser,"invalid or duplicate registry version");break;}
+        seen_versions=KrtDriverAppend(seen_versions,item.version);item.uri=KrtDriverJoinPath(KrtDriverJoinPath(registry,name),KrtDriverConcat(item.version,(int64)".krpkg"));
+        candidates=KrtPackageSortCandidate(candidates,item);if(!KrtProjectIs(parser,",")){break;}KrtProjectNext(parser);
+    }}KrtProjectTake(parser,"]");KrtProjectTake(parser,"}");
+    if(parser.errors!=0||parser.token.kind!=KrtTokenKind.Eof){KrtDriverError("E_PACKAGE_REGISTRY","invalid registry index");return null;}return candidates;
+}
+
+KrtPackageCandidate KrtPackageRemoteCandidates(int64 registry,int64 name){
+    KrtPackageRegistryIndex previous=KrtPackageRegistryIndexes;
+    while(previous!=null){if(KrtDriverStringEqual(previous.name,name)){return previous.candidates;}previous=previous.next;}
+    KrtPackageRegistryIndex cached=new KrtPackageRegistryIndex();cached.name=name;cached.next=KrtPackageRegistryIndexes;KrtPackageRegistryIndexes=cached;
+    int64 index_path=KrtDriverTemporaryPath(KrtPackageDownloadDirectory,(int64)".index-");
+    int64 uri=KrtDriverJoinPath(KrtDriverJoinPath(registry,name),(int64)"index.json");
+    if(KrtPackageDownload(uri,index_path)){cached.candidates=KrtPackageReadRegistryIndex(index_path,registry,name);}KrtDriverRemoveFile(index_path);return cached.candidates;
+}
+
+bool KrtPackageCandidateArtifact(KrtPackageCandidate candidate){
+    if(candidate.uri==0){return candidate.artifact!=0;}
+    int64 target=KrtDriverJoinPath(KrtPackageDownloadDirectory,KrtDriverConcat(candidate.hash,(int64)".krpkg"));
+    if(KrtDriverFileExists(target)&&KrtDriverStringEqual(KrtPackageHashFile(target),candidate.hash)){candidate.artifact=target;return true;}
+    int64 temporary=KrtDriverTemporaryPath(KrtPackageDownloadDirectory,(int64)".download-");
+    if(!KrtPackageDownload(candidate.uri,temporary)){return false;}
+    if(!KrtDriverStringEqual(KrtPackageHashFile(temporary),candidate.hash)){KrtDriverRemoveFile(temporary);KrtDriverError("E_PACKAGE_HASH","registry archive disagrees with its SHA-256 index");return false;}
+    bool ok=KrtDriverPublish(temporary,target,false);KrtDriverRemoveFile(temporary);if(ok){candidate.artifact=target;}return ok;
+}

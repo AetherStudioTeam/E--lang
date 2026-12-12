@@ -1,0 +1,37 @@
+// Keep a sole, adjacent integer conversion in rax instead of storing and
+// immediately reloading its producer. The SSA graph and its live ranges are
+// unchanged; only the conversion's final value is written to its own location.
+int32 KrtKroSsaResultCast(KrtSsaModule ssa,int32 value){
+    if(KrtDriverOptimization<=0||KrtDriverDebug||value<0||value>=ssa.count||
+        ssa.uses[value]!=1||!KrtSsaPureScalar(ssa,value)){return -1;}
+    int32 op=ssa.ops[value];
+    if(!((op>=4&&op<=6)||(op>=9&&op<=15)||(op==19&&ssa.args[value]>=0))){return -1;}
+    int32 block=ssa.value_blocks[value];
+    if(ssa.handlers[ssa.block_functions[block]]){return -1;}
+    int32 cast=value+1;while(cast<ssa.block_ends[block]&&ssa.ops[cast]==0){cast++;}
+    if(cast>=ssa.block_ends[block]||ssa.ops[cast]!=28||ssa.operand_counts[cast]!=1||
+        ssa.operands[ssa.operand_starts[cast]]!=value||!KrtSsaPureScalar(ssa,cast)||
+        !KrtSsaIntegerWidth(ssa.args[cast])){return -1;}
+    return cast;
+}
+
+bool KrtKroSsaCastProduced(KrtSsaModule ssa,int32 value){
+    return ssa.ops[value]==28&&ssa.operand_counts[value]==1&&
+        KrtKroSsaResultCast(ssa,ssa.operands[ssa.operand_starts[value]])==value;
+}
+
+// Scalar emitters leave their complete result in RAX. Its only consumer may
+// be the next Return in the same block; no intervening instruction, edge or
+// effect can require a physical home or destroy that result. Keep the SSA and
+// allocation unchanged, and omit only that store followed by a return read.
+bool KrtKroSsaReturnProduced(KrtSsaModule ssa,int32 value){
+    if(KrtDriverOptimization<=0||KrtDriverDebug||value<0||value>=ssa.count||
+        ssa.uses[value]!=1||!KrtSsaPureScalar(ssa,value)||!KrtSsaIntegerWidth(ssa.semantic_widths[value])){return false;}
+    int32 op=ssa.ops[value];
+    if(!((op>=4&&op<=16)||op==19||op==28||op==31||op==100)){return false;}
+    int32 block=ssa.value_blocks[value];
+    if(ssa.handlers[ssa.block_functions[block]]){return false;}
+    int32 returned=value+1;while(returned<ssa.block_ends[block]&&ssa.ops[returned]==0){returned++;}
+    return returned<ssa.block_ends[block]&&ssa.ops[returned]==20&&ssa.extra[returned]==1&&
+        ssa.operand_counts[returned]==1&&ssa.operands[ssa.operand_starts[returned]]==value;
+}

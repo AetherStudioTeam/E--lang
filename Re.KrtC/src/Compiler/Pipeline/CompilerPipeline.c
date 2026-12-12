@@ -811,5 +811,5 @@ const char* const* KrtCompilePipelineGetImportedFiles(KrtCompilePipeline* pipeli
         return NULL;
     }
     *count = pipeline->imported_file_count;
-    return pipeline->imported_files;
+    return (const char* const*)pipeline->imported_files;
 }

@@ -1,0 +1,72 @@
+// Literal contents retain their original byte spans. Every compiler phase
+// consumes this stream so validation, constant equality and stored data agree.
+int32 KrtLiteralHex(int64 value) {
+    if (value >= 48 && value <= 57) { return (int32)value - 48; }
+    if (value >= 65 && value <= 70) { return (int32)value - 55; }
+    if (value >= 97 && value <= 102) { return (int32)value - 87; }
+    return -1;
+}
+
+// Return one decoded byte, or -1 at the end/error. pending contains up to
+// three UTF8 continuation bytes, least significant byte first. No allocation
+// is needed, including during lexer error recovery and switch comparison.
+int64 KrtLiteralNext(int64 source, int64 end, ref int64 index,
+                     ref int32 pending, ref int32 remaining, ref int32 error,
+                     bool character) {
+    if (error != 0) { return -1; }
+    if (remaining > 0) {
+        int64 value = pending & 255; pending = pending >> 8; remaining--;
+        return value;
+    }
+    if (source == 0 || index < 0 || end < index) { error = 7; return -1; }
+    if (index == end) { return -1; }
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)source;
+        int64 value = bytes[index]; index++;
+        if (value != 92) { return value; }
+        if (index == end) { error = 7; return -1; }
+        int64 escape = bytes[index]; index++;
+        if (escape == 110) { return 10; }
+        if (escape == 114) { return 13; }
+        if (escape == 116) { return 9; }
+        if (escape == 48) { return 0; }
+        if (escape == 97) { return 7; }
+        if (escape == 98) { return 8; }
+        if (escape == 102) { return 12; }
+        if (escape == 92 || escape == 34 || escape == 39) { return escape; }
+        if (escape == 120 || escape == 88 || escape == 117 || escape == 85) {
+            int32 limit = escape == 117 ? 4 : escape == 85 ? 8 : 2;
+            int32 digits = 0; int64 scalar = 0;
+            while (index < end && digits < limit) {
+                int32 digit = KrtLiteralHex(bytes[index]);
+                if (digit < 0) { break; }
+                scalar = scalar * 16 + digit; index++; digits++;
+            }
+            if (digits == 0) { error = 7; return -1; }
+            if (escape == 120 || escape == 88) { return scalar; }
+            // Re accepts partial hex scans; its invalid Unicode encodings are
+            // rejected here. UTF8 represents scalar values, never surrogates.
+            if (scalar > 1114111 || (scalar >= 55296 && scalar <= 57343)) { error = 7; return -1; }
+            if (scalar < 128) { return scalar; }
+            int32 last = 128 | (int32)(scalar & 63);
+            if (scalar < 2048) { pending = last; remaining = 1; return 192 | (scalar >> 6); }
+            int32 middle = 128 | (int32)((scalar >> 6) & 63);
+            if (scalar < 65536) { pending = middle | (last << 8); remaining = 2; return 224 | (scalar >> 12); }
+            int32 first = 128 | (int32)((scalar >> 12) & 63);
+            pending = first | (middle << 8) | (last << 16); remaining = 3;
+            return 240 | (scalar >> 18);
+        }
+        // The byte-char contract has always accepted an unknown escape as
+        // that character. Strings follow Re and retain both original bytes.
+        if (character) { return escape; }
+        pending = (int32)escape; remaining = 1; return 92;
+    }
+}
+
+int32 KrtLiteralValidate(int64 source, int64 start, int64 end, bool character) {
+    int64 index = start; int64 count = 0;
+    int32 pending = 0; int32 remaining = 0; int32 error = 0;
+    while (KrtLiteralNext(source, end, ref index, ref pending, ref remaining, ref error, character) >= 0) { count++; }
+    if (error != 0) { return error; }
+    return character && count != 1 ? 6 : 0;
+}

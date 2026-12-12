@@ -68,7 +68,7 @@ do{shared++;yield return shared;}while(shared<13);yield break;}
 int32 main(){var sequence=Values(3);int32 expected[7];expected[0]=3;expected[1]=5;expected[2]=8;expected[3]=12;
 expected[4]=12;expected[5]=13;expected[6]=13;int32 index=0;
 foreach(var value in sequence){if(index>=7||value!=expected[index]){return 1;}index++;}
-delete sequence;delete expected;return index==7?0:2;}
+delete sequence;return index==7?0:2;}
 ''',
     'nested-loops-switch-and-if-resume': '''
 IEnumerable<int32> Grid(){for(int32 row=0;row<3;row++){for(int32 column=0;column<3;column++){
@@ -103,7 +103,7 @@ for(int32 i=0;i<3;i++){int32 local=i;yield return function()=>{shared++;local+=1
 int32 main(){var sequence=Callbacks(5);fn()->int32 saved[3];int32 index=0;
 foreach(var callback in sequence){saved[index]=callback;index++;}delete sequence;
 if(index!=3||saved[0]()!=610||saved[1]()!=711||saved[0]()!=820||saved[2]()!=912){return 1;}
-for(int32 i=0;i<3;i++){delete saved[i];}delete saved;return 0;}
+for(int32 i=0;i<3;i++){delete saved[i];}return 0;}
 ''',
     'complete-struct-fixed-array-and-wide-copies': '''
 struct Record{int32 id;int32 values[3];uint128 large;}
@@ -194,6 +194,31 @@ int32 main(){Audit audit=new Audit();var stopped=Stopping(audit);foreach(var ite
 if(audit.finished!=1){return 2;}delete audit;
 return Select(function(value)=>Repeat(value,2))==42?0:3;}
 ''',
+    'struct-receiver-managed-fixed-wide-and-gc': '''
+using System.GC;
+class Payload{public int32 value;public byte[] bytes;}
+class Audit{public int32 finished;public int32 total;}
+struct Source{public Payload item;public Audit audit;public int32 marks[3];public uint128 wide;
+public IEnumerable<int32> Values(){try{
+marks[0]++;wide+=1;GC.Collect();
+if(item.value!=7||item.bytes[0]!=31||item.bytes[7]!=37||marks[2]!=13||wide!=((uint128)1<<100)+1){throw 91;}
+yield return marks[0]*100+item.value;
+marks[0]++;wide+=1;GC.Collect();
+if(item.bytes[7]!=37||marks[2]!=13||wide!=((uint128)1<<100)+2){throw 92;}
+yield return marks[0]*100+item.value;
+}finally{audit.finished++;audit.total+=marks[0];}}}
+IEnumerable<int32> Make(Audit audit){Source origin=default(Source);origin.item=new Payload();origin.item.value=7;
+origin.item.bytes=new byte[8];origin.item.bytes[0]=31;origin.item.bytes[7]=37;origin.audit=audit;
+origin.marks[0]=1;origin.marks[2]=13;origin.wide=(uint128)1<<100;
+var sequence=origin.Values();origin.item=null;origin.audit=null;origin.marks[0]=99;origin.marks[2]=0;origin.wide=0;return sequence;}
+int32 main(){GC.Enable(false);Audit audit=new Audit();var sequence=Make(audit);
+var first=sequence.GetEnumerator();var second=sequence.GetEnumerator();delete sequence;
+GC.Enable(true);GC.Collect();GC.Collect();
+if(!first.MoveNext()||first.Current()!=207||!second.MoveNext()||second.Current()!=207){return 1;}
+GC.Collect();if(!first.MoveNext()||first.Current()!=307||second.Current()!=207){return 2;}
+first.Dispose();GC.Collect();if(audit.finished!=1||audit.total!=3){return 3;}
+second.Dispose();int32 result=audit.finished==2&&audit.total==5?0:4;delete audit;return result;}
+''',
 }
 
 STRESS_SOURCE = PREFIX + '''
@@ -216,7 +241,7 @@ if(first!=value+1||second!=value+3){return 5;}var raising=Raising(value,audit);
 try{foreach(var number in raising){if(number!=value){return 6;}}return 7;}catch(int32 error){if(error!=value){return 8;}}
 delete raising;int32 result=count==3&&audit.finished==4?0:9;delete audit;return result;}
 void Mark(string message,int32 length){syscall(1,1,(int64)message,length,0,0,0);}
-int32 Gate(){unsafe(using krt.mem;){byte token[1];int32 result=syscall(0,0,(int64)&token[0],1,0,0,0)==1?1:0;delete token;return result;}}
+int32 Gate(){unsafe(using krt.mem;){byte token[1];int32 result=syscall(0,0,(int64)&token[0],1,0,0,0)==1?1:0;return result;}}
 int32 main(){for(int32 warm=0;warm<16;warm++){int32 result=Check(warm);if(result!=0){return result;}}
 Mark("READY\\n",6);if(Gate()!=1){return 201;}
 for(int32 i=0;i<25000;i++){int32 result=Check(i);if(result!=0){return result;}}
@@ -232,7 +257,6 @@ NEGATIVE_CASES = {
     'yield-in-catch': ('IEnumerable<int32> Values(){try{throw 42;}catch(int32 error){yield return error;}}int32 main(){return 0;}', 'yield return error', 'E_ITERATOR'),
     'yield-in-try-with-catch': ('IEnumerable<int32> Values(){try{yield return 42;}catch(int32 error){}}int32 main(){return 0;}', 'yield return 42', 'E_ITERATOR'),
     'ref-parameter': ('IEnumerable<int32> Values(ref int32 value){yield return value;}int32 main(){return 0;}', 'value){', 'E_ITERATOR'),
-    'struct-this-borrow': ('struct Source{IEnumerable<int32> Values(){yield return 42;}}int32 main(){return 0;}', 'IEnumerable<int32> Values', 'E_ITERATOR'),
     'stack-allocation': ('IEnumerable<int32> Values(){unsafe(using krt.mem;){int32* storage=stackalloc int32[1];yield return storage[0];}}int32 main(){return 0;}', 'stackalloc', 'E_ITERATOR'),
     'yield-break-in-finally': ('IEnumerable<int32> Values(){try{yield return 42;}finally{yield break;}}int32 main(){return 0;}', 'yield break', 'E_ITERATOR'),
     'bare-yield': ('IEnumerable<int32> Values(){yield;}int32 main(){return 0;}', ';}int32', 'E_PARSE'),
@@ -270,6 +294,9 @@ class NativeGeneratorTests(NativeCompilerFixture):
 
     def test_escaping_callbacks_retain_cells_after_cursor_and_sequence_release(self):
         self.check_case('escaping-closures-own-persistent-cells')
+
+    def test_struct_receiver_managed_fields_fixed_arrays_and_wide_snapshots_survive_gc(self):
+        self.check_case('struct-receiver-managed-fixed-wide-and-gc')
 
     def test_struct_fixed_arrays_and_uint128_current_copy(self):
         self.check_case('complete-struct-fixed-array-and-wide-copies')

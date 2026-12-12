@@ -543,6 +543,7 @@ ASTNode* parser_parse_primary(Parser* parser) {
         node->data.char_value = token.value ? token.value[0] : '\0';
         return node;
     }
+    case TOKEN_OBJECT: // Contextual type name, also a valid local or parameter name.
     case TOKEN_IDENTIFIER: {
         parser_advance(parser);
         ASTNode* node = KrtParserCreateNode(parser, AST_IDENTIFIER, token.line, token.column);
@@ -1142,7 +1143,7 @@ ASTNode* parser_parse_postfix_expression(Parser* parser) {
                 primary = element;
                 parser_advance(parser);
             } else {
-                if (parser->current_token.type != TOKEN_IDENTIFIER) {
+                if (parser->current_token.type != TOKEN_IDENTIFIER && parser->current_token.type != TOKEN_OBJECT) {
                     ast_destroy_node(primary);
                     return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
                                          "expected member name after '.'");
@@ -1160,7 +1161,7 @@ ASTNode* parser_parse_postfix_expression(Parser* parser) {
             }
         } else if (parser->current_token.type == TOKEN_QUESTION_DOT) {
             parser_advance(parser);
-            if (parser->current_token.type != TOKEN_IDENTIFIER) {
+            if (parser->current_token.type != TOKEN_IDENTIFIER && parser->current_token.type != TOKEN_OBJECT) {
                 ast_destroy_node(primary);
                 return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
                                      "expected member name after '?.'");

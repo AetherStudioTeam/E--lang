@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 namespace System.Collections.Generic;
 
 /** A mutable cursor. Current() is valid after a successful MoveNext(). */
@@ -10,4 +11,15 @@ public interface IEnumerator<T> {
 /** Each GetEnumerator() creates an independent traversal. */
 public interface IEnumerable<T> {
     IEnumerator<T> GetEnumerator();
+}
+
+/** Async cursors permit one outstanding move or disposal operation. */
+public interface IAsyncEnumerator<T> {
+    Task<bool> MoveNextAsync();
+    T Current();
+    Task DisposeAsync();
+}
+
+public interface IAsyncEnumerable<T> {
+    IAsyncEnumerator<T> GetAsyncEnumerator();
 }

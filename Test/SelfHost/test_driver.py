@@ -138,9 +138,10 @@ class SourceLoadingTests(unittest.TestCase):
     def test_source_size_budget_includes_dependencies(self):
         main = self.write('main.krt', 'using Helper; int32 main() { return helper(); }')
         prefix = 'int32 helper() { return 1; }'
-        self.write('Helper.krt', prefix + ' ' * (16777216 - len(prefix)))
-        result = self.command(main, '--list-sources', expected=1)
-        self.assertIn('E_SIZE: combined source exceeds', result.stderr.decode())
+        self.write('Helper.krt', prefix + ' ' * (4096 - len(prefix)))
+        self.command(main, '--list-sources', '--source-limit', '8192')
+        result = self.command(main, '--list-sources', '--source-limit', '4096', expected=1)
+        self.assertIn('E_SOURCE_BUDGET: combined source exceeds --source-limit 4096', result.stderr.decode())
 
     def test_namespace_scoped_imports_and_explicit_type_aliases(self):
         helper = self.write('helper.krt', 'int32 helper(){return 7;}')
@@ -208,7 +209,9 @@ class DriverIntegrationTests(unittest.TestCase):
         self.succeeds(self.compile(source, '-c'))
         kro = source.with_suffix('.kro')
         self.assertEqual(kro.read_bytes()[:4], b'KRO\0')
-        self.assertEqual(kro.stat().st_mode & 0o111, 0)
+        # Mounted volumes can impose executable bits even on mode 0644 files.
+        source.chmod(0o644)
+        self.assertEqual(kro.stat().st_mode & 0o111, source.stat().st_mode & 0o111)
         binary = self.work / 'linked'
         self.succeeds(self.compile(kro, '-o', binary))
         self.executes(binary, 31)

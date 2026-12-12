@@ -1,0 +1,301 @@
+// C calls use the platform classifier in both directions. Internal calls keep
+// Kairote's bit-pattern scalar and address-based inline-value convention.
+class KrtForeignModulePlan {
+    public KrtForeignCallPlan[] functions;
+    public KrtForeignCallPlan[] externals;
+    public KrtAstNode[] declarations;
+    public bool[] function_address_used;
+    public bool[] external_address_used;
+    public int32[] function_address_offsets;
+    public int32[] external_address_offsets;
+    public bool ok;
+}
+
+KrtForeignCallPlan KrtForeignDeclarationPlan(KrtAstNode declaration,KrtNativeModule module) {
+    if(declaration==null||!declaration.syntax_foreign_c){return null;}
+    KrtForeignShape[] arguments=new KrtForeignShape[declaration.parameter_count];
+    int32 index=0;
+    while(index<declaration.parameter_count){
+        KrtAstNode type=KrtAstMake(KrtAstKind.Type,declaration.start,0);
+        if(!KrtNativeSignatureType(type,declaration,index,module.ast,module.source)){return null;}
+        type.native_ref=declaration.parameter_refs[index];
+        arguments[index]=KrtForeignShapeFromType(type,0);index++;
+    }
+    KrtAstNode result=KrtAstMake(KrtAstKind.Type,declaration.start,0);
+    if(!KrtNativeSignatureType(result,declaration,-1,module.ast,module.source)){return null;}
+    return KrtForeignPlan(arguments,declaration.parameter_count,KrtForeignShapeFromType(result,0),
+        KrtDriverPlatformTarget==1?KrtForeignAbi.Windows:KrtForeignAbi.SystemV,declaration.syntax_foreign_variadic,declaration.parameter_count);
+}
+
+KrtForeignModulePlan KrtForeignModulePlans(KrtNativeModule module) {
+    KrtForeignModulePlan plans=new KrtForeignModulePlan();
+    if(module==null){return plans;}
+    plans.functions=new KrtForeignCallPlan[module.function_count];
+    plans.externals=new KrtForeignCallPlan[module.external_count];
+    plans.declarations=new KrtAstNode[module.function_count];plans.ok=true;
+    plans.function_address_used=new bool[module.function_count];plans.external_address_used=new bool[module.external_count];
+    plans.function_address_offsets=new int32[module.function_count];plans.external_address_offsets=new int32[module.external_count];
+    KrtAstNode declaration=module.function_ast;int32 index=0;
+    while(declaration!=null&&index<module.function_count){
+        if(declaration==null){plans.ok=false;return plans;}plans.declarations[index]=declaration;
+        if(declaration.syntax_foreign_c){plans.functions[index]=KrtForeignDeclarationPlan(declaration,module);
+            if(plans.functions[index]==null||!plans.functions[index].ok){plans.ok=false;return plans;}}
+        declaration=declaration.next;index++;
+    }
+    declaration=module.external_head;index=0;
+    while(declaration!=null&&index<module.external_count){
+        if(declaration==null){plans.ok=false;return plans;}
+        if(declaration.syntax_foreign_c){plans.externals[index]=KrtForeignDeclarationPlan(declaration,module);
+            if(plans.externals[index]==null||!plans.externals[index].ok){plans.ok=false;return plans;}}
+        declaration=declaration.native_external_next;index++;
+    }return plans;
+}
+
+void KrtForeignAddressUse(KrtForeignModulePlan plans,int32 target){
+    if(target<0){plans.external_address_used[-target-1]=true;}else{plans.function_address_used[target]=true;}
+}
+
+int32 KrtForeignAddressOffset(KrtForeignModulePlan plans,int32 target){return target<0?plans.external_address_offsets[-target-1]:plans.function_address_offsets[target];}
+
+bool KrtForeignAddressBegin(KrtKroObject output,ref int32 pc,KrtForeignCallPlan plan){
+    int32 arity=plan.parameter_count+(KrtForeignInline(plan.result.shape)?1:0);int32 frame=KrtForeignAlign((arity+7)*8,16);
+    if(frame<0||!KrtKroNativeCode(output,ref pc,0xe5894855,4)||!KrtKroPlatformStackAllocate(output,ref pc,frame)||
+        !KrtKroNativeGcClearFrame(output,ref pc,frame)){return false;}
+    int32 index=0;while(index<arity){if(!KrtKroNativeIncomingParameter(output,ref pc,index)||!KrtKroNativeByte(output,ref pc,80)){return false;}index++;}
+    return KrtForeignCallBegin(output,ref pc,plan,arity,0,arity)&&KrtKroNativeByte(output,ref pc,232);
+}
+
+bool KrtForeignAddressEnd(KrtKroObject output,ref int32 pc,KrtForeignCallPlan plan){
+    int32 arity=plan.parameter_count+(KrtForeignInline(plan.result.shape)?1:0);
+    return KrtForeignCallEnd(output,ref pc,plan,0,arity)&&KrtKroNativeByte(output,ref pc,88)&&KrtKroNativeCode(output,ref pc,0xc35dec8948,5);
+}
+
+KrtForeignCallPlan KrtForeignTargetPlan(KrtForeignModulePlan plans,int32 target) {
+    return target<0?plans.externals[-target-1]:plans.functions[target];
+}
+
+KrtForeignCallPlan KrtForeignInstructionPlan(KrtForeignModulePlan plans,KrtSsaModule ssa,int32 index){
+    int32 original=ssa.source_indices==null?-1:ssa.source_indices[index];
+    if(original>=0&&ssa.source.foreign_call_plans!=null&&original<ssa.source.foreign_call_plan_capacity&&ssa.source.foreign_call_plans[original]!=null){return ssa.source.foreign_call_plans[original];}
+    return KrtForeignTargetPlan(plans,(int32)ssa.args[index]);
+}
+
+bool KrtForeignInline(KrtForeignShape shape){return shape.kind==3||(shape.kind==1&&shape.size==16);}
+
+int32 KrtForeignArgumentRegister(KrtForeignAbi abi,int32 ordinal){
+    if(abi==KrtForeignAbi.Windows){return ordinal==0?1:ordinal==1?2:ordinal==2?8:9;}
+    return ordinal==0?7:ordinal==1?6:ordinal==2?2:ordinal==3?1:ordinal==4?8:9;
+}
+
+// All register numbers below are x86 register numbers. A disp32 form makes
+// encoding independent of frame size and handles rsp's required SIB byte.
+bool KrtForeignMemory(KrtKroObject output,ref int32 pc,bool store,int32 reg,int32 base_register,int32 displacement){
+    if(reg<0||reg>15||base_register<0||base_register>15){return false;}
+    int32 rex=72+(reg>=8?4:0)+(base_register>=8?1:0);
+    return KrtKroNativeByte(output,ref pc,rex)&&KrtKroNativeByte(output,ref pc,store?137:139)&&
+        KrtKroNativeByte(output,ref pc,128+(reg&7)*8+(base_register&7))&&
+        ((base_register&7)!=4||KrtKroNativeByte(output,ref pc,36))&&KrtKroNativeU32(output,ref pc,displacement);
+}
+
+bool KrtForeignMove(KrtKroObject output,ref int32 pc,int32 destination,int32 source){
+    return KrtKroNativeByte(output,ref pc,72+(source>=8?4:0)+(destination>=8?1:0))&&
+        KrtKroNativeByte(output,ref pc,137)&&KrtKroNativeByte(output,ref pc,192+(source&7)*8+(destination&7));
+}
+
+bool KrtForeignAddress(KrtKroObject output,ref int32 pc,int32 reg,int32 base_register,int32 displacement){
+    return KrtKroNativeByte(output,ref pc,72+(reg>=8?4:0)+(base_register>=8?1:0))&&
+        KrtKroNativeByte(output,ref pc,141)&&KrtKroNativeByte(output,ref pc,128+(reg&7)*8+(base_register&7))&&
+        ((base_register&7)!=4||KrtKroNativeByte(output,ref pc,36))&&KrtKroNativeU32(output,ref pc,displacement);
+}
+
+bool KrtForeignXmmBits(KrtKroObject output,ref int32 pc,int32 xmm,bool to_xmm){
+    return xmm>=0&&xmm<16&&KrtKroNativeByte(output,ref pc,102)&&
+        KrtKroNativeByte(output,ref pc,72+(xmm>=8?4:0))&&KrtKroNativeByte(output,ref pc,15)&&
+        KrtKroNativeByte(output,ref pc,to_xmm?110:126)&&KrtKroNativeByte(output,ref pc,192+(xmm&7)*8);
+}
+
+bool KrtForeignXmmFrame(KrtKroObject output,ref int32 pc,int32 xmm,int32 displacement,bool store){
+    return KrtKroNativeByte(output,ref pc,243)&&(xmm<8||KrtKroNativeByte(output,ref pc,68))&&
+        KrtKroNativeByte(output,ref pc,15)&&KrtKroNativeByte(output,ref pc,store?127:111)&&
+        KrtKroNativeByte(output,ref pc,133+(xmm&7)*8)&&KrtKroNativeU32(output,ref pc,displacement);
+}
+
+bool KrtForeignFrameRead(KrtKroObject output,ref int32 pc,int32 slot){
+    return KrtForeignMemory(output,ref pc,false,0,5,-8*(slot+1));
+}
+
+// Partial final eightbytes must never access bytes beyond the aggregate. r10
+// holds its base_register, r11 is a temporary, and the value travels through rax.
+bool KrtForeignChunkLoad(KrtKroObject output,ref int32 pc,int32 offset,int32 size){
+    if(size<1||size>8){return false;}
+    if(size==8){return KrtForeignMemory(output,ref pc,false,0,10,offset);}
+    if(!KrtKroNativeCode(output,ref pc,0xc031,2)){return false;}int32 index=0;
+    while(index<size){
+        if(!KrtKroNativeCode(output,ref pc,0x9ab60f45,4)||!KrtKroNativeU32(output,ref pc,offset+index)){return false;}
+        if(index>0&&(!KrtKroNativeCode(output,ref pc,0xe3c149,3)||!KrtKroNativeByte(output,ref pc,index*8))){return false;}
+        if(!KrtKroNativeCode(output,ref pc,0xd8094c,3)){return false;}index++;
+    }return true;
+}
+
+bool KrtForeignChunkStore(KrtKroObject output,ref int32 pc,int32 offset,int32 size){
+    if(size<1||size>8){return false;}
+    if(size==8){return KrtForeignMemory(output,ref pc,true,0,10,offset);}
+    if(!KrtForeignMove(output,ref pc,11,0)){return false;}int32 index=0;
+    while(index<size){
+        if(!KrtKroNativeCode(output,ref pc,0x9a8845,3)||!KrtKroNativeU32(output,ref pc,offset+index)){return false;}
+        if(index+1<size&&!KrtKroNativeCode(output,ref pc,0x08ebc149,4)){return false;}index++;
+    }return true;
+}
+
+bool KrtForeignCopy(KrtKroObject output,ref int32 pc,int32 size){
+    // rdi destination, rsi source; only used before loading physical arguments.
+    return size>=0&&KrtKroNativeByte(output,ref pc,185)&&KrtKroNativeU32(output,ref pc,size)&&
+        KrtKroNativeCode(output,ref pc,0xa4f3fc,3);
+}
+
+bool KrtForeignPieceToRegister(KrtKroObject output,ref int32 pc,KrtForeignAbi abi,KrtForeignLocation location,int32 ordinal,bool result){
+    if(location==KrtForeignLocation.Xmm){return KrtForeignXmmBits(output,ref pc,ordinal,true);}
+    if(location==KrtForeignLocation.Gpr||location==KrtForeignLocation.IndirectGpr){
+        return KrtForeignMove(output,ref pc,result?(ordinal==0?0:2):KrtForeignArgumentRegister(abi,ordinal),0);
+    }return false;
+}
+
+bool KrtForeignCallBegin(KrtKroObject output,ref int32 pc,KrtForeignCallPlan plan,int32 arity,int32 scratch,int32 capacity){
+    bool inline_result=KrtForeignInline(plan.result.shape);int32 bias=inline_result?1:0;
+    if(!plan.ok||arity!=plan.parameter_count+bias||capacity<arity){return false;}
+    int32 index=arity-1;
+    while(index>=0){if(!KrtKroNativeByte(output,ref pc,88)||!KrtKroNativeFrameStore(output,ref pc,scratch+index)){return false;}index--;}
+    if(!KrtForeignMove(output,ref pc,0,4)||!KrtKroNativeFrameStore(output,ref pc,scratch+capacity)||
+       !KrtKroNativeCode(output,ref pc,0xf0e48348,4)){return false;}
+    if(plan.stack_size>0&&(!KrtKroNativeCode(output,ref pc,0xec8148,3)||!KrtKroNativeU32(output,ref pc,plan.stack_size))){return false;}
+    // Stack arguments and Win64 indirect copies precede register assignment:
+    // rep movsb is allowed to use rdi/rsi/rcx without disturbing C arguments.
+    index=0;
+    while(index<plan.parameter_count){KrtForeignParameter parameter=plan.parameters[index];
+        int32 slot=scratch+bias+index;
+        if(parameter.indirect){
+            if(!KrtForeignFrameRead(output,ref pc,slot)||!KrtForeignMove(output,ref pc,6,0)||
+               !KrtForeignAddress(output,ref pc,7,4,parameter.copy_offset)||!KrtForeignCopy(output,ref pc,parameter.shape.size)){return false;}
+            if(parameter.first_location==KrtForeignLocation.IndirectStack&&
+               (!KrtForeignAddress(output,ref pc,0,4,parameter.copy_offset)||!KrtForeignMemory(output,ref pc,true,0,4,parameter.stack_offset))){return false;}
+        }else if(parameter.first_location==KrtForeignLocation.Stack){
+            if(!KrtForeignFrameRead(output,ref pc,slot)){return false;}
+            if(KrtForeignInline(parameter.shape)){
+                if(!KrtForeignMove(output,ref pc,6,0)||!KrtForeignAddress(output,ref pc,7,4,parameter.stack_offset)||!KrtForeignCopy(output,ref pc,parameter.shape.size)){return false;}
+            }else if(!KrtForeignMemory(output,ref pc,true,0,4,parameter.stack_offset)){return false;}
+        }index++;
+    }
+    if(plan.hidden_result&&(!inline_result||!KrtForeignFrameRead(output,ref pc,scratch)||
+        !KrtForeignPieceToRegister(output,ref pc,plan.abi,KrtForeignLocation.Gpr,plan.hidden_result_register,false))){return false;}
+    index=0;
+    while(index<plan.parameter_count){KrtForeignParameter parameter=plan.parameters[index];int32 slot=scratch+bias+index;
+        if(parameter.first_location==KrtForeignLocation.IndirectGpr){
+            if(!KrtForeignAddress(output,ref pc,0,4,parameter.copy_offset)||
+               !KrtForeignPieceToRegister(output,ref pc,plan.abi,parameter.first_location,parameter.first_register,false)){return false;}
+        }else if(parameter.first_location==KrtForeignLocation.Gpr||parameter.first_location==KrtForeignLocation.Xmm){
+            if(!KrtForeignFrameRead(output,ref pc,slot)){return false;}
+            if(KrtForeignInline(parameter.shape)&&(!KrtForeignMove(output,ref pc,10,0)||
+                !KrtForeignChunkLoad(output,ref pc,0,parameter.shape.size>8?8:parameter.shape.size))){return false;}
+            if(!KrtForeignPieceToRegister(output,ref pc,plan.abi,parameter.first_location,parameter.first_register,false)){return false;}
+            if(parameter.duplicate_float&&!KrtForeignPieceToRegister(output,ref pc,plan.abi,KrtForeignLocation.Gpr,parameter.first_register,false)){return false;}
+            if(parameter.second_location!=KrtForeignLocation.None){
+                if(!KrtForeignChunkLoad(output,ref pc,8,parameter.shape.size-8)||
+                    !KrtForeignPieceToRegister(output,ref pc,plan.abi,parameter.second_location,parameter.second_register,false)){return false;}
+            }
+        }index++;
+    }
+    return !plan.variadic||plan.abi!=KrtForeignAbi.SystemV||
+        (KrtKroNativeByte(output,ref pc,184)&&KrtKroNativeU32(output,ref pc,plan.vector_registers));
+}
+
+bool KrtForeignCallEnd(KrtKroObject output,ref int32 pc,KrtForeignCallPlan plan,int32 scratch,int32 capacity){
+    if(KrtForeignInline(plan.result.shape)){
+        if(!plan.hidden_result){
+            if(!KrtForeignMemory(output,ref pc,false,10,5,-8*(scratch+1))){return false;}
+            if(plan.abi==KrtForeignAbi.Windows&&plan.result.shape.kind==1&&plan.result.shape.size==16){
+                if(!KrtKroNativeCode(output,ref pc,0x027f0f41f3,5)){return false;}
+            }else{
+            if(!KrtKroNativeFrameStore(output,ref pc,scratch+capacity+1)){return false;}
+            if(plan.result.first_location==KrtForeignLocation.Xmm&&!KrtForeignXmmBits(output,ref pc,plan.result.first_register,false)){return false;}
+            if(!KrtForeignChunkStore(output,ref pc,0,plan.result.shape.size>8?8:plan.result.shape.size)){return false;}
+            if(plan.result.second_location!=KrtForeignLocation.None){
+                if(plan.result.second_location==KrtForeignLocation.Xmm){if(!KrtForeignXmmBits(output,ref pc,plan.result.second_register,false)){return false;}}
+                else if(plan.result.second_register==0){if(!KrtForeignFrameRead(output,ref pc,scratch+capacity+1)){return false;}}
+                else if(!KrtForeignMove(output,ref pc,0,2)){return false;}
+                if(!KrtForeignChunkStore(output,ref pc,8,plan.result.shape.size-8)){return false;}
+            }
+            }
+        }
+        if(!KrtForeignFrameRead(output,ref pc,scratch)){return false;}
+    }else if(plan.result.shape.kind==2&&!KrtForeignXmmBits(output,ref pc,0,false)){return false;}
+    return KrtForeignMemory(output,ref pc,false,4,5,-8*(scratch+capacity+1))&&KrtKroNativeByte(output,ref pc,80);
+}
+
+bool KrtForeignEntrySave(KrtKroObject output,ref int32 pc,KrtForeignCallPlan plan,int32 bank){
+    if(!KrtForeignMemory(output,ref pc,true,3,5,-8*(bank+39))){return false;}
+    int32 count=plan.abi==KrtForeignAbi.Windows?4:6;int32 index=0;
+    while(index<count){if(!KrtForeignMemory(output,ref pc,true,KrtForeignArgumentRegister(plan.abi,index),5,-8*(bank+index+1))){return false;}index++;}
+    index=0;count=plan.abi==KrtForeignAbi.Windows?4:8;
+    while(index<count){if(!KrtForeignXmmBits(output,ref pc,index,false)||!KrtKroNativeFrameStore(output,ref pc,bank+6+index)){return false;}index++;}
+    if(plan.abi==KrtForeignAbi.Windows){
+        if(!KrtForeignMemory(output,ref pc,true,7,5,-8*(bank+15))||!KrtForeignMemory(output,ref pc,true,6,5,-8*(bank+16))){return false;}
+        index=6;while(index<16){if(!KrtForeignXmmFrame(output,ref pc,index,-8*(bank+18+(index-6)*2),true)){return false;}index++;}
+    }return true;
+}
+
+bool KrtForeignEntryPiece(KrtKroObject output,ref int32 pc,KrtForeignLocation location,int32 ordinal,int32 bank){
+    if(location==KrtForeignLocation.Gpr||location==KrtForeignLocation.IndirectGpr){return KrtForeignFrameRead(output,ref pc,bank+ordinal);}
+    if(location==KrtForeignLocation.Xmm){return KrtForeignFrameRead(output,ref pc,bank+6+ordinal);}return false;
+}
+
+bool KrtForeignEntryParameters(KrtKroObject output,ref int32 pc,KrtForeignCallPlan plan,KrtAstNode function_node,int32 frame,int32 bank,int32 result_displacement,int32 local_frame){
+    KrtAstNode declaration=function_node.declarations;int32 index=0;
+    while(index<plan.parameter_count){
+        if(declaration==null){return false;}KrtForeignParameter parameter=plan.parameters[index];
+        if(parameter.first_location==KrtForeignLocation.Stack||parameter.first_location==KrtForeignLocation.IndirectStack){
+            if(KrtForeignInline(parameter.shape)&&!parameter.indirect){
+                if(!KrtForeignAddress(output,ref pc,0,5,16+parameter.stack_offset)){return false;}
+            }else if(!KrtForeignMemory(output,ref pc,false,0,5,16+parameter.stack_offset)){return false;}
+        }else if(!KrtForeignEntryPiece(output,ref pc,parameter.first_location,parameter.first_register,bank)){return false;}
+        if(KrtForeignInline(parameter.shape)&&!parameter.indirect&&parameter.first_location!=KrtForeignLocation.Stack){
+            if(!KrtForeignAddress(output,ref pc,10,5,declaration.native_frame_offset-frame)||
+               !KrtForeignChunkStore(output,ref pc,0,parameter.shape.size>8?8:parameter.shape.size)){return false;}
+            if(parameter.second_location!=KrtForeignLocation.None&&
+               (!KrtForeignEntryPiece(output,ref pc,parameter.second_location,parameter.second_register,bank)||
+                !KrtForeignChunkStore(output,ref pc,8,parameter.shape.size-8))){return false;}
+            if(!KrtForeignMove(output,ref pc,0,10)){return false;}
+        }
+        if(index<local_frame&&!KrtKroNativeFrameStore(output,ref pc,index)){return false;}declaration=declaration.next;index++;
+    }
+    if(KrtForeignInline(plan.result.shape)){
+        if(plan.hidden_result){if(!KrtForeignFrameRead(output,ref pc,bank+plan.hidden_result_register)){return false;}}
+        else if(!KrtForeignAddress(output,ref pc,0,5,result_displacement)){return false;}
+        if(!KrtKroNativeFrameStore(output,ref pc,function_node.native_hidden_result_slot)){return false;}
+    }return true;
+}
+
+bool KrtForeignEntryReturn(KrtKroObject output,ref int32 pc,KrtForeignCallPlan plan,int32 bank){
+    if(KrtForeignInline(plan.result.shape)&&!plan.hidden_result){
+        if(!KrtForeignMove(output,ref pc,10,0)){return false;}
+        if(plan.abi==KrtForeignAbi.Windows&&plan.result.shape.kind==1&&plan.result.shape.size==16){
+            if(!KrtKroNativeCode(output,ref pc,0x026f0f41f3,5)){return false;}
+        }else{
+        // A mixed SSE/INTEGER result uses xmm0 and rax, irrespective of the
+        // eightbyte order. Complete SSE conversion before assigning rax.
+        if(plan.result.first_location==KrtForeignLocation.Xmm&&plan.result.second_location==KrtForeignLocation.Gpr){
+            if(!KrtForeignChunkLoad(output,ref pc,0,8)||!KrtForeignPieceToRegister(output,ref pc,plan.abi,plan.result.first_location,plan.result.first_register,true)||
+               !KrtForeignChunkLoad(output,ref pc,8,plan.result.shape.size-8)||!KrtForeignPieceToRegister(output,ref pc,plan.abi,plan.result.second_location,plan.result.second_register,true)){return false;}
+        }else{
+        if(plan.result.second_location!=KrtForeignLocation.None&&
+           (!KrtForeignChunkLoad(output,ref pc,8,plan.result.shape.size-8)||
+            !KrtForeignPieceToRegister(output,ref pc,plan.abi,plan.result.second_location,plan.result.second_register,true))){return false;}
+        if(!KrtForeignChunkLoad(output,ref pc,0,plan.result.shape.size>8?8:plan.result.shape.size)||
+           !KrtForeignPieceToRegister(output,ref pc,plan.abi,plan.result.first_location,plan.result.first_register,true)){return false;}
+        }
+        }
+    }else if(plan.result.shape.kind==2&&!KrtForeignXmmBits(output,ref pc,0,true)){return false;}
+    if(plan.abi==KrtForeignAbi.Windows){
+        if(!KrtForeignMemory(output,ref pc,false,7,5,-8*(bank+15))||!KrtForeignMemory(output,ref pc,false,6,5,-8*(bank+16))){return false;}
+        int32 index=6;while(index<16){if(!KrtForeignXmmFrame(output,ref pc,index,-8*(bank+18+(index-6)*2),false)){return false;}index++;}
+    }return KrtForeignMemory(output,ref pc,false,3,5,-8*(bank+39));
+}

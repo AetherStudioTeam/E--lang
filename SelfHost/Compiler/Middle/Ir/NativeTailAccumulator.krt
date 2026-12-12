@@ -1,0 +1,144 @@
+// Integer associative tail returns carry a hidden accumulator through the
+// existing frame. Reassociation is valid modulo the declared return precision;
+// narrower conversions, floating values, frame addresses and handlers decline
+// this optimization. Source names and argument values never affect eligibility.
+bool KrtNativeAssociativeTailOp(int32 op) {
+    return op == 4 || op == 6 || op == 9 || op == 10 || op == 11;
+}
+
+int32 KrtNativeTailPrecisionBits(int64 width) {
+    if(width>1000&&width<=1064){return (int32)(width-1000);}
+    if(width< -1000&&width>= -1064){return (int32)(-width-1000);}
+    if(width==1||width== -1){return 8;}
+    if(width==2||width== -2){return 16;}
+    if(width==4||width== -4){return 32;}
+    if(width==8||width== -8){return 64;}
+    return 0;
+}
+
+bool KrtNativeTailCastPreservesPrecision(int64 cast_width,int32 return_width) {
+    int32 bits=KrtNativeTailPrecisionBits(return_width);
+    return bits>0&&KrtNativeTailPrecisionBits(cast_width)>=bits;
+}
+
+int32 KrtNativeTailResultWidth(KrtAstNode function_node,KrtNativeModule module) {
+    if (function_node == null || !KrtNativeTailSafe(module,(int32)function_node.value,function_node.syntax_foreign_c)) { return 0; }
+    KrtAstNode result = KrtAstMake(KrtAstKind.Type,function_node.start,0);
+    if (!KrtNativeSignatureType(result,function_node,-1,module.ast,module.source) || result.native_float != 0 ||
+        result.native_wide || result.native_boolean || result.native_string || result.native_type != null ||
+        result.native_array || result.native_pointer_depth != 0 || result.native_function_pointer != null) { return 0; }
+    int32 width = KrtNativeValueWidth(result); delete result;
+    return width;
+}
+
+int32 KrtNativeAssociativeTailEnd(KrtNativeModule module,int32 function_index,int32 call,int32 last,int32 width,bool[] targets,ref int32 combine) {
+    combine = -1;
+    if (module.ops[call] != 19 || module.args[call] != function_index || module.extra[call] != module.parameter_counts[function_index]) { return -1; }
+    int32 index = call + 1;
+    while (index < last && !targets[index] && (module.ops[index] == 0 ||
+        (module.ops[index] == 28 && KrtNativeTailCastPreservesPrecision(module.args[index],width)))) { index = index + 1; }
+    if (index < last && !targets[index] && KrtNativeAssociativeTailOp(module.ops[index])) { combine = index; index = index + 1; }
+    while (index < last && !targets[index] && (module.ops[index] == 0 ||
+        (module.ops[index] == 28 && KrtNativeTailCastPreservesPrecision(module.args[index],width)))) { index = index + 1; }
+    if (combine < 0 || index >= last || targets[index] || module.ops[index] != 20 || module.extra[index] != 1) { return -1; }
+    return index;
+}
+
+bool KrtNativeAccumulateTailCalls(KrtNativeModule module) {
+    if (KrtDriverDebug) { return true; }
+    KrtNativeOptimizationState state = KrtNativeOptimizationTargets(module); if (state == null) { return false; }
+    int32[] operators = new int32[module.function_count]; int32[] widths = new int32[module.function_count];
+    int32[] depths = new int32[module.count]; int32[] queue = new int32[module.count];
+    int32 function_index = 0; KrtAstNode function_node = module.function_ast; bool changed = false;
+    while (function_index < module.function_count) {
+        int32 width = KrtNativeTailResultWidth(function_node,module);
+        int32 first = module.starts[function_index]; int32 last = function_index + 1 < module.function_count ? module.starts[function_index + 1] : module.count;
+        if (width != 0 && module.local_counts[function_index] < 16777215 && KrtKroNativeStackDepths(module,first,last,depths,queue)) {
+            int32 index = first;
+            while (index < last) {
+                int32 combine = -1;
+                int32 end = KrtNativeAssociativeTailEnd(module,function_index,index,last,width,state.targets,ref combine);
+                if (end >= 0 && depths[index] == module.parameter_counts[function_index] + 1) {
+                    int32 op = module.ops[combine];
+                    if (operators[function_index] == 0) { operators[function_index] = op; widths[function_index] = width; changed = true; }
+                }
+                index = index + 1;
+            }
+        }
+        function_index = function_index + 1; if (function_node != null) { function_node = function_node.next; }
+    }
+    delete depths; delete queue;
+    if (!changed) { delete state.targets; delete state; delete operators; delete widths; return true; }
+    int64 planned_count = module.count; function_index = 0;
+    while (function_index < module.function_count) {
+        int32 op = operators[function_index];
+        if (op != 0) {
+            planned_count = planned_count + 2;
+            int32 index = module.starts[function_index];
+            int32 last = function_index + 1 < module.function_count ? module.starts[function_index + 1] : module.count;
+            while (index < last) {
+                int32 combine = -1;
+                int32 end = KrtNativeAssociativeTailEnd(module,function_index,index,last,widths[function_index],state.targets,ref combine);
+                if (end >= 0 && module.ops[combine] == op) {
+                    planned_count = planned_count + module.parameter_counts[function_index] + 5 - (end - index + 1);
+                    index = end + 1;
+                } else {
+                    if (module.ops[index] == 20 && module.extra[index] == 1) { planned_count = planned_count + 3; }
+                    index = index + 1;
+                }
+            }
+        }
+        function_index = function_index + 1;
+    }
+    if (planned_count > 16777216) { delete state.targets; delete state; delete operators; delete widths; return true; }
+    KrtNativeModule rewritten = KrtNativeOptimizationBuffer();
+    int32[] starts = new int32[module.function_capacity]; int32[] mapping = new int32[module.count + 1];
+    function_index = 0;
+    while (function_index < module.function_count) {
+        int32 first = module.starts[function_index]; int32 last = function_index + 1 < module.function_count ? module.starts[function_index + 1] : module.count;
+        int32 op = operators[function_index]; int32 accumulator = module.local_counts[function_index]; starts[function_index] = rewritten.count;
+        rewritten.current_source_position = module.instruction_positions != null ? module.instruction_positions[first] : -1;
+        if (op != 0) {
+            if (KrtNativeEmit(rewritten,1,op == 6 ? 1 : (op == 9 ? -1 : 0),0) < 0 || KrtNativeEmit(rewritten,3,accumulator,0) < 0) { return false; }
+        }
+        int32 index = first;
+        while (index < last) {
+            mapping[index] = rewritten.count;
+            if (module.instruction_positions != null) { rewritten.current_source_position = module.instruction_positions[index]; }
+            int32 combine = -1;
+            int32 end = op != 0 ? KrtNativeAssociativeTailEnd(module,function_index,index,last,widths[function_index],state.targets,ref combine) : -1;
+            if (end >= 0 && module.ops[combine] == op) {
+                // Actuals are on the stack already. Reverse stores perform a
+                // parallel assignment and leave the earlier contribution.
+                int32 parameter = module.parameter_counts[function_index];
+                while (parameter > 0) { parameter = parameter - 1; if (KrtNativeEmit(rewritten,3,parameter,0) < 0) { return false; } }
+                if (KrtNativeEmit(rewritten,2,accumulator,0) < 0 || KrtNativeEmit(rewritten,op,0,0) < 0 ||
+                    KrtNativeEmit(rewritten,28,widths[function_index],0) < 0 || KrtNativeEmit(rewritten,3,accumulator,0) < 0 ||
+                    KrtNativeEmit(rewritten,17,first,0) < 0) { return false; }
+                while (index < end) { index = index + 1; mapping[index] = rewritten.count; }
+                index = end + 1;
+            } else {
+                if (op != 0 && module.ops[index] == 20 && module.extra[index] == 1) {
+                    if (KrtNativeEmit(rewritten,2,accumulator,0) < 0 || KrtNativeEmit(rewritten,op,0,0) < 0 ||
+                        KrtNativeEmit(rewritten,28,widths[function_index],0) < 0) { return false; }
+                }
+                if (KrtNativeEmit(rewritten,module.ops[index],module.args[index],module.extra[index]) < 0) { return false; }
+                index = index + 1;
+            }
+        }
+        function_index = function_index + 1;
+    }
+    mapping[module.count] = rewritten.count; int32 index = 0;
+    while (index < rewritten.count) {
+        if (rewritten.ops[index] == 17 || rewritten.ops[index] == 18 || rewritten.ops[index] == 50) { rewritten.args[index] = mapping[(int32)rewritten.args[index]]; }
+        if (rewritten.ops[index] == 18) { rewritten.extra[index] = mapping[(int32)rewritten.extra[index]]; }
+        index = index + 1;
+    }
+    function_index = 0;
+    while (function_index < module.function_count) { if (operators[function_index] != 0) { module.local_counts[function_index] = module.local_counts[function_index] + 1; } function_index = function_index + 1; }
+    delete module.ops; delete module.args; delete module.extra; delete module.starts; delete module.instruction_positions;
+    module.ops = rewritten.ops; module.args = rewritten.args; module.extra = rewritten.extra; module.instruction_positions = rewritten.instruction_positions;
+    module.starts = starts; module.count = rewritten.count; module.capacity = rewritten.capacity;
+    delete state.targets; delete state; delete operators; delete widths; delete mapping; delete rewritten;
+    return true;
+}

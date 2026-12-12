@@ -1,0 +1,62 @@
+{
+  "compiler_sha256": "dd7c5df6c233644dd302283bc180df3011b1766277736711cfbe79359be10af5",
+  "source_sha256": "b18eb894681becae225012ffdd6dbd15986a508306c88fb99f6389b5c2b65ff2",
+  "objects": [
+    {
+      "level": 0,
+      "hex_path": "legacy-o0.kro.hex",
+      "object_sha256": "4e7eac178d415e219aba0fa2eb159ae70d629da7f54562f6d1e2e6d7ceb32689",
+      "argv": [
+        "<abi3-compiler>",
+        "Legacy.krt",
+        "-O0",
+        "-c",
+        "-o",
+        "legacy-o0.kro"
+      ],
+      "exit": 0
+    },
+    {
+      "level": 1,
+      "hex_path": "legacy-o1.kro.hex",
+      "object_sha256": "b0b82f0220e6eadca181d6333205c9f5c650c255abcdfe9df4e769808620692f",
+      "argv": [
+        "<abi3-compiler>",
+        "Legacy.krt",
+        "-O1",
+        "-c",
+        "-o",
+        "legacy-o1.kro"
+      ],
+      "exit": 0
+    },
+    {
+      "level": 2,
+      "hex_path": "legacy-o2.kro.hex",
+      "object_sha256": "29f0aa98c74b3769cc518db96890225395bdbd034b75eed05262ed2b8d2082d7",
+      "argv": [
+        "<abi3-compiler>",
+        "Legacy.krt",
+        "-O2",
+        "-c",
+        "-o",
+        "legacy-o2.kro"
+      ],
+      "exit": 0
+    },
+    {
+      "level": 3,
+      "hex_path": "legacy-o3.kro.hex",
+      "object_sha256": "29f0aa98c74b3769cc518db96890225395bdbd034b75eed05262ed2b8d2082d7",
+      "argv": [
+        "<abi3-compiler>",
+        "Legacy.krt",
+        "-O3",
+        "-c",
+        "-o",
+        "legacy-o3.kro"
+      ],
+      "exit": 0
+    }
+  ]
+}

@@ -5,9 +5,9 @@ SelfHost 的模块接口由编译器写入 KRO。消费模块读取 KRO 内的�
 ## 独立编译
 
 ```sh
-SelfHost/bin/linux/KrtProject Provider.krt -c -o Provider.kro
-SelfHost/bin/linux/KrtProject Consumer.krt Provider.kro -c -o Consumer.kro
-SelfHost/bin/linux/KrtProject Provider.kro Consumer.kro -o program
+./SelfHost/RunNativeCompiler Provider.krt -c -o Provider.kro
+./SelfHost/RunNativeCompiler Consumer.krt Provider.kro -c -o Consumer.kro
+./SelfHost/RunNativeCompiler Provider.kro Consumer.kro -o program
 ```
 
 Consumer 可以直接 `using` Provider 导出的命名空间，使用公开类型、字段、构造函数、方法和泛型。普通公开函数体导出为 `extern` 声明。开放泛型保留模板体及其私有依赖；消费者为此前未出现的闭实例生成代码。
@@ -23,13 +23,17 @@ Consumer 可以直接 `using` Provider 导出的命名空间，使用公开类�
 |`_KRT_ABI2_MANIFEST`|原有 scalar/struct/callback 函数契约，保留原 ABI2 编码|
 |`_KRT_ABI3_MANIFEST`|命名对象 ABI 与弱实例函数契约|
 |`_KRT_ABI3_TYPES`|独立的类型布局、方法、继承、接口、枚举与可变全局变量契约|
-|`_KRT_MODULE3_METADATA`|声明接口、文件来源与开放模板|
+|`_KRT_ABI4_MANIFEST`|使用扩展对象契约的函数与实例记录|
+|`_KRT_ABI4_TYPES`|包含多基类布局和扩展方法信息的类型记录|
+|`_KRT_MODULE3_METADATA`|声明接口、文件来源与开放模板。ABI3 和 ABI4 沿用同一符号名|
+
+**升级提示**　托管运行时注册表的协议独立于上述模块记录。当前协议为 `9`，分配和回收必须使用同一组内存池大小。将旧协议的托管对象与新对象混合链接会报告 `E_RUNTIME_ABI`。请重编相关模块及其依赖。没有引入旧托管协议的 ABI2 结构体和兼容的 ABI3 主基类对象仍可参与链接。回归见 [test_language_completion.py](../../Test/SelfHost/test_language_completion.py) 和 [test_windows_host.py](../../Test/SelfHost/test_windows_host.py)。
 
 函数契约记录包括符号索引、定义标志、完整名义身份和完整 ABI 字节。定义标志为 `0`（引用）、`1`（强定义）或 ABI3 的 `5`（弱定义）。类型记录使用无符号索引 `0xffffffff` 和标志 `2`，允许一致的重复声明。
 
 直接 wide 数值参数、返回值和 `ref wide` 使用完整载荷及调用者分配的返回缓冲区，边界契约为 ABI3 并带 `KRTWIDE3` 物理约定。含此边界的 typed callback 形状版本为 `3`。普通 struct 中的 wide 字段及 `fn(Packet)->Packet` 的原 ABI2 编码保持兼容；旧的 wide 指针返回约定不能与新接口静默混用。
 
-Driver 在发布可执行文件前验证契约。带 KRO 引用的 `-c` 也验证全部布局和函数签名，允许尚未定义的外部函数。裸 ArkLink 同样检查 ABI2/3 契约。布局冲突报告 `E_ABI_LAYOUT`；坏记录和未知版本报告 `E_ABI_MANIFEST`、`E_ABI_VERSION`。失败不会替换已有输出。
+Driver 在发布可执行文件前验证契约。带 KRO 引用的 `-c` 也验证全部布局和函数签名，允许尚未定义的外部函数。独立调用 ArkLink 时同样检查 ABI2、ABI3、ABI4 及运行时协议。布局冲突报告 `E_ABI_LAYOUT`；坏记录和未知版本报告 `E_ABI_MANIFEST`、`E_ABI_VERSION`。失败不会替换已有输出。
 
 独立类型契约按完整声明名匹配，并在契约中记录实际种类。即使没有共同函数，同名 class、struct、interface 或 enum 的不一致声明也会被拒绝。强全局变量、guard 和初始化入口的重复定义或缺失定义报告 `E_ABI_SYMBOL`。
 
@@ -59,7 +63,7 @@ Driver 在发布可执行文件前验证契约。带 KRO 引用的 `-c` 也验�
 
 显式 `extern static` 声明通过稳定初始化入口 `_KRTL3$` 调用定义模块的初始化器。读取和写入字段前均保证初始化；调用保留活动表达式、参数寄存器、闭包环境和栈对齐。guard 地址本身不触发初始化调用。
 
-初始化使用共享状态、线程所有者和一次初始化 guard。递归读取同线程正在初始化的存储不会再次运行初始化器；其他线程等待初始化完成。异常路径重置状态并重新抛出原异常。模块本地完成 guard 提供已初始化的快速路径。VM 保留槽地址及对应的一次初始化语义。
+初始化使用共享状态、线程所有者和一次初始化 guard。递归读取同线程正在初始化的存储不会再次运行初始化器；其他线程等待初始化完成。异常路径重置状态并重新抛出原异常。模块本地完成 guard 提供已初始化的快速路径。
 
 只包含全局或静态标量声明的原生库模块，在全部初始化式均可安全求常量时直接写入 `.data`。字段 guard `_KRTJ3$` 为完成态；wide 载荷按 16 字节对齐。初始化别名 `_KRTL3$` 共享一个 3 字节的 `xor eax,eax; ret` 函数，对象没有 `main`、启动入口或运行期赋值。后续读取不会覆盖用户写入的数据。
 

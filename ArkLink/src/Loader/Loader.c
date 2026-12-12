@@ -1,3 +1,4 @@
+#include "ArkLink/HostFiles.h"
 #include "ArkLink/Loader.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -202,7 +203,7 @@ ArkLinkResult ark_loader_load_unit(ArkLinkContext* ctx, const char* path, const 
     if (strcmp(ext, ".kro") == 0) {
         result = ark_link_load_kro(path, &unit);
     } else if (strcmp(ext, ".obj") == 0 || strcmp(ext, ".o") == 0) {
-        FILE* magic_file = fopen(path, "rb");
+        FILE* magic_file = ark_file_open_utf8(path, "rb");
         if (magic_file) {
             unsigned char magic[4] = {0};
             size_t magic_read = fread(magic, 1, 4, magic_file);

@@ -36,6 +36,7 @@ typedef enum ArkSymbolType {
     ARK_SYM_NOTYPE,
     ARK_SYM_FUNC,
     ARK_SYM_OBJECT,
+    ARK_SYM_COMMON,
 } ArkSymbolType;
 
 typedef enum ArkRelocationType {
@@ -44,6 +45,8 @@ typedef enum ArkRelocationType {
     ARK_RELOC_PC32 = 3,
     ARK_RELOC_GOTPC32 = 4,
     ARK_RELOC_SECREL32 = 5,
+    ARK_RELOC_RVA32 = 6,
+    ARK_RELOC_SECTION16 = 7,
     /* AArch64 PC-relative kinds (shared values with the KRO writer) */
     ARK_RELOC_AARCH64_ADR_PREL_PG_HI21 = 0x40,
     ARK_RELOC_AARCH64_ADD_ABS_LO12_NC = 0x41,
@@ -89,6 +92,9 @@ typedef struct ArkSymbolDesc {
     uint8_t binding;
     uint8_t visibility;
     const char* import_module;
+    /* Nonzero for a tentative definition. value is zero, size is storage
+     * required, and section allocation is deferred until all units merge. */
+    uint32_t common_alignment;
 } ArkSymbolDesc;
 
 typedef struct ArkLinkSectionDesc {
@@ -139,6 +145,8 @@ typedef struct ArkLinkUnit {
 
     uint8_t* file_data;
     size_t file_size;
+    /* Internal origin tag; KRO serialization is unchanged. */
+    uint8_t native_object;
 } ArkLinkUnit;
 
 /** @brief Create a link unit for path, or return NULL on allocation failure. */

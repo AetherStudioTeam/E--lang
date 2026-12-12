@@ -522,8 +522,16 @@ static void allocate_temporary_registers(KROCodegenContext* ctx, KrtIRFunction* 
 static void plan_tail_register_updates(KROCodegenContext* ctx, KrtIRFunction* func);
 
 static void plan_function_storage(KROCodegenContext* ctx, KrtIRFunction* func) {
+    /* longjmp restores the registers saved on entry to the protected body.
+     * Writes to locals and parameters inside that body must survive a throw. */
+    bool returns_twice = false;
     for (KrtIRBasicBlock* block = func->entry_block; block; block = block->next) {
         for (KrtIRInst* inst = block->first_inst; inst; inst = inst->next) {
+            if (inst->opcode == KRT_IR_CALL && inst->operand_count > 0 &&
+                inst->operands[0].type == KRT_IR_VALUE_FUNCTION &&
+                strcmp(inst->operands[0].data.function_name, "__krt_setjmp") == 0) {
+                returns_twice = true;
+            }
             collect_local_storage(ctx, &inst->result);
             for (int i = 0; i < inst->operand_count; i++) {
                 collect_local_storage(ctx, &inst->operands[i]);
@@ -551,13 +559,13 @@ static void plan_function_storage(KROCodegenContext* ctx, KrtIRFunction* func) {
     record_function_temporaries(ctx, func);
     plan_tail_calls(ctx, func);
     for (int i = 0; i < ctx->current_param_count; i++) {
-        if (!ctx->arg_address_taken[i] && !func->params[i].is_array) {
+        if (!returns_twice && !ctx->arg_address_taken[i] && !func->params[i].is_array) {
             allocate_packed_field(ctx, func->params[i].type, &ctx->arg_packed[i]);
         }
     }
     for (int i = 0; i < ctx->local_var_count; i++) {
         KROLocalVar* var = &ctx->local_vars[i];
-        if (!var->address_taken) {
+        if (!returns_twice && !var->address_taken) {
             allocate_packed_field(ctx, var->type, &var->packed);
         }
         if (var->packed.bit_width) {

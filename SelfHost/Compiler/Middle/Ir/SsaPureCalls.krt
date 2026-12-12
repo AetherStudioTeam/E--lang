@@ -1,0 +1,175 @@
+// Integer calls are reusable only when their complete call graph is free of
+// memory and external effects. Recursive components are accepted by starting
+// optimistically and propagating impurity through reverse call edges.
+class KrtSsaPureInfo { public bool[] functions; }
+
+bool KrtSsaPureScalar(KrtSsaModule ssa,int32 value) {
+    return value >= 0 && value < ssa.count && ssa.results[value] &&
+        ssa.semantic_types[value] == 1 && ssa.semantic_widths[value] != 16 && ssa.semantic_widths[value] != -16;
+}
+
+bool KrtSsaPureIntegerOp(int32 op) {
+    return op == 1 || (op >= 4 && op <= 16) || op == 28 || op == 31;
+}
+
+KrtSsaPureInfo KrtSsaFindMemoryFreeFunctions(KrtSsaModule ssa) {
+    KrtSsaPureInfo info = new KrtSsaPureInfo(); info.functions = new bool[ssa.function_count];
+    int32[] heads = new int32[ssa.function_count]; int32[] queue = new int32[ssa.function_count];
+    int32 calls = 0; int32 value = 0;
+    while (value < ssa.count) { if (ssa.ops[value] == 19) { calls = calls + 1; } value = value + 1; }
+    int32[] callers = new int32[calls]; int32[] next = new int32[calls]; int32 edge = 0;
+    int32 function_index = 0;
+    while (function_index < ssa.function_count) { heads[function_index] = -1; function_index = function_index + 1; }
+    int32 queued = 0; function_index = 0; KrtAstNode function_ast=ssa.source.function_ast;
+    while (function_index < ssa.function_count) {
+        bool pure = !ssa.handlers[function_index] && ssa.source.aggregate_return_sizes[function_index] == 0 &&
+            (function_ast==null||!function_ast.syntax_foreign_c);
+        int32 parameter = 0;
+        while (parameter < ssa.source.parameter_counts[function_index]) {
+            if (!KrtSsaPureScalar(ssa,ssa.starts[function_index] + parameter)) { pure = false; }
+            parameter = parameter + 1;
+        }
+        value = ssa.starts[function_index]; bool returned = false;
+        while (value < ssa.ends[function_index]) {
+            int32 op = ssa.ops[value]; int32 operands = ssa.operand_counts[value];
+            if (op == 19) {
+                int64 callee = ssa.args[value];
+                if (callee < 0 || callee >= ssa.function_count || operands != ssa.source.parameter_counts[(int32)callee] ||
+                    ssa.source.aggregate_return_sizes[(int32)callee] != 0) { pure = false; }
+                else {
+                    callers[edge] = function_index; next[edge] = heads[(int32)callee]; heads[(int32)callee] = edge; edge = edge + 1;
+                }
+            } else if (op == 20) { returned = true; if (operands != 1) { pure = false; } }
+            else if (op == 18) { if (operands != 1) { pure = false; } }
+            else if (op != 0 && op != 17 && op != 100 && op != 101 && !KrtSsaPureIntegerOp(op)) { pure = false; }
+            if (op != 0 && op != 17) {
+                int32 operand = 0;
+                while (operand < operands) {
+                    if (!KrtSsaPureScalar(ssa,ssa.operands[ssa.operand_starts[value] + operand])) { pure = false; }
+                    operand = operand + 1;
+                }
+                if (ssa.results[value] && !KrtSsaPureScalar(ssa,value)) { pure = false; }
+            }
+            value = value + 1;
+        }
+        pure = pure && returned; info.functions[function_index] = pure;
+        if (!pure) { queue[queued] = function_index; queued = queued + 1; }
+        function_index = function_index + 1;
+        if(function_ast!=null){function_ast=function_ast.next;}
+    }
+    int32 cursor = 0;
+    while (cursor < queued) {
+        edge = heads[queue[cursor]];
+        while (edge >= 0) {
+            int32 caller = callers[edge];
+            if (info.functions[caller]) { info.functions[caller] = false; queue[queued] = caller; queued = queued + 1; }
+            edge = next[edge];
+        }
+        cursor = cursor + 1;
+    }
+    delete heads; delete queue; delete callers; delete next; return info;
+}
+
+bool KrtSsaPureExpression(KrtSsaModule ssa,int32 value,KrtSsaPureInfo info) {
+    int32 op = ssa.ops[value];
+    if (!KrtSsaPureScalar(ssa,value)) { return false; }
+    if (op == 19) {
+        int64 callee = ssa.args[value];
+        return callee >= 0 && callee < ssa.function_count && info.functions[(int32)callee];
+    }
+    return KrtSsaPureIntegerOp(op);
+}
+
+uint64 KrtSsaPureExpressionHash(KrtSsaModule ssa,int32 value) {
+    uint64 hash = 14695981039346656037;
+    hash = (hash ^ (uint64)ssa.ops[value]) * 1099511628211;
+    hash = (hash ^ (uint64)ssa.args[value]) * 1099511628211;
+    hash = (hash ^ (uint64)ssa.extra[value]) * 1099511628211;
+    hash = (hash ^ (uint64)ssa.semantic_types[value]) * 1099511628211;
+    hash = (hash ^ (uint64)ssa.semantic_widths[value]) * 1099511628211;
+    int32 index = 0;
+    while (index < ssa.operand_counts[value]) {
+        hash = (hash ^ (uint64)ssa.operands[ssa.operand_starts[value] + index]) * 1099511628211; index = index + 1;
+    }
+    return hash;
+}
+
+bool KrtSsaPureExpressionEqual(KrtSsaModule ssa,int32 first,int32 second) {
+    if (ssa.ops[first] != ssa.ops[second] || ssa.args[first] != ssa.args[second] || ssa.extra[first] != ssa.extra[second] ||
+        ssa.semantic_types[first] != ssa.semantic_types[second] || ssa.semantic_widths[first] != ssa.semantic_widths[second] ||
+        ssa.operand_counts[first] != ssa.operand_counts[second]) { return false; }
+    int32 index = 0;
+    while (index < ssa.operand_counts[first]) {
+        if (ssa.operands[ssa.operand_starts[first] + index] != ssa.operands[ssa.operand_starts[second] + index]) { return false; }
+        index = index + 1;
+    }
+    return true;
+}
+
+// Local value numbering never moves a call and preserves its first execution,
+// including traps and nontermination. Each replacement is dominated in the
+// same basic block; later users and phi edges are then rewritten to that value.
+bool KrtSsaEliminatePureCallsCore(KrtSsaModule ssa,int32[] replacements) {
+    if (ssa.semantic_types == null || ssa.semantic_widths == null || ssa.source.aggregate_return_sizes == null) { return true; }
+    KrtSsaPureInfo info = KrtSsaFindMemoryFreeFunctions(ssa);
+    int32[] aliases = new int32[ssa.count]; int32 value = 0;
+    while (value < ssa.count) { aliases[value] = value; value = value + 1; }
+    KrtSsaAliasTrivialPhis(ssa,aliases);
+    KrtSsaAffineInfo affine=KrtSsaAffineNew(ssa.count);
+    int32[] expressions = new int32[4096]; int32[] generations = new int32[4096];
+    int32 block = 0; int32 generation = 0;
+    while (block < ssa.block_count) {
+        generation = generation + 1;
+        int32 first = ssa.block_starts[block]; int32 last = ssa.block_ends[block];
+        if (last - first <= 2048) {
+            value = first;
+            while (value < last) {
+                int32 operand = 0;
+                while (operand < ssa.operand_counts[value]) {
+                    int32 position = ssa.operand_starts[value] + operand;
+                    ssa.operands[position] = KrtSsaCanonicalAlias(aliases,ssa.operands[position]); operand = operand + 1;
+                }
+                int32 op = ssa.ops[value];
+                if(op==28&&ssa.operand_counts[value]==1){
+                    int32 incoming=ssa.operands[ssa.operand_starts[value]];
+                    if(ssa.ops[incoming]==28&&ssa.args[value]==ssa.args[incoming]){aliases[value]=incoming;}
+                }
+                if(aliases[value]!=value){
+                    ssa.ops[value]=0;ssa.results[value]=false;ssa.operand_counts[value]=0;ssa.types[value]=0;ssa.widths[value]=0;
+                    value++;continue;
+                }
+                KrtSsaAffineDescribe(ssa,value,affine);
+                if (KrtSsaPureExpression(ssa,value,info)) {
+                    int32 slot = (int32)(KrtSsaAffineExpressionHash(ssa,value,affine) & 4095);
+                    while (generations[slot] == generation && !KrtSsaAffineExpressionEqual(ssa,value,expressions[slot],affine)) { slot = (slot + 1) & 4095; }
+                    if (generations[slot] == generation) {
+                        aliases[value] = expressions[slot]; ssa.ops[value] = 0; ssa.results[value] = false;
+                        ssa.operand_counts[value] = 0; ssa.types[value] = 0; ssa.widths[value] = 0;
+                    } else { expressions[slot] = value; generations[slot] = generation; }
+                } else if (op != 0 && op != 100 && op != 101) { generation = generation + 1; }
+                value = value + 1;
+            }
+        }
+        block = block + 1;
+    }
+    value = 0;
+    while (value < ssa.count) {
+        int32 operand = 0;
+        while (operand < ssa.operand_counts[value]) {
+            int32 position = ssa.operand_starts[value] + operand; ssa.operands[position] = KrtSsaCanonicalAlias(aliases,ssa.operands[position]); operand = operand + 1;
+        }
+        if(replacements!=null){replacements[value]=KrtSsaCanonicalAlias(aliases,value);}
+        ssa.uses[value] = 0; value = value + 1;
+    }
+    value = 0;
+    while (value < ssa.count) {
+        int32 operand = 0;
+        while (operand < ssa.operand_counts[value]) {
+            int32 incoming = ssa.operands[ssa.operand_starts[value] + operand]; ssa.uses[incoming] = ssa.uses[incoming] + 1; operand = operand + 1;
+        }
+        value = value + 1;
+    }
+    KrtSsaAffineDispose(affine);delete info.functions; delete info; delete aliases; delete expressions; delete generations; return true;
+}
+
+bool KrtSsaEliminatePureCalls(KrtSsaModule ssa) {return KrtSsaEliminatePureCallsCore(ssa,null);}

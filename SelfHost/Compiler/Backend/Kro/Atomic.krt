@@ -1,0 +1,6 @@
+// lock cmpxchg provides one sequentially consistent compare/exchange. Only
+// volatile scratch registers are touched; the prior value remains the result.
+bool KrtKroNativeAtomicCompareExchange(KrtKroObject output,ref int32 pc) {
+    return KrtKroNativeCode(output,ref pc,0x5f585a,3) &&
+        KrtKroNativeCode(output,ref pc,0x17b10f48f0,5) && KrtKroNativeByte(output,ref pc,80);
+}

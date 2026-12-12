@@ -1,0 +1,209 @@
+// Async iteration uses the ordinary task protocol around each cursor step.
+// The source body keeps the same persistent activation as a sync generator.
+bool KrtNativePrepareAsyncIterator(KrtAstNode unit,KrtNativeBinding binding) {
+    KrtNativeGeneratorPlan plan = new KrtNativeGeneratorPlan(); plan.factory = unit; plan.body = unit.left;
+    plan.asynchronous = true; plan.async_iterator = true;
+    plan.get_requirement = KrtNativeGeneratorContract(unit.native_type,"GetAsyncEnumerator",binding);
+    KrtAstNode result = KrtAstMake(KrtAstKind.Type,unit.start,0);
+    if (plan.get_requirement != null) {
+        plan.enumerable_type = unit.native_type;
+        if (!KrtNativeSignatureType(result,plan.get_requirement,-1,binding.module,binding.source) ||
+            result.native_type == null || result.native_type.value != 3 || result.native_array || result.native_pointer_depth != 0) {
+            return KrtNativeAsyncError(binding,unit);
+        }
+        plan.enumerator_type = result.native_type;
+    } else { plan.enumerator_type = unit.native_type; }
+    plan.move_future_requirement = KrtNativeGeneratorContract(plan.enumerator_type,"MoveNextAsync",binding);
+    plan.dispose_future_requirement = KrtNativeGeneratorContract(plan.enumerator_type,"DisposeAsync",binding);
+    plan.current_requirement = KrtNativeGeneratorContract(plan.enumerator_type,"Current",binding);
+    if (plan.move_future_requirement == null || plan.dispose_future_requirement == null || plan.current_requirement == null) {
+        return KrtNativeAsyncError(binding,unit);
+    }
+    if (!KrtNativeSignatureType(result,plan.move_future_requirement,-1,binding.module,binding.source) ||
+        result.native_type == null || result.native_type.value != 3 || result.native_array || result.native_pointer_depth != 0) {
+        return KrtNativeAsyncError(binding,unit);
+    }
+    plan.boolean_task_type = result.native_type;
+    if (!KrtNativeSignatureType(result,plan.dispose_future_requirement,-1,binding.module,binding.source) ||
+        result.native_type == null || result.native_type.value != 3 || result.native_array || result.native_pointer_depth != 0) {
+        return KrtNativeAsyncError(binding,unit);
+    }
+    plan.void_task_type = result.native_type;
+    plan.move_requirement = KrtNativeGeneratorContract(plan.boolean_task_type,"Resume",binding);
+    plan.dispose_requirement = KrtNativeGeneratorContract(plan.void_task_type,"Resume",binding);
+    KrtAstNode move_result = KrtNativeGeneratorContract(plan.boolean_task_type,"GetResult",binding);
+    KrtAstNode dispose_result = KrtNativeGeneratorContract(plan.void_task_type,"GetResult",binding);
+    if (plan.move_requirement == null || plan.dispose_requirement == null || move_result == null || dispose_result == null ||
+        !KrtNativeSignatureType(result,move_result,-1,binding.module,binding.source) || !result.native_boolean ||
+        !KrtNativeSignatureType(result,dispose_result,-1,binding.module,binding.source) || !KrtNativeVoidValue(result)) {
+        return KrtNativeAsyncError(binding,unit);
+    }
+    plan.element_type = KrtAstMake(KrtAstKind.Type,unit.start,0);
+    if (!KrtNativeSignatureType(plan.element_type,plan.current_requirement,-1,binding.module,binding.source) ||
+        KrtNativeVoidValue(plan.element_type) || !KrtNativeGeneratorValidateSource(unit.left,binding,true,false) ||
+        !KrtNativeAsyncValidateStorage(unit.left,binding)) { return KrtNativeAsyncError(binding,unit); }
+    plan.spill_capacity = KrtNativeAsyncSpillCapacity(unit.left)+32;
+    binding.generator = plan; unit.native_generator = plan; unit.native_generator_role = 1;
+    return true;
+}
+
+KrtNativeGeneratorPlan KrtNativeAsyncOperation(KrtNativeGeneratorPlan parent,KrtAstNode contract,KrtNativeBinding binding,bool disposing) {
+    KrtNativeGeneratorPlan plan = new KrtNativeGeneratorPlan(); plan.factory = parent.factory;
+    plan.asynchronous = true; plan.operation_parent = parent; plan.operation_dispose = disposing;
+    plan.enumerator_type = contract; plan.current_offset = 40; plan.object_size = 64;
+    plan.fault_value_offset = 48; plan.fault_type_offset = 56; plan.handler_slot = 3; plan.body_locals = 9;
+    plan.move_requirement = KrtNativeGeneratorContract(contract,"Resume",binding);
+    plan.current_requirement = KrtNativeGeneratorContract(contract,"GetResult",binding);
+    plan.dispose_requirement = KrtNativeGeneratorContract(contract,"Dispose",binding);
+    plan.completed_requirement = KrtNativeGeneratorContract(contract,"IsCompleted",binding);
+    plan.awaiter_requirement = KrtNativeGeneratorContract(contract,"GetAwaiter",binding);
+    if (plan.move_requirement == null || plan.current_requirement == null || plan.dispose_requirement == null ||
+        plan.completed_requirement == null || plan.awaiter_requirement == null) { return null; }
+    plan.element_type = KrtAstMake(KrtAstKind.Type,parent.factory.start,0);
+    if (!KrtNativeSignatureType(plan.element_type,plan.current_requirement,-1,binding.module,binding.source)) { return null; }
+    plan.cursor_type = KrtNativeGeneratorClass(contract,plan,binding,disposing ? 4 : 3);
+    plan.move_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.move_requirement,plan,binding,11);
+    plan.current_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.current_requirement,plan,binding,4);
+    plan.dispose_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.dispose_requirement,plan,binding,13);
+    plan.completed_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.completed_requirement,plan,binding,7);
+    plan.awaiter_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.awaiter_requirement,plan,binding,8);
+    plan.cursor_release = KrtNativeGeneratorMethod(plan.cursor_type,plan.dispose_requirement,plan,binding,14);
+    plan.dispose_future_requirement = KrtNativeGeneratorContract(contract,"DisposeAsync",binding);
+    if (plan.dispose_future_requirement == null) { return null; }
+    plan.dispose_future_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.dispose_future_requirement,plan,binding,15);
+    if (plan.move_method == null || plan.current_method == null || plan.dispose_method == null || plan.completed_method == null ||
+        plan.awaiter_method == null || plan.cursor_release == null || plan.dispose_future_method == null) { return null; }
+    if (parent.ready_operation == null) { parent.ready_operation = KrtNativeAsyncReadyOperation(parent,parent.void_task_type,binding); }
+    if (parent.ready_operation == null) { return null; } plan.ready_operation = parent.ready_operation;
+    plan.move_method.native_locals = 12; plan.dispose_method.native_locals = 2; plan.cursor_release.native_locals = 2;
+    plan.cursor_release.syntax_modifiers = 2; plan.cursor_release.native_static = true;
+    plan.cursor_release.name_start = plan.cursor_type.start; plan.cursor_release.name_length = 0;
+    return plan;
+}
+
+KrtNativeGeneratorPlan KrtNativeAsyncReadyOperation(KrtNativeGeneratorPlan parent,KrtAstNode contract,KrtNativeBinding binding) {
+    KrtNativeGeneratorPlan plan = new KrtNativeGeneratorPlan(); plan.factory = parent.factory; plan.asynchronous = true;
+    plan.enumerator_type = contract; plan.current_offset = 40; plan.object_size = 64; plan.fault_value_offset = 48; plan.fault_type_offset = 56;
+    plan.move_requirement = KrtNativeGeneratorContract(contract,"Resume",binding);
+    plan.current_requirement = KrtNativeGeneratorContract(contract,"GetResult",binding);
+    plan.dispose_requirement = KrtNativeGeneratorContract(contract,"Dispose",binding);
+    plan.completed_requirement = KrtNativeGeneratorContract(contract,"IsCompleted",binding);
+    plan.awaiter_requirement = KrtNativeGeneratorContract(contract,"GetAwaiter",binding);
+    plan.dispose_future_requirement = KrtNativeGeneratorContract(contract,"DisposeAsync",binding);
+    if (plan.move_requirement == null || plan.current_requirement == null || plan.dispose_requirement == null ||
+        plan.completed_requirement == null || plan.awaiter_requirement == null || plan.dispose_future_requirement == null) { return null; }
+    plan.element_type = KrtAstMake(KrtAstKind.Type,parent.factory.start,0);
+    if (!KrtNativeSignatureType(plan.element_type,plan.current_requirement,-1,binding.module,binding.source) ||
+        !KrtNativeVoidValue(plan.element_type)) { return null; }
+    plan.cursor_type = KrtNativeGeneratorClass(contract,plan,binding,5);
+    plan.move_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.move_requirement,plan,binding,18);
+    plan.current_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.current_requirement,plan,binding,4);
+    plan.dispose_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.dispose_requirement,plan,binding,13);
+    plan.completed_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.completed_requirement,plan,binding,7);
+    plan.awaiter_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.awaiter_requirement,plan,binding,8);
+    plan.dispose_future_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.dispose_future_requirement,plan,binding,17);
+    plan.cursor_release = KrtNativeGeneratorMethod(plan.cursor_type,plan.dispose_requirement,plan,binding,14);
+    if (plan.move_method == null || plan.current_method == null || plan.dispose_method == null || plan.completed_method == null ||
+        plan.awaiter_method == null || plan.dispose_future_method == null || plan.cursor_release == null) { return null; }
+    plan.cursor_release.syntax_modifiers = 2; plan.cursor_release.native_static = true;
+    plan.cursor_release.name_start = plan.cursor_type.start; plan.cursor_release.name_length = 0; return plan;
+}
+
+bool KrtNativeFinishAsyncTaskDisposal(KrtNativeGeneratorPlan plan,KrtNativeBinding binding) {
+    KrtAstNode resume = KrtNativeGeneratorContract(plan.void_task_type,"Resume",binding);
+    if (resume == null) { return KrtNativeAsyncError(binding,plan.factory); }
+    plan.async_cleanup_method = KrtNativeGeneratorMethod(plan.cursor_type,resume,plan,binding,16);
+    if (plan.async_cleanup_method == null) { return false; }
+    plan.async_cleanup_method.name_start = plan.cursor_type.start; plan.async_cleanup_method.name_length = 0;
+    plan.async_cleanup_method.syntax_modifiers = 2; plan.async_cleanup_method.native_static = true;
+    plan.async_cleanup_method.native_locals = plan.body_locals+2;
+    plan.dispose_operation = KrtNativeAsyncOperation(plan,plan.void_task_type,binding,true);
+    plan.dispose_future_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.dispose_future_requirement,plan,binding,10);
+    return plan.dispose_operation != null && plan.dispose_future_method != null;
+}
+
+bool KrtNativeFinishAsyncIterator(KrtNativeGeneratorPlan plan,KrtNativeBinding binding) {
+    plan.move_method.syntax_modifiers = 2; plan.move_method.native_static = true;
+    plan.move_method.name_start = plan.cursor_type.start; plan.move_method.name_length = 0;
+    plan.dispose_method.syntax_modifiers = 2; plan.dispose_method.native_static = true;
+    plan.dispose_method.name_start = plan.cursor_type.start; plan.dispose_method.name_length = 0;
+    plan.move_operation = KrtNativeAsyncOperation(plan,plan.boolean_task_type,binding,false);
+    plan.dispose_operation = KrtNativeAsyncOperation(plan,plan.void_task_type,binding,true);
+    if (plan.move_operation == null || plan.dispose_operation == null) { return false; }
+    plan.move_future_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.move_future_requirement,plan,binding,9);
+    plan.dispose_future_method = KrtNativeGeneratorMethod(plan.cursor_type,plan.dispose_future_requirement,plan,binding,10);
+    if (plan.move_future_method == null || plan.dispose_future_method == null) { return false; }
+    plan.move_future_method.native_locals = 2; plan.dispose_future_method.native_locals = 2;
+    return true;
+}
+
+KrtAstNode KrtNativeAsyncIteratorAwait(KrtAstNode call,KrtAstNode site,KrtNativeBinding binding) {
+    KrtAstNode waiting = KrtAstMake(KrtAstKind.Await,site.start,0); waiting.left = call;
+    return KrtNativeBindAwait(waiting,binding) ? waiting : null;
+}
+
+bool KrtNativeBindAsyncForeach(KrtAstNode statement,KrtNativeBinding binding) {
+    if (!KrtNativeBindExpression(statement.right,binding) || !KrtNativeIteratorNominal(statement.right)) { return KrtNativeAsyncError(binding,statement); }
+    KrtAstNode name = KrtNativeIteratorMethodName(statement.right.native_type,"GetAsyncEnumerator",binding,true);
+    if (name == null) { return KrtNativeAsyncError(binding,statement); }
+    KrtAstNode collection = KrtNativeIteratorLocal(statement.right,binding,true); if (collection == null) { return false; }
+    KrtAstNode factory = KrtNativeIteratorCall(KrtNativeIteratorRead(collection),name,statement,binding);
+    if (factory == null || !KrtNativeIteratorNominal(factory)) { return KrtNativeAsyncError(binding,statement); }
+    KrtAstNode enumerator = KrtNativeIteratorLocal(factory,binding,false); if (enumerator == null) { return false; }
+    KrtAstNode move = KrtNativeAsyncCall(KrtNativeIteratorRead(enumerator),"MoveNextAsync",statement,binding,true);
+    if (move == null) { return false; } move = KrtNativeAsyncIteratorAwait(move,statement,binding);
+    if (move == null || !move.native_boolean || move.native_array || move.native_pointer_depth != 0) { return KrtNativeAsyncError(binding,statement); }
+    KrtAstNode current = null; KrtAstNode current_name = KrtNativeIteratorFieldName(enumerator.native_type,"Current",binding);
+    if (current_name != null) {
+        current = KrtAstMake(KrtAstKind.Member,statement.start,0); current.left = KrtNativeIteratorRead(enumerator);
+        current.name_start = current_name.name_start; current.name_length = current_name.name_length;
+        if (!KrtNativeBindExpression(current,binding) || current.native_static) { return KrtNativeAsyncError(binding,statement); }
+    } else { current = KrtNativeAsyncCall(KrtNativeIteratorRead(enumerator),"Current",statement,binding,true); }
+    KrtAstNode dispose = KrtNativeAsyncCall(KrtNativeIteratorRead(enumerator),"DisposeAsync",statement,binding,true);
+    if (current == null || KrtNativeVoidValue(current) || dispose == null) { return KrtNativeAsyncError(binding,statement); }
+    dispose = KrtNativeAsyncIteratorAwait(dispose,statement,binding);
+    if (dispose == null || !KrtNativeVoidValue(dispose)) { return KrtNativeAsyncError(binding,statement); }
+    KrtAstNode original = statement.left; KrtAstNode variable = KrtAstMake(KrtAstKind.Variable,original.start,original.length);
+    variable.name_start = original.name_start; variable.name_length = original.name_length;
+    variable.type_start = original.type_start; variable.type_length = original.type_length; variable.syntax_type = original.syntax_type;
+    variable.native_scope = original.native_scope; variable.native_context = original.native_context; variable.native_using_scope = original.native_using_scope;
+    variable.syntax_modifiers = original.syntax_modifiers; variable.native_readonly = original.native_readonly; variable.left = current;
+    if (!KrtNativeAnnotateType(variable,binding.module,binding.source,variable.type_start,variable.type_length)) { return false; }
+    if (KrtNativeIsInferredType(variable,binding.source)) { KrtNativeCopyType(variable,current); }
+    if (!KrtNativeCheckValueAccess(variable,binding) || !KrtNativeCompatibleValue(variable,current) || !KrtNativeBindAggregateFrame(variable,binding)) { return KrtNativeAsyncError(binding,statement); }
+    variable.local_slot = binding.slots; binding.slots = binding.slots+1; variable.native_stack_borrow = current.native_stack_borrow;
+    KrtAstNode iteration = KrtNativeIteratorBlock(variable,statement); variable.next = statement.body; iteration.child_count = 2;
+    variable.native_lexical_block = iteration;
+    KrtNativeName saved = binding.names; binding.depth = binding.depth+1;
+    bool valid = KrtNativeAddName(binding,variable,variable.local_slot,false) && KrtNativeBindBlock(statement.body,binding);
+    binding.names = saved; binding.depth = binding.depth-1; if (!valid) { return false; }
+    KrtAstNode loop = KrtAstMake(KrtAstKind.While,statement.start,0); loop.left = move; loop.right = iteration;
+    KrtAstNode cleanup_statement = KrtAstMake(KrtAstKind.Expression,statement.start,0); cleanup_statement.left = dispose;
+    KrtAstNode boxed = null;
+    if (enumerator.native_type.value == 3 || enumerator.native_type.value == 5) {
+        KrtAstNode probe = KrtAstMake(KrtAstKind.Call,statement.start,0); probe.left = KrtNativeIteratorRead(enumerator); probe.op = 248;
+        probe.native_boolean = true; probe.native_width = 1; probe.native_storage_size = 1;
+        boxed = KrtNativeIteratorLocal(probe,binding,false); if (boxed == null) { return false; }
+    }
+    KrtAstNode cleanup = KrtNativeIteratorBlock(cleanup_statement,statement);
+    if (boxed != null) {
+        KrtAstNode release = KrtAstMake(KrtAstKind.Call,statement.start,0); release.op = 249;
+        release.left = KrtNativeIteratorRead(enumerator); release.right = KrtNativeIteratorRead(boxed);
+        KrtAstNode released = KrtAstMake(KrtAstKind.Expression,statement.start,0); released.left = release;
+        KrtAstNode cleanup_guard = KrtAstMake(KrtAstKind.Try,statement.start,0);
+        cleanup_guard.left = cleanup; cleanup_guard.alternate = KrtNativeIteratorBlock(released,statement);
+        cleanup_guard.local_slot = binding.slots; cleanup_guard.native_size = binding.slots+6; binding.slots = binding.slots+12;
+        cleanup = KrtNativeIteratorBlock(cleanup_guard,statement);
+    }
+    KrtAstNode guarded = KrtAstMake(KrtAstKind.Try,statement.start,0);
+    guarded.left = KrtNativeIteratorBlock(loop,statement); guarded.alternate = cleanup;
+    guarded.local_slot = binding.slots; guarded.native_size = binding.slots+6; binding.slots = binding.slots+12;
+    KrtAstNode active = KrtNativeIteratorBlock(guarded,statement);
+    if (boxed != null) { boxed.next = active; active = KrtNativeIteratorBlock(boxed,statement); active.child_count = 2; }
+    active = KrtNativeIteratorPresent(enumerator,active,statement);
+    enumerator.next = active;
+    KrtAstNode factory_body = KrtNativeIteratorBlock(enumerator,statement); factory_body.child_count = 2;
+    factory_body = KrtNativeIteratorPresent(collection,factory_body,statement); collection.next = factory_body;
+    statement.native_target = KrtNativeIteratorBlock(collection,statement); statement.native_target.child_count = 2;
+    return true;
+}

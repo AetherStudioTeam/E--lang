@@ -1,0 +1,22 @@
+// The parser, synthetic signatures and instantiated methods share growable
+// parameter storage. The encoded IR budget also bounds malformed input.
+bool KrtAstReserveParameters(KrtAstNode node,int32 required){
+    if(node==null||required<0||required>16777216){return false;}
+    if(required<=node.parameter_capacity){return true;}
+    int32 capacity=node.parameter_capacity>0?node.parameter_capacity:8;
+    while(capacity<required||capacity<node.parameter_count){if(capacity>8388608){capacity=16777216;}else{capacity*=2;}}
+    int64[] names=new int64[capacity];int64[] lengths=new int64[capacity];
+    int64[] types=new int64[capacity];int64[] type_lengths=new int64[capacity];bool[] refs=new bool[capacity];
+    int32 index=0;while(index<node.parameter_count){
+        if(node.parameter_starts!=null){names[index]=node.parameter_starts[index];}
+        if(node.parameter_lengths!=null){lengths[index]=node.parameter_lengths[index];}
+        if(node.parameter_type_starts!=null){types[index]=node.parameter_type_starts[index];}
+        if(node.parameter_type_lengths!=null){type_lengths[index]=node.parameter_type_lengths[index];}
+        if(node.parameter_refs!=null){refs[index]=node.parameter_refs[index];}index++;
+    }
+    if(node.parameter_storage_owned){delete node.parameter_starts;delete node.parameter_lengths;delete node.parameter_type_starts;delete node.parameter_type_lengths;delete node.parameter_refs;}
+    // Borrowed synthetic signatures clone on growth; their prior arrays remain
+    // owned by the declaration from which the signature was formed.
+    node.parameter_starts=names;node.parameter_lengths=lengths;node.parameter_type_starts=types;
+    node.parameter_type_lengths=type_lengths;node.parameter_refs=refs;node.parameter_capacity=capacity;node.parameter_storage_owned=true;return true;
+}

@@ -14,9 +14,7 @@ typedef struct ArkResolverSymbol {
     const char* name;
     ArkSymbolBinding binding;
     ArkSymbolVisibility visibility;
-    /* Section indexes are 1-based; zero means undefined.  This is the single
-     * source of truth for a symbol's section; there is no separate section
-     * pointer that could drift out of sync. */
+    /* Zero-based backend section index, valid only for defined symbols. */
     uint32_t section_index;
     int defined;
     uint64_t value;
@@ -26,6 +24,8 @@ typedef struct ArkResolverSymbol {
     const char* import_module;
     uint32_t iat_entry_rva;
     uint8_t type;
+    uint32_t common_alignment;
+    uint8_t native_object;
     /* The resolver table owns (and frees) the name when set. */
     int name_owned;
 } ArkResolverSymbol;

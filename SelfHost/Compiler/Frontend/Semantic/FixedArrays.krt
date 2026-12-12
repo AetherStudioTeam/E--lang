@@ -1,0 +1,65 @@
+// A sized declarator owns inline element bytes. Fields and locals use the
+// same shape; neither has a dynamic-array pointer or allocation header.
+bool KrtNativeDescribeFixedArray(KrtAstNode node,int64 count) {
+    if(KrtNativeVoidValue(node)){return false;}
+    KrtNativeDescribeAggregate(node);
+    int32 stride=KrtNativeValueStorage(node);int32 alignment=KrtNativeValueAlignment(node);
+    if(count<=0||count>16777216||stride<=0||count>16777216/stride||alignment<=0){return false;}
+    KrtAstNode element=KrtAstMake(KrtAstKind.Type,node.start,0);KrtNativeCopyType(element,node);
+    if(!KrtNativeApplyTypeLayer(node,true)){return false;}
+    node.native_element_type=element;node.native_fixed_length=(int32)count;
+    node.native_stride=stride;node.native_base_width=stride;
+    node.native_storage_size=stride*(int32)count;node.native_alignment=alignment;
+    return true;
+}
+
+bool KrtNativeFoldFixedArrayConstants(KrtAstNode node,KrtNativeBinding binding,int32 depth) {
+    if(node==null){return true;}if(depth>=64){return false;}
+    if(node.kind==KrtAstKind.Identifier&&node.native_variable!=null){
+        KrtAstNode declaration=node.native_variable;
+        if((declaration.syntax_modifiers&32)==0||declaration.left==null){return false;}
+        KrtAstNode value=KrtNativeCloneAst(declaration.left,binding.unit,false);
+        if(!KrtNativeBindExpression(value,binding)||!KrtNativeFoldFixedArrayConstants(value,binding,depth+1)){return false;}
+        int64 count=0;if(!KrtNativeConstantCount(value,binding.source,ref count)){return false;}
+        node.kind=KrtAstKind.Integer;node.value=count;node.left=null;node.native_readonly=true;return true;
+    }
+    return KrtNativeFoldFixedArrayConstants(node.left,binding,depth+1)&&
+        KrtNativeFoldFixedArrayConstants(node.right,binding,depth+1)&&
+        KrtNativeFoldFixedArrayConstants(node.alternate,binding,depth+1);
+}
+
+bool KrtNativeFixedArrayCount(KrtAstNode node,KrtNativeBinding binding,ref int64 count) {
+    if(node.syntax_array_size==null){return false;}
+    node.syntax_array_size=KrtNativeCloneAst(node.syntax_array_size,binding.unit,false);
+    if(!KrtNativeBindExpression(node.syntax_array_size,binding)){return false;}
+    KrtAstNode size=node.syntax_array_size;
+    return !KrtNativeInlineValue(size)&&KrtNativeSemanticStride(size)==0&&size.native_type==null&&
+        size.native_float==0&&!KrtNativeVoidValue(size)&&KrtNativeFoldFixedArrayConstants(size,binding,0)&&
+        KrtNativeConstantCount(size,binding.source,ref count)&&count>0;
+}
+
+bool KrtNativeBindFixedArrayDeclaration(KrtAstNode node,KrtNativeBinding binding) {
+    int64 count=0;
+    if(!KrtNativeFixedArrayCount(node,binding,ref count)||!KrtNativeDescribeFixedArray(node,count)){
+        return KrtNativeBindingError(binding,node.syntax_array_size);
+    }
+    return true;
+}
+
+bool KrtNativeFinishFixedArrayLiteral(KrtAstNode node,KrtAstNode expected,KrtNativeBinding binding) {
+    // Short initializers zero the remaining inline elements. Evaluation still
+    // occurs once in source order, including self-assignment through a literal.
+    if(node.child_count>expected.native_fixed_length){return KrtNativeBindingError(binding,node);}
+    bool borrowed=node.native_stack_borrow;KrtNativeCopyType(node,expected);
+    node.native_stack_borrow=borrowed;
+    return KrtNativeBindAggregateFrame(node,binding);
+}
+
+bool KrtNativeInferFixedArrayDeclaration(KrtAstNode node,KrtNativeBinding binding) {
+    KrtAstNode value=node.left;
+    if(value==null||!value.native_array||value.native_element_type==null){return KrtNativeBindingError(binding,node);}
+    KrtAstNode element=KrtNativeArrayElement(value);KrtNativeCopyType(node,element);
+    if(!KrtNativeBindFixedArrayDeclaration(node,binding)){return false;}
+    if(value.kind==KrtAstKind.ArrayLiteral){return KrtNativeFinishFixedArrayLiteral(value,node,binding);}
+    return true;
+}

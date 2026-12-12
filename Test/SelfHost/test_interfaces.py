@@ -12,6 +12,7 @@ class NativeInterfaceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory(prefix='krt-interfaces-')
+        cls.addClassCleanup(cls.directory.cleanup)
         cls.build = Bootstrap(Path(cls.directory.name))
         cls.compiler = (Path(os.environ['SELFHOST_COMPILER']).resolve()
                         if 'SELFHOST_COMPILER' in os.environ else cls.build.seed())
@@ -182,11 +183,8 @@ foreach(Item item in items){sum+=item.Get();delete item;}delete items;return sum
             'array-covariance': 'interface I{}class A:I{}int32 main(){A[] a=new A[1];I[] i=a;return 0;}',
             'interface-new': 'interface I{}int32 main(){I i=new I();return 0;}',
             'interface-field': 'interface I{int32 value;}int32 main(){return 0;}',
-            'default-body': 'interface I{int32 f(){return 1;}}int32 main(){return 0;}',
-            'empty-default-body': 'interface I{void f(){}}int32 main(){return 0;}',
             'interface-constructor': 'interface I{public function I(){}}int32 main(){return 0;}',
             'interface-static': 'interface I{static int32 f();}int32 main(){return 0;}',
-            'interface-generic-method': 'interface I{T f<T>(T x);}int32 main(){return 0;}',
             'duplicate-contract': 'interface I{int32 f();int32 f();}int32 main(){return 0;}',
             'conflicting-inherited-contract': 'interface I{int32 f();}interface J{int64 f();}interface Both:I,J{}int32 main(){return 0;}',
             'conflicting-class-contract': 'interface I{int32 f();}interface J{int64 f();}abstract class Both:I,J{}int32 main(){return 0;}',

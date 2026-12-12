@@ -8,6 +8,11 @@ import subprocess
 import sys
 import time
 
+if __package__:
+    from .MiniOSPaths import guest_source_path
+else:
+    from MiniOSPaths import guest_source_path
+
 FIXTURES = Path(__file__).resolve().parent / "minios"
 
 def sha(path):
@@ -19,7 +24,8 @@ def main():
     for name in ("kernel", "mkinitrd", "krtc", "arklink", "minios", "sdk-build", "work"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--source", type=Path)
-    p.add_argument("--source-root", type=Path, help="Frozen root containing original SelfHost sources; identical absolute guest paths")
+    p.add_argument("--source-root", type=Path, help="Frozen root containing original SelfHost sources")
+    p.add_argument("--guest-source-root", type=Path, help="MiniOS path selected when building the cross-compiled KRO")
     p.add_argument("--stage2-kro", type=Path)
     p.add_argument("--qemu", default="qemu-system-x86_64")
     p.add_argument("--accel", choices=("kvm", "tcg"), default="kvm")
@@ -32,6 +38,8 @@ def main():
         p.error("bootstrap requires --source or --source-root, and --stage2-kro")
     if args.source and args.source_root:
         p.error("choose source or source-root, not both")
+    if args.guest_source_root and not args.source_root:
+        p.error("--guest-source-root requires --source-root")
     work = args.work
     work.mkdir(parents=True, exist_ok=False)
     report = {"status": "running", "mode": args.mode, "commands": [], "inputs": {}}
@@ -61,12 +69,12 @@ def main():
                     raise RuntimeError("No original SelfHost sources under source-root")
             else:
                 bootstrap_inputs = [("Compiler-verified-input.krt", args.source.resolve())]
-            for _, path in bootstrap_inputs:
-                if not str(path).startswith("/home/") or any(len(part.encode()) > 31 for part in path.parts[1:]):
-                    raise RuntimeError("Use a frozen /home source path with components <=31 bytes for exact guest identity")
+            guest_paths = [guest_source_path(args.guest_source_root / name if args.guest_source_root else path)
+                           for name, path in bootstrap_inputs]
+            report["guest_sources"] = [str(path) for path in guest_paths]
             header = work / "bootstrap-inputs.h"
             header.write_text("#define KRT_BOOTSTRAP_INPUTS 1\nstatic const char *krt_bootstrap_sources[]={" +
-                ",".join(json.dumps(str(path)) for _, path in bootstrap_inputs) + ",0};\n" +
+                ",".join(json.dumps(str(path)) for path in guest_paths) + ",0};\n" +
                 "static const char *krt_bootstrap_packed[]={" +
                 ",".join(json.dumps("/src/" + name) for name, _ in bootstrap_inputs) + ",0};\n")
         compiler_options = ["-include", str(work / "bootstrap-inputs.h")] if bootstrap_inputs else []
@@ -79,7 +87,9 @@ def main():
              "-T", args.minios / "sdk/user.ld", "-o", binary,
              args.sdk_build / "sdk/crt0.o", obj, args.sdk_build / "sdk/libminios.a"], "init-link.log")
         packs = [f"init={binary}", f"krtc={args.krtc}", f"ArkLink={args.arklink}"]
-        fixtures = ["answer.krt", "bad.krt"] if args.mode == "smoke" else (["bad-name.krt", "bad-type.krt", "bad-parse.krt"] if args.mode == "bootstrap" else [])
+        fixtures = {"smoke": ["answer.krt", "argv.krt", "bad.krt"],
+                    "bootstrap": ["bad-name.krt", "bad-type.krt", "bad-parse.krt"],
+                    "runtime": []}[args.mode]
         for name in fixtures:
             path = FIXTURES / name
             report["inputs"][str(path)] = sha(path)
@@ -109,7 +119,9 @@ def main():
         report["seconds"] = time.monotonic() - start
         report["qemu_returncode"] = proc.returncode
         text = serial.read_text(errors="replace") if serial.exists() else ""
-        expected = ["PORT-SMOKE-PASS", "minios-answer: 42"] if args.mode == "smoke" else (["BOOTSTRAP-RAW-BYTES-PASS", "BOOTSTRAP-DIAGNOSTICS-PASS"] if args.mode == "bootstrap" else ["SYS-RUNTIME-PASS", "minios-answer: 42"])
+        expected = {"smoke": ["PORT-SMOKE-PASS", "PORT-ARGV-PASS", "minios-answer: 42"],
+                    "bootstrap": ["BOOTSTRAP-RAW-BYTES-PASS", "BOOTSTRAP-DIAGNOSTICS-PASS"],
+                    "runtime": ["SYS-RUNTIME-PASS", "MMAP-PRIVATE-FIXED-SHARED-PASS", "minios-answer: 42"]}[args.mode]
         report["expected_markers"] = {marker: marker in text for marker in expected}
         report["inputs_unchanged"] = all(sha(Path(path)) == value for path, value in report["inputs"].items())
         report["status"] = "passed" if proc.returncode == 1 and all(report["expected_markers"].values()) and report["inputs_unchanged"] else "failed"

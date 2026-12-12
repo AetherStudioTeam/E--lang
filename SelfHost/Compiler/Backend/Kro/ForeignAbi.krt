@@ -1,0 +1,202 @@
+// Physical C ABI classification. Kairote's internal ABI remains separate.
+// SysV rules: https://gitlab.com/x86-psABIs/x86-64-ABI
+// Win64 rules: https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention
+enum KrtForeignAbi { SystemV = 0, Windows = 1 }
+
+enum KrtForeignClass { Empty = 0, Integer = 1, Sse = 2, Memory = 3 }
+
+enum KrtForeignLocation { None = 0, Gpr = 1, Xmm = 2, Stack = 3, IndirectGpr = 4, IndirectStack = 5 }
+
+class KrtForeignShape {
+    // 0 void, 1 integer, 2 floating point, 3 inline aggregate, 4 pointer.
+    public int32 kind;
+    public int32 size;
+    public int32 alignment;
+    public bool ok;
+    public KrtForeignField fields;
+}
+
+class KrtForeignField {
+    public int32 offset;
+    public KrtForeignShape shape;
+    public KrtForeignField next;
+}
+
+class KrtForeignParameter {
+    public KrtForeignShape shape;
+    public KrtForeignClass first;
+    public KrtForeignClass second;
+    public KrtForeignLocation first_location;
+    public KrtForeignLocation second_location;
+    // Indices are physical integer or XMM register ordinals, not x86 numbers.
+    public int32 first_register;
+    public int32 second_register;
+    public int32 stack_offset;
+    public int32 copy_offset;
+    public bool indirect;
+    public bool duplicate_float;
+}
+
+class KrtForeignCallPlan {
+    public KrtForeignAbi abi;
+    public bool ok;
+    public bool variadic;
+    public int32 parameter_count;
+    public KrtForeignParameter[] parameters;
+    public KrtForeignParameter result;
+    public int32 integer_registers;
+    public int32 vector_registers;
+    // Includes Win64 shadow area and any caller-owned aggregate copies.
+    public int32 stack_size;
+    public int32 shadow_size;
+    public bool hidden_result;
+    public int32 hidden_result_register;
+}
+
+KrtForeignShape KrtForeignScalar(int32 kind,int32 size,int32 alignment) {
+    KrtForeignShape shape=new KrtForeignShape();shape.kind=kind;shape.size=size;shape.alignment=alignment;
+    shape.ok=kind>=0&&kind<=4&&size>=0&&alignment>0&&(alignment&(alignment-1))==0;
+    if(kind==0){shape.ok=shape.ok&&size==0;}
+    if(kind==1){shape.ok=shape.ok&&(size==1||size==2||size==4||size==8||size==16);}
+    if(kind==2){shape.ok=shape.ok&&(size==4||size==8);}
+    if(kind==4){shape.ok=shape.ok&&size==8;}
+    return shape;
+}
+
+void KrtForeignAddField(KrtForeignShape aggregate,int32 offset,KrtForeignShape field) {
+    if(aggregate==null||field==null){return;}
+    KrtForeignField record=new KrtForeignField();record.offset=offset;record.shape=field;
+    if(aggregate.fields==null){aggregate.fields=record;}
+    else{KrtForeignField tail=aggregate.fields;while(tail.next!=null){tail=tail.next;}tail.next=record;}
+    if(aggregate.kind!=3||!field.ok||offset<0||field.size>aggregate.size||offset>aggregate.size-field.size){aggregate.ok=false;}
+}
+
+KrtForeignShape KrtForeignShapeFromType(KrtAstNode type,int32 depth) {
+    if(type==null||depth>128){KrtForeignShape invalid=KrtForeignScalar(0,0,1);invalid.ok=false;return invalid;}
+    if(KrtNativeVoidValue(type)){return KrtForeignScalar(0,0,1);}
+    if(type.native_function_pointer!=null){KrtForeignShape invalid=KrtForeignScalar(0,0,1);invalid.ok=false;return invalid;}
+    if(type.native_ref){return KrtForeignScalar(4,8,8);}
+    if(type.native_fixed_length>0){
+        KrtForeignShape element=KrtForeignShapeFromType(KrtNativeArrayElement(type),depth+1);
+        KrtForeignShape array=KrtForeignScalar(3,type.native_storage_size,type.native_alignment);
+        int32 index=0;while(index<type.native_fixed_length){KrtForeignAddField(array,index*element.size,element);index=index+1;}return array;
+    }
+    if(type.native_pointer_depth>0||type.native_stride>0||type.native_void_pointer||type.native_string||type.native_array){return KrtForeignScalar(4,8,8);}
+    if(type.native_nullable){KrtForeignShape invalid=KrtForeignScalar(0,0,1);invalid.ok=false;return invalid;}
+    if(type.native_type!=null&&type.native_type.value==2){
+        KrtAstNode declaration=type.native_type;
+        KrtForeignShape aggregate=KrtForeignScalar(3,declaration.native_storage_size,declaration.native_alignment);
+        KrtAstNode field=declaration.body;
+        while(field!=null){if(!field.native_static){KrtForeignAddField(aggregate,field.native_offset,KrtForeignShapeFromType(field,depth+1));}field=field.next;}
+        return aggregate;
+    }
+    if(type.native_type!=null&&(type.native_type.value==1||type.native_type.value==3||type.native_type.value==5)){return KrtForeignScalar(4,8,8);}
+    if(type.native_float!=0){return KrtForeignScalar(2,type.native_float,type.native_float);}
+    int32 size=KrtNativeWideKind(type)?16:type.native_width;
+    return KrtForeignScalar(1,size,size>8?16:size);
+}
+
+KrtForeignClass KrtForeignMerge(KrtForeignClass current,KrtForeignClass incoming) {
+    if(current==incoming||incoming==KrtForeignClass.Empty){return current;}
+    if(current==KrtForeignClass.Empty){return incoming;}
+    if(current==KrtForeignClass.Memory||incoming==KrtForeignClass.Memory){return KrtForeignClass.Memory;}
+    if(current==KrtForeignClass.Integer||incoming==KrtForeignClass.Integer){return KrtForeignClass.Integer;}
+    return KrtForeignClass.Sse;
+}
+
+bool KrtForeignClassifyField(KrtForeignShape shape,int32 offset,KrtForeignParameter parameter,int32 depth) {
+    if(shape==null||!shape.ok||depth>128||offset<0||offset+shape.size>16){return false;}
+    if(offset%shape.alignment!=0){return false;}
+    if(shape.kind==3){
+        KrtForeignField field=shape.fields;
+        while(field!=null){if(!KrtForeignClassifyField(field.shape,offset+field.offset,parameter,depth+1)){return false;}field=field.next;}return true;
+    }
+    if(shape.kind==0){return true;}
+    KrtForeignClass classification=shape.kind==2?KrtForeignClass.Sse:KrtForeignClass.Integer;
+    int32 first=offset/8;int32 last=(offset+shape.size-1)/8;
+    while(first<=last){
+        if(first==0){parameter.first=KrtForeignMerge(parameter.first,classification);}
+        else{parameter.second=KrtForeignMerge(parameter.second,classification);}first=first+1;
+    }return true;
+}
+
+KrtForeignParameter KrtForeignClassify(KrtForeignShape shape,KrtForeignAbi abi,bool result) {
+    KrtForeignParameter parameter=new KrtForeignParameter();parameter.shape=shape;parameter.first_register=-1;parameter.second_register=-1;parameter.copy_offset=-1;
+    if(shape==null||!shape.ok){parameter.first=KrtForeignClass.Memory;return parameter;}
+    if(shape.kind==0){return parameter;}
+    if(abi==KrtForeignAbi.Windows){
+        // GNU's Win64 __int128 extension passes an indirect argument and
+        // returns the full 128 bits in xmm0. A 16-byte struct still uses sret.
+        if(shape.kind==2||(result&&shape.kind==1&&shape.size==16)){parameter.first=KrtForeignClass.Sse;}
+        else if(shape.kind==3||shape.size>8){
+            if(shape.size==1||shape.size==2||shape.size==4||shape.size==8){parameter.first=KrtForeignClass.Integer;}
+            else{parameter.first=KrtForeignClass.Memory;parameter.indirect=!result;}
+        }else{parameter.first=KrtForeignClass.Integer;}return parameter;
+    }
+    if(shape.size>16||!KrtForeignClassifyField(shape,0,parameter,0)){
+        parameter.first=KrtForeignClass.Memory;parameter.second=KrtForeignClass.Empty;
+    }return parameter;
+}
+
+int32 KrtForeignAlign(int32 value,int32 alignment) {
+    if(value<0||alignment<=0||(alignment&(alignment-1))!=0||value>2147483647-alignment){return -1;}
+    return(value+alignment-1)&-alignment;
+}
+
+KrtForeignCallPlan KrtForeignPlan(KrtForeignShape[] arguments,int32 count,KrtForeignShape result,KrtForeignAbi abi,bool variadic,int32 fixed_count) {
+    KrtForeignCallPlan plan=new KrtForeignCallPlan();plan.abi=abi;plan.variadic=variadic;plan.parameter_count=count;
+    if(count<0||fixed_count<0||fixed_count>count||arguments==null||result==null||!result.ok||(abi!=KrtForeignAbi.SystemV&&abi!=KrtForeignAbi.Windows)){return plan;}
+    plan.parameters=new KrtForeignParameter[count];plan.result=KrtForeignClassify(result,abi,true);
+    plan.hidden_result=plan.result.first==KrtForeignClass.Memory;plan.hidden_result_register=plan.hidden_result?0:-1;
+    int32 integer_count=plan.hidden_result?1:0;int32 vector_count=0;int32 stack=abi==KrtForeignAbi.Windows?32:0;
+    plan.shadow_size=stack;
+    int32 result_integer=0;int32 result_vector=0;
+    if(!plan.hidden_result){
+        if(plan.result.first==KrtForeignClass.Integer){plan.result.first_location=KrtForeignLocation.Gpr;plan.result.first_register=result_integer;result_integer++;}
+        else if(plan.result.first==KrtForeignClass.Sse){plan.result.first_location=KrtForeignLocation.Xmm;plan.result.first_register=result_vector;result_vector++;}
+        if(plan.result.second==KrtForeignClass.Integer){plan.result.second_location=KrtForeignLocation.Gpr;plan.result.second_register=result_integer;}
+        else if(plan.result.second==KrtForeignClass.Sse){plan.result.second_location=KrtForeignLocation.Xmm;plan.result.second_register=result_vector;}
+    }
+    int32 index=0;
+    while(index<count){
+        KrtForeignShape shape=arguments[index];if(shape==null||!shape.ok||shape.kind==0){return plan;}
+        // C default promotions are represented by the call binder before this
+        // planner; accepting an unpromoted float here would produce wrong ABI.
+        if(variadic&&index>=fixed_count&&(shape.kind==2&&shape.size==4||shape.kind==1&&shape.size<4)){return plan;}
+        KrtForeignParameter parameter=KrtForeignClassify(shape,abi,false);plan.parameters[index]=parameter;
+        if(abi==KrtForeignAbi.Windows){
+            int32 position=index+(plan.hidden_result?1:0);bool indirect=parameter.indirect;
+            if(position<4){
+                parameter.first_register=position;
+                parameter.first_location=indirect?KrtForeignLocation.IndirectGpr:(parameter.first==KrtForeignClass.Sse?KrtForeignLocation.Xmm:KrtForeignLocation.Gpr);
+                if(parameter.first==KrtForeignClass.Sse){vector_count=position+1;parameter.duplicate_float=variadic;}
+                if(position+1>integer_count){integer_count=position+1;}
+            }else{
+                parameter.stack_offset=32+(position-4)*8;
+                parameter.first_location=indirect?KrtForeignLocation.IndirectStack:KrtForeignLocation.Stack;
+                if(parameter.stack_offset+8>stack){stack=parameter.stack_offset+8;}
+            }
+        }else{
+            int32 integers=(parameter.first==KrtForeignClass.Integer?1:0)+(parameter.second==KrtForeignClass.Integer?1:0);
+            int32 vectors=(parameter.first==KrtForeignClass.Sse?1:0)+(parameter.second==KrtForeignClass.Sse?1:0);
+            if(parameter.first==KrtForeignClass.Memory||integer_count+integers>6||vector_count+vectors>8){
+                int32 alignment=shape.alignment>8?shape.alignment:8;if(alignment>16){return plan;}
+                stack=KrtForeignAlign(stack,alignment);if(stack<0||shape.size>2147483647-stack-8){return plan;}
+                parameter.stack_offset=stack;parameter.first_location=KrtForeignLocation.Stack;
+                stack=KrtForeignAlign(stack+shape.size,8);if(stack<0){return plan;}
+            }else{
+                if(parameter.first==KrtForeignClass.Integer){parameter.first_location=KrtForeignLocation.Gpr;parameter.first_register=integer_count++;}
+                else if(parameter.first==KrtForeignClass.Sse){parameter.first_location=KrtForeignLocation.Xmm;parameter.first_register=vector_count++;}
+                if(parameter.second==KrtForeignClass.Integer){parameter.second_location=KrtForeignLocation.Gpr;parameter.second_register=integer_count++;}
+                else if(parameter.second==KrtForeignClass.Sse){parameter.second_location=KrtForeignLocation.Xmm;parameter.second_register=vector_count++;}
+            }
+        }index++;
+    }
+    if(abi==KrtForeignAbi.Windows){
+        index=0;while(index<count){KrtForeignParameter parameter=plan.parameters[index];
+            if(parameter.indirect){stack=KrtForeignAlign(stack,16);if(stack<0||parameter.shape.size>2147483647-stack){return plan;}parameter.copy_offset=stack;stack=stack+parameter.shape.size;}index++;
+        }
+    }
+    plan.stack_size=KrtForeignAlign(stack,16);if(plan.stack_size<0){return plan;}
+    plan.integer_registers=integer_count;plan.vector_registers=vector_count;plan.ok=true;return plan;
+}

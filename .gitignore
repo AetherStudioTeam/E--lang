@@ -18,11 +18,14 @@ ArkLink/build/
 lsp/bin/
 lsp/obj/
 lsp/build/
+.krtcache/
+.krtpackages/
 *.o
 *.kro
 __pycache__/
 # Generated test results and disassembly are retained locally.
 /Test/**/*.json
+!/Test/SelfHost/fixtures/class-abi3/provenance.json
 /Test/**/*.asm
 /Test/Performance/**/Artifacts/
 /Test/Performance/**/CompilerIR/

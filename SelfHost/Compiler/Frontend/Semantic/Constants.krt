@@ -1,0 +1,331 @@
+// Numeric constexpr values have separate integer and floating representations.
+// The type records precision, signedness and each float32 rounding point.
+class KrtNativeConstantValue {
+    public KrtAstNode type;
+    public int128 integer;
+    public float64 floating;
+}
+
+bool KrtNativeConstantType(KrtAstNode type) {
+    return type != null && !type.native_ref && !type.native_string && !type.native_array &&
+        !type.native_aggregate && type.native_stride == 0 &&
+        type.native_pointer_depth == 0 && type.native_function_pointer == null &&
+        !type.native_void_pointer && (type.native_type == null || type.native_type.value == 4) &&
+        (KrtNativeFloatKind(type) == 4 || KrtNativeFloatKind(type) == 8 ||
+         (type.native_bits >= 0 && type.native_bits <= 128 && type.native_width > 0));
+}
+
+bool KrtNativeConstantTruth(KrtNativeConstantValue value) {
+    return KrtNativeFloatKind(value.type) != 0 ? value.floating != 0.0 : value.integer != 0;
+}
+
+int128 KrtNativeConstantInteger(KrtAstNode type, int128 value) {
+    if (!KrtNativeWideKind(type)) {
+        int64 word = KrtNativeFoldCast((int64)value, KrtNativeValueWidth(type));
+        return type.native_unsigned ? (int128)(uint64)word : (int128)word;
+    }
+    if (type.native_bits >= 128) { return value; }
+    if (type.native_unsigned) { return (int128)((uint128)value & (((uint128)1 << type.native_bits) - 1)); }
+    int32 shift = 128 - type.native_bits;
+    return (value << shift) >> shift;
+}
+
+bool KrtNativeConstantConvert(KrtNativeConstantValue input, KrtAstNode target,
+                              KrtNativeConstantValue output) {
+    if (!KrtNativeConstantType(input.type) || !KrtNativeConstantType(target)) { return false; }
+    KrtAstNode original = input.type;
+    int32 origin = KrtNativeFloatKind(original); int32 format = KrtNativeFloatKind(target);
+    output.type = target;
+    if (target.native_boolean) { output.integer = (origin != 0 ? input.floating != 0.0 : input.integer != 0) ? 1 : 0; return true; }
+    if (format != 0) {
+        float64 number = 0.0;
+        if (origin != 0) { number = format == 4 ? (float64)(float32)input.floating : input.floating; }
+        else if (KrtNativeWideKind(original)) {
+            if (original.native_unsigned) { number = format == 4 ? (float64)(float32)(uint128)input.integer : (float64)(uint128)input.integer; }
+            else { number = format == 4 ? (float64)(float32)input.integer : (float64)input.integer; }
+        } else if (original.native_unsigned && original.native_width == 8) {
+            number = format == 4 ? (float64)(float32)(uint64)input.integer : (float64)(uint64)input.integer;
+        } else { number = format == 4 ? (float64)(float32)(int64)input.integer : (float64)(int64)input.integer; }
+        output.floating = number; return true;
+    }
+    int128 integer = input.integer;
+    if (origin != 0) {
+        float64 number = input.floating;
+        // Never execute an invalid floating-to-integer host conversion. Narrow
+        // scalar destinations truncate only after the emitted full-word step.
+        if (number != number) { return false; }
+        if (KrtNativeWideKind(target)) {
+            if (target.native_unsigned) {
+                if (number < 0.0 || number >= 340282366920938463463374607431768211456.0) { return false; }
+                integer = (int128)(uint128)number;
+            } else {
+                if (number < -170141183460469231731687303715884105728.0 || number >= 170141183460469231731687303715884105728.0) { return false; }
+                integer = (int128)number;
+            }
+        } else if (target.native_unsigned && target.native_width == 8) {
+            if (number < -9223372036854775808.0 || number >= 18446744073709551616.0) { return false; }
+            integer = number < 0.0 ? (int128)(uint64)(int64)number : (int128)(uint64)number;
+        } else {
+            if (number < -9223372036854775808.0 || number >= 9223372036854775808.0) { return false; }
+            integer = (int128)(int64)number;
+        }
+    }
+    output.integer = KrtNativeConstantInteger(target, integer); return true;
+}
+
+bool KrtNativeConstantBinary(KrtAstNode node, KrtNativeConstantValue left,
+                             KrtNativeConstantValue right, KrtNativeConstantValue output) {
+    int32 operation = node.op;
+    bool compare = operation == 61 || operation == 101 || operation == 60 || operation == 62 || operation == 102 || operation == 103;
+    int32 width = KrtNativeFloatKind(left.type);
+    if (KrtNativeFloatKind(right.type) > width) { width = KrtNativeFloatKind(right.type); }
+    if (width != 0) {
+        KrtAstNode type = KrtAstMake(KrtAstKind.Type, node.start, 0);
+        type.native_float = width; type.native_width = width;
+        bool valid = KrtNativeConstantConvert(left, type, left) && KrtNativeConstantConvert(right, type, right);
+        if (valid) {
+            float64 a = left.floating; float64 b = right.floating;
+            output.type = node;
+            if (compare) {
+                bool result = operation == 61 ? a == b : operation == 101 ? a != b :
+                    operation == 60 ? a < b : operation == 62 ? a > b : operation == 102 ? a <= b : a >= b;
+                output.integer = result ? 1 : 0;
+            } else if (operation == 43 || operation == 45 || operation == 42 || operation == 47 || operation == 37) {
+                float64 result = 0.0;
+                if (width == 4) {
+                    float32 x = (float32)a; float32 y = (float32)b; float32 value = 0.0;
+                    if (operation == 43) { value = x + y; } else if (operation == 45) { value = x - y; }
+                    else if (operation == 42) { value = x * y; } else if (operation == 47) { value = x / y; } else { value = x % y; }
+                    result = (float64)value;
+                } else {
+                    if (operation == 43) { result = a + b; } else if (operation == 45) { result = a - b; }
+                    else if (operation == 42) { result = a * b; } else if (operation == 47) { result = a / b; } else { result = a % b; }
+                }
+                output.floating = result;
+            } else { valid = false; }
+        }
+        delete type; return valid;
+    }
+    // A shift retains the left precision and the entire independent count.
+    // Converting the count to the left type would discard significant bits.
+    if (operation == 106 || operation == 107) {
+        int32 bits=left.type.native_bits;
+        if(bits<=0){bits=left.type.native_width*8;}
+        if(bits<=0||bits>128){return false;}
+        int128 a=left.integer;uint128 count=(uint128)right.integer;int128 value=0;
+        if(count>=(uint128)bits){value=operation==107&&!left.type.native_unsigned&&a<0?(int128)-1:(int128)0;}
+        else if(operation==106){value=a<<(int64)count;}
+        else if(left.type.native_unsigned){value=(int128)((uint128)a>>(int64)count);}
+        else{value=a>>(int64)count;}
+        output.type=node;output.integer=KrtNativeConstantInteger(node,value);return true;
+    }
+    if (KrtNativeWideKind(left.type) || KrtNativeWideKind(right.type)) {
+        KrtAstNode type = KrtNativeWideBinaryType(left.type, right.type, false);
+        bool valid = KrtNativeConstantConvert(left, type, left) && KrtNativeConstantConvert(right, type, right);
+        if (valid) {
+            int128 a = left.integer; int128 b = right.integer; int128 result = 0;
+            bool unsigned_value = type.native_unsigned;
+            if (compare) {
+                bool test = false;
+                if (operation == 61) { test = a == b; } else if (operation == 101) { test = a != b; }
+                else if (unsigned_value) {
+                    if (operation == 60) { test = (uint128)a < (uint128)b; } else if (operation == 62) { test = (uint128)a > (uint128)b; }
+                    else if (operation == 102) { test = (uint128)a <= (uint128)b; } else { test = (uint128)a >= (uint128)b; }
+                } else {
+                    if (operation == 60) { test = a < b; } else if (operation == 62) { test = a > b; }
+                    else if (operation == 102) { test = a <= b; } else { test = a >= b; }
+                }
+                result = test ? 1 : 0;
+            } else if (operation == 43) { result = a + b; } else if (operation == 45) { result = a - b; }
+            else if (operation == 42) { result = a * b; } else if (operation == 38) { result = a & b; }
+            else if (operation == 124) { result = a | b; } else if (operation == 94) { result = a ^ b; }
+            else if (operation == 47 || operation == 37) {
+                if (b == 0) { valid = false; }
+                else if (!unsigned_value && (uint128)a == ((uint128)1 << 127) && b == -1) {
+                    result = operation == 47 ? a : (int128)0;
+                }
+                else if (unsigned_value) { result = operation == 47 ? (int128)((uint128)a / (uint128)b) : (int128)((uint128)a % (uint128)b); }
+                else { result = operation == 47 ? a / b : a % b; }
+            } else { valid = false; }
+            if (valid) { output.type = node; output.integer = KrtNativeConstantInteger(node, result); }
+        }
+        delete type; return valid;
+    }
+    int64 scalar = 0;
+    if (!KrtIrFoldConstantBinary(node, (int64)left.integer, (int64)right.integer, ref scalar)) { return false; }
+    output.type = node; output.integer = KrtNativeConstantInteger(node, (int128)scalar); return true;
+}
+
+// The binder has already resolved every name and type. This evaluation-local
+// identity table shares pure DAG results without caching mutable AST metadata.
+class KrtNativeConstantState {
+    public KrtAstNode[] nodes;
+    public KrtNativeConstantValue[] values;
+    public int32[] states;
+    public int32 capacity;
+    public int32 count;
+    public int32 remaining;
+    public int32 probes;
+}
+
+int32 KrtNativeConstantSlot(KrtNativeConstantState state, KrtAstNode node) {
+    uint64 hash = (uint64)(int64)node;
+    hash = (hash ^ (hash >> 30)) * 13787848793156543929;
+    hash = (hash ^ (hash >> 27)) * 10723151780598845931;
+    hash = hash ^ (hash >> 31);
+    int32 slot = (int32)(hash & (uint64)(state.capacity - 1)); int32 probes = 0;
+    while (probes < state.capacity && state.probes > 0) {
+        state.probes = state.probes - 1;
+        if (state.nodes[slot] == null || state.nodes[slot] == node) { return slot; }
+        slot = (slot + 1) & (state.capacity - 1); probes = probes + 1;
+    }
+    return -1;
+}
+
+bool KrtNativeConstantGrow(KrtNativeConstantState state) {
+    if (state.capacity >= 8388608) { return false; }
+    int32 previous = state.capacity; int32 capacity = previous == 0 ? 32 : previous * 2;
+    KrtNativeConstantState expanded = new KrtNativeConstantState();
+    expanded.capacity = capacity; expanded.probes = state.probes;
+    expanded.nodes = new KrtAstNode[capacity]; expanded.values = new KrtNativeConstantValue[capacity];
+    expanded.states = new int32[capacity]; int32 index = 0; bool valid = true;
+    while (index < previous) {
+        if (state.nodes[index] != null) {
+            int32 slot = KrtNativeConstantSlot(expanded,state.nodes[index]);
+            if (slot < 0) { valid = false; break; }
+            expanded.nodes[slot] = state.nodes[index]; expanded.values[slot] = state.values[index];
+            expanded.states[slot] = state.states[index];
+        }
+        index = index + 1;
+    }
+    state.probes = expanded.probes;
+    if (!valid) { delete expanded.nodes; delete expanded.values; delete expanded.states; delete expanded; return false; }
+    KrtAstNode[] nodes = state.nodes; KrtNativeConstantValue[] values = state.values; int32[] states = state.states;
+    state.nodes = expanded.nodes; state.values = expanded.values; state.states = expanded.states;
+    state.capacity = expanded.capacity; delete expanded;
+    if (previous != 0) { delete nodes; delete values; delete states; }
+    return true;
+}
+
+void KrtNativeConstantCopy(KrtNativeConstantValue target, KrtNativeConstantValue value) {
+    target.type = value.type; target.integer = value.integer; target.floating = value.floating;
+}
+
+bool KrtNativeEvaluateConstantStep(KrtAstNode node, int64 source, int32 depth,
+                                  KrtNativeConstantState state, KrtNativeConstantValue output) {
+    if (depth >= 64 || state.remaining <= 0 || !KrtNativeConstantType(node)) { return false; }
+    state.remaining = state.remaining - 1;
+    int32 slot = KrtNativeConstantSlot(state,node);
+    if (slot < 0) { return false; }
+    if (state.nodes[slot] != null) {
+        if (state.states[slot] != 2) { return false; }
+        KrtNativeConstantCopy(output,state.values[slot]); return true;
+    }
+    if (state.count >= state.capacity / 2) {
+        if (!KrtNativeConstantGrow(state)) { return false; }
+        slot = KrtNativeConstantSlot(state,node); if (slot < 0) { return false; }
+    }
+    state.nodes[slot] = node; state.states[slot] = 1; state.count = state.count + 1;
+    KrtNativeConstantValue value = new KrtNativeConstantValue(); state.values[slot] = value;
+    bool valid = KrtNativeEvaluateConstantBody(node,source,depth,state,value);
+    // Recursive insertion may grow and rehash the table; reacquire this slot.
+    slot = KrtNativeConstantSlot(state,node); if (slot < 0) { return false; }
+    state.states[slot] = valid ? 2 : 3;
+    if (valid) { KrtNativeConstantCopy(output,value); }
+    return valid;
+}
+
+bool KrtNativeEvaluateConstant(KrtAstNode node, int64 source, int32 depth,
+                              KrtNativeConstantValue output) {
+    KrtNativeConstantState state = new KrtNativeConstantState(); state.remaining = 4194304; state.probes = 16777216;
+    try {
+        return KrtNativeConstantGrow(state) && KrtNativeEvaluateConstantStep(node,source,depth,state,output);
+    } finally {
+        int32 index = 0;
+        while (index < state.capacity) { if (state.values[index] != null) { delete state.values[index]; } index = index + 1; }
+        delete state.nodes; delete state.values; delete state.states; delete state;
+    }
+}
+
+bool KrtNativeEvaluateConstantBody(KrtAstNode node, int64 source, int32 depth,
+                                  KrtNativeConstantState state, KrtNativeConstantValue output) {
+    if (depth >= 64 || !KrtNativeConstantType(node)) { return false; }
+    output.type = node;
+    if (node.kind == KrtAstKind.Floating) {
+        int64 bits = 0;
+        if (!KrtNativeFloatingBits(node, source, ref bits)) { return false; }
+        unsafe(using krt.mem;) {
+            if (node.native_float == 4) { int32 word = (int32)bits; output.floating = (float64)*(float32*)&word; }
+            else { output.floating = *(float64*)&bits; }
+        }
+        return true;
+    }
+    if (node.kind == KrtAstKind.Integer || node.kind == KrtAstKind.Boolean) {
+        int128 value = (int128)node.value;
+        if (KrtNativeWideKind(node)) { value = (int128)((uint128)(uint64)node.value | ((uint128)(uint64)node.native_high << 64)); }
+        output.integer = KrtNativeConstantInteger(node, value); return true;
+    }
+    if (node.kind == KrtAstKind.Sizeof || node.kind == KrtAstKind.DefaultValue ||
+        (node.kind == KrtAstKind.Member && node.op == 241) ||
+        (node.kind == KrtAstKind.Call && node.op == 303 && node.right == null)) {
+        output.integer = node.kind == KrtAstKind.DefaultValue ? 0 : (int128)node.value;
+        output.floating = 0.0; return true;
+    }
+    KrtNativeConstantValue left = new KrtNativeConstantValue();
+    KrtNativeConstantValue right = new KrtNativeConstantValue();
+    try {
+        if (node.kind != KrtAstKind.Cast && node.kind != KrtAstKind.Unary && node.kind != KrtAstKind.Binary && node.kind != KrtAstKind.Ternary) { return false; }
+        if (!KrtNativeEvaluateConstantStep(node.left, source, depth + 1, state, left)) { return false; }
+        if (node.kind == KrtAstKind.Cast) { return KrtNativeConstantConvert(left, node, output); }
+        if (node.kind == KrtAstKind.Ternary) {
+            return KrtNativeEvaluateConstantStep(KrtNativeConstantTruth(left) ? node.right : node.alternate, source, depth + 1, state, right) &&
+                KrtNativeConstantConvert(right, node, output);
+        }
+        if (node.kind == KrtAstKind.Unary) {
+            if (node.op == 33) { output.integer = KrtNativeConstantTruth(left) ? 0 : 1; return true; }
+            if (KrtNativeFloatKind(left.type) != 0) {
+                if (node.op != 43 && node.op != 45) { return false; }
+                left.floating = node.op == 45 ? -left.floating : left.floating;
+            } else {
+                if (node.op == 45) { left.integer = -left.integer; }
+                else if (node.op == 126) { left.integer = ~left.integer; }
+                else if (node.op != 43) { return false; }
+            }
+            return KrtNativeConstantConvert(left, node, output);
+        }
+        if (node.op == 104 || node.op == 105) {
+            bool truth = KrtNativeConstantTruth(left);
+            if ((node.op == 104 && !truth) || (node.op == 105 && truth)) { output.integer = truth ? 1 : 0; return true; }
+            if (!KrtNativeEvaluateConstantStep(node.right, source, depth + 1, state, right)) { return false; }
+            output.integer = KrtNativeConstantTruth(right) ? 1 : 0; return true;
+        }
+        return KrtNativeEvaluateConstantStep(node.right, source, depth + 1, state, right) && KrtNativeConstantBinary(node, left, right, output);
+    } finally { delete right; delete left; }
+}
+
+// Declaration validation and layout counts use the same typed evaluator as
+// constant references; nonnumeric constants remain literal strings only.
+bool KrtNativeConstantInitializer(KrtAstNode value, KrtAstNode target, int64 source) {
+    if (value == null) { return false; }
+    if (target.native_string) { return value.kind == KrtAstKind.String; }
+    KrtNativeConstantValue result = new KrtNativeConstantValue();
+    try {
+        return KrtNativeEvaluateConstant(value, source, 0, result) &&
+            KrtNativeConstantConvert(result, target, result);
+    } finally { delete result; }
+}
+
+bool KrtNativeConstantCount(KrtAstNode node, int64 source, ref int64 count) {
+    if (!KrtNativeConstantType(node) || KrtNativeFloatKind(node) != 0 ||
+        KrtNativeWideKind(node) || node.native_type != null) { return false; }
+    KrtNativeConstantValue result = new KrtNativeConstantValue();
+    try {
+        if (!KrtNativeEvaluateConstant(node, source, 0, result) || result.integer <= 0 ||
+            (uint128)result.integer > (uint128)9223372036854775807) { return false; }
+        count = (int64)result.integer; return true;
+    } finally { delete result; }
+}
+
+bool KrtNativeConstantDeclaration(KrtAstNode declaration) {
+    return declaration != null && (declaration.syntax_modifiers & 32) != 0;
+}

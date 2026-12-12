@@ -1,12 +1,16 @@
 // Stage-0 callable compiler entry point. It owns the pipeline but emits no C.
 static KrtNativeModule KrtDriverLastModule = null;
+
 class KrtCompileWorkspace {
+    public int64 source_mapping;
+    public int64 source_bytes;
     public KrtLexer lexer;
     public KrtToken token;
     public KrtParser parser;
     public KrtAstNode unit;
     public KrtNativeModule module;
 }
+
 class KrtCompileAstQueue {
     public KrtAstNode[] nodes;
     public int32 count;
@@ -18,6 +22,7 @@ class KrtCompileAstQueue {
     public KrtNativeCapture captures;
     public KrtNativeCellOwner cell_owners;
 }
+
 static KrtCompileWorkspace KrtDriverLastWorkspace = null;
 
 void KrtCompileReleaseAbiBytes(KrtAbiBytes bytes) {
@@ -42,19 +47,7 @@ void KrtCompileReleaseSsa(KrtSsaModule ssa) {
 void KrtCompileReleaseModule(KrtNativeModule module) {
     if (module == null) { return; }
     KrtCompileReleaseSsa(module.ssa); module.ssa = null;
-    if (module.runtime_build_keys != null) {
-        int32 bucket = 0;
-        while (bucket < 4096) {
-            KrtNativeRuntimeKey key = module.runtime_build_keys[bucket];
-            while (key != null) { KrtNativeRuntimeKey next = key.next; delete key; key = next; }
-            bucket = bucket + 1;
-        }
-        delete module.runtime_build_keys; module.runtime_build_keys = null;
-    }
-    if (module.runtime_build_bytes != null) {
-        delete module.runtime_build_bytes.data; delete module.runtime_build_bytes;
-        module.runtime_build_bytes = null;
-    }
+    KrtNativeRuntimeReleaseBuilders(module);
     KrtNativeRuntimeType runtime_type = module.runtime_types;
     while (runtime_type != null) {
         KrtNativeRuntimeType next_type = runtime_type.next;
@@ -260,6 +253,7 @@ bool KrtCompileReleaseAstGraph(KrtAstNode root, KrtNativeModule module, KrtUsing
         KrtCompileAstPush(queue,node.alternate); KrtCompileAstPush(queue,node.body); KrtCompileAstPush(queue,node.declarations);
         KrtCompileAstPush(queue,node.native_member_first); KrtCompileAstPush(queue,node.native_member_next);
         KrtCompileAstPush(queue,node.syntax_type); KrtCompileAstPush(queue,node.syntax_suffixes);
+        KrtCompileAstPush(queue,node.native_tuple_types);
         KrtCompileAstPush(queue,node.syntax_array_size); KrtCompileAstPush(queue,node.syntax_parameter_types);
         KrtCompileAstPush(queue,node.syntax_permissions); KrtCompileAstPush(queue,node.syntax_declarations);
         KrtCompileAstPush(queue,node.native_type); KrtCompileAstPush(queue,node.native_element_type);
@@ -305,11 +299,11 @@ bool KrtCompileReleaseAstGraph(KrtAstNode root, KrtNativeModule module, KrtUsing
     index = 0;
     while (index < queue.count) {
         KrtAstNode node = queue.nodes[index]; index = index + 1;
-        if (node.owns_parameter_starts) { delete node.parameter_starts; }
-        if (node.owns_parameter_lengths) { delete node.parameter_lengths; }
-        if (node.owns_parameter_type_starts) { delete node.parameter_type_starts; }
-        if (node.owns_parameter_type_lengths) { delete node.parameter_type_lengths; }
-        if (node.owns_parameter_refs) { delete node.parameter_refs; }
+        if (node.parameter_storage_owned || node.owns_parameter_starts) { delete node.parameter_starts; }
+        if (node.parameter_storage_owned || node.owns_parameter_lengths) { delete node.parameter_lengths; }
+        if (node.parameter_storage_owned || node.owns_parameter_type_starts) { delete node.parameter_type_starts; }
+        if (node.parameter_storage_owned || node.owns_parameter_type_lengths) { delete node.parameter_type_lengths; }
+        if (node.parameter_storage_owned || node.owns_parameter_refs) { delete node.parameter_refs; }
         delete node;
     }
     delete queue.nodes; delete queue; return true;
@@ -329,69 +323,39 @@ void KrtCompileWorkspaceRelease(KrtCompileWorkspace workspace) {
         KrtCompileReleaseAstState(workspace.unit);
     }
     KrtCompileReleaseModule(workspace.module);
-    if (workspace.parser != null) { delete workspace.parser; }
+    if (workspace.parser != null) { KrtParserReleaseLookahead(workspace.parser); delete workspace.parser; }
     if (workspace.token != null) { delete workspace.token; }
     if (workspace.lexer != null) { delete workspace.lexer; }
+    if (workspace.source_mapping != 0) {
+        __krt_platform_unmap(workspace.source_mapping, workspace.source_bytes);
+    }
     delete workspace;
 }
 
 bool KrtCompileSource(string source, int32 source_length, KrtKroObject output) {
-    KrtLexer lexer = new KrtLexer();
-    KrtToken token = new KrtToken();
-    KrtParser parser = new KrtParser();
-    KrtIrFunction ir_function = new KrtIrFunction();
-    bool ok = false;
-    unsafe(using krt.mem;) {
-        if (!KrtLexerInit(lexer, (byte*)(int64)source, source_length)) {
-            delete ir_function; delete parser; delete token; delete lexer; return false;
+    if (source == null || source_length < 0 || output == null) { return false; }
+    int32 previous_target=KrtDriverArtifactTarget;
+    bool previous_interface=KrtDriverInterfaceOnly;
+    KrtNativeModule previous_module=KrtDriverLastModule;
+    KrtCompilerDiagnostics previous_diagnostics=KrtCurrentDiagnostics;
+    KrtKroObject complete=new KrtKroObject(); KrtKroObject compact=new KrtKroObject();
+    bool result=false;
+    try {
+        KrtDriverArtifactTarget=1; KrtDriverInterfaceOnly=false; KrtDriverLastModule=null;
+        // Validation, overload selection, type binding and full native emission
+        // precede every compact decision. The caller's output remains private.
+        if (KrtCompileNativeSourceMode(source,source_length,complete,false)) {
+            KrtKroObject selected=complete;
+            if (KrtKroEmitBoundCompact(KrtDriverLastModule,compact)) { selected=compact; }
+            KrtKroPublishObject(selected,output); result=true;
         }
+    } finally {
+        KrtDriverArtifactTarget=previous_target; KrtDriverInterfaceOnly=previous_interface;
+        KrtDriverLastModule=previous_module;
+        KrtCurrentDiagnostics=previous_diagnostics;
+        delete compact; delete complete;
     }
-    KrtParserInit(parser, lexer, token);
-    KrtAstNode compilation_unit = KrtParserParseCompilationUnit(parser);
-    KrtSemanticOrderHelperFirst(compilation_unit, lexer.source);
-    KrtAstNode unit = compilation_unit.left;
-    KrtAstNode main_unit = null;
-    while (unit != null) {
-        if (KrtSemanticIsMain(unit, lexer.source)) { main_unit = unit; break; }
-        unit = unit.next;
-    }
-    unit = main_unit;
-    bool semantic_ok = false;
-    if (!ok && compilation_unit.child_count == 2 && parser.errors == 0 && KrtSemanticValidateFunctionNames(compilation_unit, lexer.source) &&
-        KrtSemanticResolveModuleCalls(compilation_unit, lexer.source) &&
-        KrtSemanticValidateEntryPoint(compilation_unit, lexer.source) &&
-        KrtKroEmitConstantTwoArgumentCall(compilation_unit, output)) {
-        ok = true;
-    } else if (!ok && compilation_unit.child_count == 2 && parser.errors == 0 && KrtSemanticValidateFunctionNames(compilation_unit, lexer.source) &&
-        KrtSemanticResolveModuleCalls(compilation_unit, lexer.source) &&
-        KrtSemanticValidateEntryPoint(compilation_unit, lexer.source) &&
-        KrtSemanticValidateConstantArgumentCall(compilation_unit, lexer.source) &&
-        KrtKroEmitConstantArgumentCall(compilation_unit, output)) {
-        ok = true;
-    } else if (!ok && parser.errors == 0 && KrtSemanticValidateFunctionNames(compilation_unit, lexer.source) &&
-        KrtSemanticValidateEntryPoint(compilation_unit, lexer.source) && compilation_unit.child_count == 2 &&
-        KrtSemanticValidateConstantHelperCall(compilation_unit, lexer.source) &&
-        KrtKroEmitConstantHelperCall(compilation_unit, output)) {
-        ok = true;
-    } else if (!ok && compilation_unit.child_count == 1) { semantic_ok = KrtSemanticValidateFunction(unit); }
-    else if (!ok) {
-        // Preserve compact constant objects for the original object API.
-        // General executable compilation uses KrtCompileNativeSource below.
-        semantic_ok = KrtSemanticInlineConstantCall(compilation_unit, lexer.source) &&
-            unit != null && KrtSemanticValidateFunction(unit);
-    }
-    if (!ok && parser.errors == 0 && KrtSemanticValidateFunctionNames(compilation_unit, lexer.source) &&
-        KrtSemanticValidateEntryPoint(compilation_unit, lexer.source) && semantic_ok && unit != null && KrtSemanticBindLocals(unit, lexer.source) &&
-        KrtIrLowerReturnFunction(unit, ir_function)) {
-        ok = KrtKroEmitIrFunction(ir_function, output);
-    }
-    if (!ok && parser.errors == 0) { ok = KrtCompileNativeSource(source, source_length, output); }
-    delete ir_function;
-    delete compilation_unit;
-    delete parser;
-    delete token;
-    delete lexer;
-    return ok;
+    return result;
 }
 
 bool KrtCompileSourceToFd(string source, int32 source_length, int64 file_descriptor) {
@@ -400,18 +364,35 @@ bool KrtCompileSourceToFd(string source, int32 source_length, int64 file_descrip
         delete object;
         return false;
     }
-    bool header_ok = KrtKroWriteHeader(object, file_descriptor);
-    bool text_ok = header_ok && KrtKroWriteText(object, file_descriptor);
-    bool symbols_ok = text_ok && KrtKroWriteSymbols(object, file_descriptor);
+    bool result=KrtKroWriteObjectToFd(object,file_descriptor);
     delete object;
-    return header_ok && text_ok && symbols_ok;
+    return result;
 }
 
 bool KrtCompileSourceToPath(string source, int32 source_length, string path) {
-    int64 file_descriptor = KrtPlatformCall(2, (int64)path, 577, 420, 0, 0, 0);
-    if (file_descriptor < 0) { return false; }
-    bool result = KrtCompileSourceToFd(source, source_length, file_descriptor);
-    KrtPlatformCall(3, file_descriptor, 0, 0, 0, 0, 0);
+    if (path == null) { return false; }
+    KrtKroObject object=new KrtKroObject();
+    if (!KrtCompileSource(source,source_length,object)) { delete object; return false; }
+    int64 temporary=KrtDriverTemporaryPath(KrtDriverDirectory((int64)path),(int64)".krt-output-");
+    int64 descriptor=__KrtHostOpen(temporary,193,384); int32 attempts=0;
+    while (descriptor == -17 && attempts < 128) {
+        temporary=KrtDriverTemporaryPath(KrtDriverDirectory((int64)path),(int64)".krt-output-");
+        descriptor=__KrtHostOpen(temporary,193,384); attempts=attempts+1;
+    }
+    if (descriptor < 0) { delete object; return false; }
+    bool result=false;
+    try { result=KrtKroWriteObjectToFd(object,descriptor); }
+    finally {
+        if (__KrtHostClose(descriptor) != 0) { result=false; }
+        delete object;
+        if (!result) { KrtDriverRemoveFile(temporary); }
+    }
+    if (result) {
+        int32 mode_status=__KrtHostChmod(temporary,420);
+        if(mode_status!=0&&mode_status!=-38){result=false;}
+    }
+    if (result) { result=__KrtHostRename(temporary,(int64)path,true)==0; }
+    if (!result) { KrtDriverRemoveFile(temporary); }
     return result;
 }
 
@@ -423,7 +404,7 @@ bool KrtCompileNativeSource(string source, int32 source_length, KrtKroObject out
 
 bool KrtCompileNativeSourceMode(string source, int32 source_length, KrtKroObject output, bool library_mode) {
     KrtCompilerDiagnostics previous = KrtCurrentDiagnostics;
-    KrtCompilerDiagnostics report = new KrtCompilerDiagnostics(); report.limit = 64; report.stage = KrtDiagnosticStage.Parser;
+    KrtCompilerDiagnostics report = new KrtCompilerDiagnostics(); report.limit = KrtDriverDiagnosticLimit; report.stage = KrtDiagnosticStage.Parser;
     KrtCurrentDiagnostics = report;
     bool result = KrtCompileNativeSourceModeCore(source,source_length,output,library_mode);
     if (!result) { KrtErrorReportFlush(report); }
@@ -445,12 +426,10 @@ bool KrtCompileNativeSourceModeCore(string source, int32 source_length, KrtKroOb
 bool KrtCompileNativeSourceModeCoreRun(string source, int32 source_length, KrtKroObject output, bool library_mode,
                                        KrtCompileWorkspace workspace) {
     int32 original_length = source_length;
-    bool print_runtime = KrtPrintRuntimeRequired((int64)source,source_length);
-    if (print_runtime) {
-        int64 original = KrtDriverCopyString((int64)source,source_length);
-        int64 extended = KrtDriverConcat(original,(int64)KrtPrintRuntimeSource());
-        if (extended == 0) { return false; }
-        source = (string)extended; source_length = (int32)KrtDriverStringLength(extended);
+    int32 managed_start = source_length;
+    int32 host_start = source_length;
+    if (!KrtAppendRuntimes(workspace,ref source,ref source_length,ref managed_start,ref host_start)) {
+        return false;
     }
     KrtLexer lexer = new KrtLexer(); workspace.lexer = lexer;
     KrtToken token = new KrtToken(); workspace.token = token;
@@ -460,12 +439,15 @@ bool KrtCompileNativeSourceModeCoreRun(string source, int32 source_length, KrtKr
         if (!KrtLexerInit(lexer, (byte*)(int64)source, source_length)) { return false; }
     }
     KrtParserInit(parser, lexer, token);
+    parser.compat_rekrtc = KrtDriverCompatReKrtC;
     KrtAstNode unit = KrtParserParseCompilationUnit(parser);
     workspace.unit = unit;
-    if (print_runtime) {
+    if (managed_start > original_length) {
         KrtAstNode helper = unit.left;
-        while (helper != null) { if (helper.start >= original_length) { helper.op = 241; } helper = helper.next; }
+        while (helper != null) { if (helper.start >= original_length&&helper.start<managed_start) { helper.op = 241;helper.native_runtime_builtin=true; } helper = helper.next; }
     }
+    KrtManagedRuntimeMarkAst(unit,managed_start,lexer.source);
+    KrtHostRuntimeMarkAst(unit,host_start,lexer.source);
     if (parser.errors != 0) {
         KrtParserDiagnostic diagnostic = parser.diagnostics;
         if (diagnostic == null) { KrtDiagnostic("E_PARSE",7,parser.error_start); }
@@ -474,12 +456,13 @@ bool KrtCompileNativeSourceModeCoreRun(string source, int32 source_length, KrtKr
         }
         return false;
     }
+    KrtNativeResolveKeywordResults(unit);
     if(!KrtModulesMarkImportedAst(unit)||!KrtModulesMergeImportedAst(unit,lexer.source)){return false;}
     KrtCurrentDiagnostics.stage = KrtDiagnosticStage.Names;
     if (!KrtNativeValidateAccess(unit,lexer.source,native_module)) { return false; }
     if (!KrtNativeResolvePrototypes(unit, lexer.source)) { KrtDiagnostic("E_LINKAGE", 9, 0); return false; }
     bool has_main = false; KrtAstNode candidate = unit.left;
-    while (candidate != null) { if (KrtSemanticIsMain(candidate, lexer.source)) { has_main = true; } candidate = candidate.next; }
+    while (candidate != null) { if (candidate.op!=221&&KrtSemanticIsMain(candidate, lexer.source)) { has_main = true; } candidate = candidate.next; }
     library_mode = library_mode && !has_main;
     if (!KrtSemanticValidateFunctionNames(unit, lexer.source) || (!library_mode && !KrtSemanticValidateEntryPoint(unit, lexer.source))) {
         KrtDiagnostic("E_MODULE", 8, 0); return false;
@@ -492,24 +475,13 @@ bool KrtCompileNativeSourceModeCoreRun(string source, int32 source_length, KrtKr
     KrtCurrentDiagnostics.stage = KrtDiagnosticStage.Types;
     if (!KrtNativeLowerModule(unit, lexer.source, native_module)) {
         if (KrtErrorReportHasErrors()) { return false; }
-        if (unit.native_error == 1) { KrtDiagnostic("E_CONDITIONAL_ARRAY", 19, native_module.error_start); }
-        else if (unit.native_error == 2) { KrtDiagnostic("E_ARGUMENT_COUNT", 16, native_module.error_start); }
-        else if (unit.native_error == 3) { KrtDiagnostic("E_WRITABLE_REF", 14, native_module.error_start); }
-        else if (unit.native_error == 4) { KrtDiagnostic("E_UNDEFINED_METHOD", 18, native_module.error_start); }
-        else if (unit.native_error == 5) { KrtDiagnostic("E_NOT_NULLABLE", 14, native_module.error_start); }
-        else if (unit.native_error == 6) { KrtDiagnostic("E_GENERIC_CONSTRAINT", 20, native_module.error_start); }
-        else if (unit.native_error == 7) { KrtDiagnostic("E_SWITCH", 8, native_module.error_start); }
-        else if (unit.native_error == 8) { KrtInheritanceDiagnostic(unit,native_module.error_start); }
-        else if (unit.native_error == 9) { KrtDiagnostic("E_ARGUMENT_NAME", 15, native_module.error_start); }
-        else if (unit.native_error == 10) { KrtDiagnostic("E_ACCESS", 8, native_module.error_start); }
-        else if (unit.native_error == 11) { KrtDiagnostic("E_MODIFIER", 10, native_module.error_start); }
-        else if (unit.native_error == 12) { KrtDiagnostic("E_LAYOUT", 8, native_module.error_start); }
-        else if (unit.native_error == 13) { KrtDiagnostic("E_ABI_UNSUPPORTED", 17, native_module.error_start); }
-        else if (unit.native_error == 14) { KrtDiagnostic("E_CAPTURE_BORROW", 16, native_module.error_start); }
-        else if (unit.native_error == 15) { KrtDiagnostic("E_BOXING", 8, native_module.error_start); }
-        else if (unit.native_error == 16) { KrtDiagnostic("E_ITERATOR", 10, native_module.error_start); }
-        else { KrtDiagnostic("E_LOWER", 7, native_module.error_start); }
+        KrtNativeBindingDiagnostic(unit,native_module.error_start);
         return false;
+    }
+    if(KrtDriverInterfaceOnly){
+        output.magic=5198411;output.version=2;output.architecture=34404;
+        output.strtab_size=1;output.string_bytes=new byte[1];
+        return KrtKroModuleMetadata(unit,lexer.source,output)&&KrtKroObjectIsValid(output);
     }
     if (library_mode && KrtDriverArtifactTarget != 2 &&
         (KrtKroLibraryStaticData(native_module,unit)||native_module.function_count==0)) {
@@ -525,6 +497,8 @@ bool KrtCompileNativeSourceModeCoreRun(string source, int32 source_length, KrtKr
     KrtCurrentDiagnostics.stage = KrtDiagnosticStage.Backend;
     if (!KrtKroEmitNativeModule(native_module, output)) { KrtDiagnostic("E_EMIT", 6, 0); return false; }
     if (!KrtKroLibraryFunctions(native_module, unit, lexer.source, output)) { KrtDiagnostic("E_LIBRARY_SYMBOL", 16, 0); return false; }
+    if(!KrtKroForeignImports(native_module,output)){KrtDiagnostic("E_FFI_IMPORT",12,0);return false;}
+    if(!KrtKroDebugManifest(native_module,output)){KrtDiagnostic("E_DEBUG_INFO",12,0);return false;}
     return KrtKroModuleMetadata(unit,lexer.source,output);
 }
 
@@ -535,12 +509,12 @@ void KrtDiagnostic(string code, int32 code_length, int64 position) {
 void KrtDiagnosticWrite(string code, int32 code_length, int64 position, string message) {
     KrtDriverLastErrorCode = (int64)code;
     if (KrtDriverQuiet) { return; }
-    if (KrtDriverActiveBundle != null) {
+    if (KrtDriverActiveBundle != null && !KrtDriverLegacyDiagnostics) {
         KrtSourcesDiagnosticDetails(KrtDriverActiveBundle, code, code_length, position, message);
         return;
     }
-    KrtPlatformCall(1, 2, (int64)code, code_length, 0, 0, 0);
-    KrtPlatformCall(1, 2, (int64)" at byte ", 9, 0, 0, 0);
+    KrtDriverWriteAll(2,(int64)code,code_length);
+    KrtDriverWriteAll(2,(int64)" at byte ",9);
     unsafe(using krt.mem;) {
         byte* digits = stackalloc byte[24];
         int32 index = 23; digits[index] = 10;
@@ -551,20 +525,51 @@ void KrtDiagnosticWrite(string code, int32 code_length, int64 position, string m
             position = position / 10;
             if (position == 0) { break; }
         }
-        KrtPlatformCall(1, 2, (int64)(digits + index), 24 - index, 0, 0, 0);
+        KrtDriverWriteAll(2,(int64)(digits+index),24-index);
     }
 }
 
-// Read legacy protocol input through the same heap-backed I/O as the CLI.
+// Keep the original object API while sharing the CLI's complete dependency
+// collection, source identities and transactional output publication.
 bool KrtCompilePath(string input_path, string output_path) {
-    KrtDriverBuffer source = new KrtDriverBuffer();
-    if (!KrtDriverReadFile((int64)input_path,source)) { KrtDiagnostic("E_INPUT",7,0); return false; }
-    if (source.length < 0 || source.length > 16777216) { KrtDiagnostic("E_SIZE",6,source.length); return false; }
+    KrtSourceBundle previous_bundle=KrtDriverActiveBundle;
+    KrtSourceIdentityMount previous_mounts=KrtSourceIdentityMounts;
+    bool previous_legacy=KrtDriverLegacyDiagnostics;
+    // The no-argument protocol names the source relative to the invocation.
+    // Keep that identity in the KRO even when its working directory changes.
+    if(!KrtSourcesRegisterIdentity((int64)input_path,(int64)input_path)){return false;}
+    KrtDriverLegacyDiagnostics=true;
+    bool result=KrtCompilePathCore(input_path,output_path);
+    KrtSourceIdentityMounts=previous_mounts;
+    KrtDriverActiveBundle=previous_bundle;KrtDriverLegacyDiagnostics=previous_legacy;
+    return result;
+}
+
+static bool KrtDriverInterfaceOnly=false;
+
+bool KrtKroWriteObjectToFd(KrtKroObject object, int64 file_descriptor) {
+    return KrtKroWriteHeader(object,file_descriptor) && KrtKroWriteText(object,file_descriptor) &&
+        KrtKroWriteBytes(object.rodata_bytes,object.rodata_size,file_descriptor) && KrtKroWriteSymbols(object,file_descriptor);
+}
+
+bool KrtCompilePathCore(string input_path,string output_path){
+    KrtDriverOptions options=new KrtDriverOptions();
+    if(!KrtDriverParseArguments(null,options)){return false;}
+    KrtDriverPath roots=KrtDriverAppend(null,KrtDriverAbsolutePath((int64)input_path));
+    KrtSourceBundle bundle=new KrtSourceBundle();
+    if(!KrtSourcesCollectModules(roots,null,options.library_root,bundle,null)){return false;}
+    KrtDriverActiveBundle=bundle;
+    if(!KrtSourcesValidate(bundle)){return false;}
+    int64 destination=KrtDriverAbsolutePath((int64)output_path);
+    if(!KrtDriverOutputPathSafe(options,bundle,destination)){return false;}
     KrtKroObject object = new KrtKroObject();
-    int64 library_marker = KrtPlatformCall(2,(int64)"library.mode",0,0,0,0,0);
+    int64 library_marker=__KrtHostOpen((int64)"library.mode",0,0);
     bool library_mode = library_marker >= 0;
-    if (library_mode) { KrtPlatformCall(3,library_marker,0,0,0,0,0); }
-    if (!KrtCompileNativeSourceMode((string)source.data,(int32)source.length,object,library_mode)) { return false; }
-    if (!KrtKroWriteObjectToPath(object,output_path)) { KrtDiagnostic("E_OUTPUT",8,0); return false; }
-    return true;
+    if (library_mode) { __KrtHostClose(library_marker); }
+    if(!KrtCompileNativeSourceMode((string)bundle.data,(int32)bundle.length,object,library_mode)){return false;}
+    int64 temporary=KrtDriverTemporaryPath(KrtDriverTemporaryDirectory(),(int64)"kairote-object-");
+    bool result=KrtKroWriteObjectToPath(object,(string)temporary)&&KrtDriverPublish(temporary,destination,false);
+    KrtDriverRemoveFile(temporary);
+    if(!result){KrtDiagnostic("E_OUTPUT",8,0);}
+    return result;
 }

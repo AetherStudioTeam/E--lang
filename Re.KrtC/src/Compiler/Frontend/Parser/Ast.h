@@ -225,6 +225,10 @@ typedef struct ASTNode {
             char* name;
             struct ASTNode* value;
             KrtTokenType type;
+            /* Modifiers retag a parsed variable in place. Keep this prefix
+             * identical to variable_decl, including its array metadata. */
+            struct ASTNode* array_size;
+            int is_array;
             int is_const; /* `const` (as opposed to plain `static`) */
         } static_variable_decl;
         struct {

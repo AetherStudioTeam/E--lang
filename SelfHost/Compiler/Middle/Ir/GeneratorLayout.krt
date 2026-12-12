@@ -1,0 +1,51 @@
+// Binding fixes source frames. Lowering can introduce additional temporary
+// locals, so their persistent tail is finalized after every generated method.
+int32 KrtNativeGeneratorSlotOffset(KrtNativeGeneratorPlan plan,int32 slot) {
+    if (plan == null || slot < 0) { return -1; }
+    if (slot < plan.body_locals) { return plan.slots_offset+slot*8; }
+    KrtNativeGeneratorTemporary temporary = plan.temporaries;
+    while (temporary != null) { if (temporary.slot == slot) { return temporary.offset; } temporary = temporary.next; }
+    int32 offset = KrtNativeAlignStorage(plan.object_size,8);
+    if (offset < 0 || offset > 2147483600) { return -1; }
+    temporary = new KrtNativeGeneratorTemporary(); temporary.slot = slot; temporary.offset = offset;
+    temporary.next = plan.temporaries; plan.temporaries = temporary; plan.object_size = offset+8;
+    return offset;
+}
+
+int32 KrtNativeGeneratorReserveSpill(KrtNativeGeneratorPlan plan,int32 depth) {
+    if (plan == null || depth < 0) { return -1; }
+    int32 offset = KrtNativeAlignStorage(plan.object_size,16);
+    int64 end = (int64)offset+(int64)depth*16;
+    if (offset < 0 || end > 2147483600) { return -1; }
+    plan.object_size = (int32)end; return offset;
+}
+
+bool KrtNativeGeneratorLayoutPatch(KrtNativeGeneratorPlan plan,int32 instruction,int32 kind) {
+    if (plan == null || instruction < 0) { return false; }
+    KrtNativeGeneratorLayoutFixup fixup = new KrtNativeGeneratorLayoutFixup();
+    fixup.instruction = instruction; fixup.kind = kind; fixup.next = plan.layout_fixups; plan.layout_fixups = fixup;
+    return true;
+}
+
+bool KrtNativeFinalizeGeneratorLayouts(KrtNativeModule module) {
+    KrtAstNode declaration = module.ast.declarations;
+    while (declaration != null) {
+        if (declaration.native_generator != null) {
+            KrtNativeGeneratorPlan plan = declaration.native_generator;
+            plan.object_size = KrtNativeAlignStorage(plan.object_size,16);
+            if (plan.object_size <= 0) { return false; }
+            if (plan.sequence_type != null) { plan.sequence_type.native_size = plan.object_size; plan.sequence_type.native_storage_size = plan.object_size; }
+            if (plan.cursor_type != null) { plan.cursor_type.native_size = plan.object_size; plan.cursor_type.native_storage_size = plan.object_size; }
+            KrtNativeGeneratorLayoutFixup fixup = plan.layout_fixups;
+            while (fixup != null) {
+                if (fixup.instruction < 0 || fixup.instruction >= module.count ||
+                    (fixup.kind == 1 && module.ops[fixup.instruction] != (int32)KrtNativeOp.Const) ||
+                    (fixup.kind == 2 && module.ops[fixup.instruction] != (int32)KrtNativeOp.AggregateCopy)) { return false; }
+                module.args[fixup.instruction] = plan.object_size-(fixup.kind == 2 ? 8 : 0);
+                fixup = fixup.next;
+            }
+        }
+        declaration = declaration.next;
+    }
+    return true;
+}

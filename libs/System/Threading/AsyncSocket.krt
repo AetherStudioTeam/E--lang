@@ -1,0 +1,134 @@
+using System.Sys;
+using System.Threading.Tasks;
+namespace System.Threading;
+
+class SocketWaitGate {}
+class SocketWaitNode {public int32 descriptor;public int16 events;public SocketWaitNode next;}
+struct SocketPollDescriptor {public int32 descriptor;public int16 events;public int16 returned;}
+struct SocketClock {public int64 seconds;public int64 nanoseconds;}
+
+/** Nonblocking Linux socket operations. Each Resume performs at most one I/O. */
+public static class AsyncSocket {
+    private static SocketWaitGate gate=new SocketWaitGate();
+    private static SocketWaitNode head;
+
+    public static SocketWaitNode Register(int64 descriptor,int16 events){
+        if(descriptor<0||descriptor>2147483647){throw (int64)-9;}
+        SocketWaitNode node=new SocketWaitNode();node.descriptor=(int32)descriptor;node.events=events;
+        lock(gate){node.next=head;head=node;}return node;
+    }
+    public static void Unregister(SocketWaitNode target){
+        if(target==null){return;}
+        lock(gate){SocketWaitNode current=head;SocketWaitNode previous=null;
+            while(current!=null){if(current==target){if(previous==null){head=current.next;}else{previous.next=current.next;}delete target;return;}
+                previous=current;current=current.next;}}
+    }
+    public static bool ValidRange(byte[] buffer,int32 offset,int32 count){
+        if(buffer==null||offset<0||count<0){return false;}
+        unsafe(using krt.mem;){int64 length=((int64*)(int64)buffer)[-2];return offset<=length&&count<=length-offset;}
+    }
+    public static int64 MonotonicMilliseconds(){
+        unsafe(using krt.mem;){SocketClock clock;int64 result=Sys.Syscall(228,1,(int64)&clock,0,0,0,0);
+            if(result<0){throw result;}return clock.seconds*1000+clock.nanoseconds/1000000;}
+    }
+    public static int64 Deadline(int32 timeout){
+        if(timeout< -1){throw (int64)-22;}return timeout<0?-1:MonotonicMilliseconds()+timeout;
+    }
+    public static bool Expired(int64 deadline){return deadline>=0&&MonotonicMilliseconds()>=deadline;}
+    /** Poll all retained socket interests. The registry gate is released before waiting. */
+    public static int32 WaitReady(int32 timeout){
+        if(timeout<0){throw (int32)-22;}
+        SocketPollDescriptor[] descriptors=null;int32 count=0;
+        lock(gate){SocketWaitNode node=head;while(node!=null){count++;node=node.next;}
+            descriptors=new SocketPollDescriptor[count];node=head;int32 index=0;
+            while(node!=null){descriptors[index].descriptor=node.descriptor;descriptors[index].events=node.events;index++;node=node.next;}}
+        try{unsafe(using krt.mem;){fixed(SocketPollDescriptor* pointer=descriptors){
+            int64 result=Sys.Syscall(7,(int64)pointer,count,timeout,0,0,0);
+            if(result==-4){return 0;}if(result<0){throw result;}return (int32)result;}}}
+        finally{delete descriptors;}
+    }
+    public static Task<int64> Read(int64 descriptor,byte[] buffer,int32 offset,int32 count){
+        return Read(descriptor,buffer,offset,count,-1);
+    }
+    public static Task<int64> Read(int64 descriptor,byte[] buffer,int32 offset,int32 count,int32 timeout){
+        return new SocketReadFuture(descriptor,buffer,offset,count,timeout);
+    }
+    public static Task<int64> Write(int64 descriptor,byte[] buffer,int32 offset,int32 count){
+        return Write(descriptor,buffer,offset,count,-1);
+    }
+    public static Task<int64> Write(int64 descriptor,byte[] buffer,int32 offset,int32 count,int32 timeout){
+        return new SocketWriteFuture(descriptor,buffer,offset,count,timeout);
+    }
+    /** The observed descriptor belongs to the caller; disposal closes an unobserved accepted socket. */
+    public static Task<int64> Accept(int64 descriptor){return Accept(descriptor,-1);}
+    public static Task<int64> Accept(int64 descriptor,int32 timeout){return new SocketAcceptFuture(descriptor,timeout);}
+}
+
+class SocketAcceptFuture:Task<int64> {
+    private int64 descriptor;private int64 result=-1;private int64 error;private int64 deadline;
+    private bool completed;private bool observed;private SocketWaitNode interest;
+    public SocketAcceptFuture(int64 fd,int32 timeout){descriptor=fd;deadline=AsyncSocket.Deadline(timeout);__krt_register_finalizer((int64)this,&Release);interest=AsyncSocket.Register(fd,1);}
+    private static void Release(int64 pointer){unsafe(using krt.mem;){SocketAcceptFuture future=(SocketAcceptFuture)pointer;future.Dispose();}}
+    public bool IsCompleted(){return completed;}
+    public bool Resume(){
+        if(completed){return true;}int64 value=Sys.Syscall(288,descriptor,0,0,526336,0,0);
+        if(value==-11||value==-4){if(!AsyncSocket.Expired(deadline)){return false;}value=-110;}
+        if(value<0){error=value;}else{result=value;}completed=true;AsyncSocket.Unregister(interest);interest=null;return true;
+    }
+    public int64 GetResult(){if(!completed){throw (int64)-115;}if(error!=0){throw error;}observed=true;return result;}
+    public Task<int64> GetAwaiter(){return this;}
+    public void Dispose(){
+        if(!completed){error=-125;completed=true;}AsyncSocket.Unregister(interest);interest=null;
+        if(!observed&&result>=0){Sys.Syscall(3,result,0,0,0,0,0);result=-1;}
+    }
+    public Task DisposeAsync(){Dispose();return new CompletedTask();}
+}
+
+class SocketReadFuture:Task<int64> {
+    private int64 descriptor;private byte[] buffer;private int32 offset;private int32 count;
+    private int64 result;private int64 error;private int64 deadline;private bool completed;private SocketWaitNode interest;
+    public SocketReadFuture(int64 fd,byte[] storage,int32 first,int32 length,int32 timeout){
+        if(!AsyncSocket.ValidRange(storage,first,length)){throw (int64)-22;}
+        descriptor=fd;buffer=storage;offset=first;count=length;completed=length==0;deadline=AsyncSocket.Deadline(timeout);
+        __krt_register_finalizer((int64)this,&Release);
+        if(!completed){interest=AsyncSocket.Register(fd,1);}
+    }
+    private static void Release(int64 pointer){unsafe(using krt.mem;){SocketReadFuture future=(SocketReadFuture)pointer;future.Dispose();}}
+    public bool IsCompleted(){return completed;}
+    public bool Resume(){
+        if(completed){return true;}int64 value=0;
+        unsafe(using krt.mem;){fixed(byte* pointer=buffer){value=Sys.Syscall(45,descriptor,(int64)(pointer+offset),count,64,0,0);}}
+        if(value==-11||value==-4){if(!AsyncSocket.Expired(deadline)){return false;}value=-110;}
+        if(value<0){error=value;}else{result=value;}completed=true;AsyncSocket.Unregister(interest);interest=null;return true;
+    }
+    public int64 GetResult(){if(!completed){throw (int64)-115;}if(error!=0){throw error;}return result;}
+    public Task<int64> GetAwaiter(){return this;}
+    public void Dispose(){if(!completed){error=-125;completed=true;}AsyncSocket.Unregister(interest);interest=null;buffer=null;}
+    public Task DisposeAsync(){Dispose();return new CompletedTask();}
+}
+
+class SocketWriteFuture:Task<int64> {
+    private int64 descriptor;private byte[] buffer;private int32 offset;private int32 count;
+    private int64 written;private int64 error;private int64 deadline;private bool completed;private SocketWaitNode interest;
+    public SocketWriteFuture(int64 fd,byte[] storage,int32 first,int32 length,int32 timeout){
+        if(!AsyncSocket.ValidRange(storage,first,length)){throw (int64)-22;}
+        descriptor=fd;buffer=storage;offset=first;count=length;completed=length==0;deadline=AsyncSocket.Deadline(timeout);
+        __krt_register_finalizer((int64)this,&Release);
+        if(!completed){interest=AsyncSocket.Register(fd,4);}
+    }
+    private static void Release(int64 pointer){unsafe(using krt.mem;){SocketWriteFuture future=(SocketWriteFuture)pointer;future.Dispose();}}
+    public bool IsCompleted(){return completed;}
+    public bool Resume(){
+        if(completed){return true;}int64 value=0;
+        unsafe(using krt.mem;){fixed(byte* pointer=buffer){value=Sys.Syscall(44,descriptor,(int64)(pointer+offset+written),count-written,16448,0,0);}}
+        if(value==-11||value==-4){if(!AsyncSocket.Expired(deadline)){return false;}value=-110;}
+        else if(value>0&&written+value<count&&AsyncSocket.Expired(deadline)){written+=value;value=-110;}
+        if(value<=0){error=value==0?-32:value;completed=true;}
+        else{written+=value;completed=written==count;}
+        if(completed){AsyncSocket.Unregister(interest);interest=null;}return completed;
+    }
+    public int64 GetResult(){if(!completed){throw (int64)-115;}if(error!=0){throw error;}return written;}
+    public Task<int64> GetAwaiter(){return this;}
+    public void Dispose(){if(!completed){error=-125;completed=true;}AsyncSocket.Unregister(interest);interest=null;buffer=null;}
+    public Task DisposeAsync(){Dispose();return new CompletedTask();}
+}

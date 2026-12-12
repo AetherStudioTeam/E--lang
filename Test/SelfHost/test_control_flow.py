@@ -157,4 +157,8 @@ int32 main(){
             return ''.join(contexts) + 'break;' + '}' * count
 
         self.execute_targets('int32 main(){' + nested(64) + 'return 0;}', 'context-limit')
-        self.reject_targets('int32 main(){return 0;' + nested(65) + '}', 'dead-context-overflow')
+        # Per-function control storage grows from the syntax worklist. There is
+        # no fixed 64-context limit; unreachable nodes still require validation.
+        self.execute_targets('int32 main(){return 0;' + nested(65) + '}', 'dead-deep-context')
+        invalid = 'switch(0){default:' * 65 + 'continue;' + '}' * 65
+        self.reject_targets('int32 main(){return 0;' + invalid + '}', 'dead-deep-invalid-continue')

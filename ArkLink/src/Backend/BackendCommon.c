@@ -105,6 +105,9 @@ static int ark_buffer_ensure_capacity(ArkBuffer* buf, size_t needed) {
     }
 
     size_t new_cap = buf->capacity <= SIZE_MAX / 2 ? buf->capacity * 2 : needed;
+    if (new_cap < needed) {
+        new_cap = needed;
+    }
 
     uint8_t* new_data = (uint8_t*)realloc(buf->data, new_cap);
     if (!new_data) {
@@ -127,7 +130,7 @@ size_t ark_buffer_append(ArkBuffer* buf, const void* data, size_t len) {
                    (uintptr_t)data - (uintptr_t)buf->data < buf->capacity;
     if (internal) {
         source_offset = (uintptr_t)data - (uintptr_t)buf->data;
-        if (len > buf->size - source_offset) {
+        if (source_offset > buf->size || len > buf->size - source_offset) {
             return (size_t)-1;
         }
     }
@@ -220,10 +223,11 @@ static int layout_section_class(ArkSectionKind kind) {
     case ARK_SECTION_BSS:
         return 3;
     case ARK_SECTION_TDATA:
-    case ARK_SECTION_TBSS:
         return 4;
-    default:
+    case ARK_SECTION_TBSS:
         return 5;
+    default:
+        return 6;
     }
 }
 

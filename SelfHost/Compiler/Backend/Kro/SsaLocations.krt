@@ -1,0 +1,114 @@
+// SSA homes describe bits, independently of the canonical word used by an
+// instruction or ABI boundary. Scalar slices never contain pointers. A wide
+// payload has two complete lanes; a wide ABI snapshot remains a word address.
+bool KrtKroSsaSlice(KrtSsaAllocation allocation,int32 value){
+    return allocation.location_kinds!=null&&allocation.location_kinds[value]==1&&allocation.registers[value]>0;
+}
+
+bool KrtKroSsaPair(KrtSsaAllocation allocation,int32 value){
+    return allocation.location_kinds!=null&&allocation.location_kinds[value]==2;
+}
+
+int32 KrtKroSsaLocationRegister(KrtSsaAllocation allocation,int32 value){
+    int32 bank=allocation.registers[value];return bank>=1&&bank<=3?11+bank:-1;
+}
+
+uint64 KrtKroSsaRangeMask(int32 offset,int32 bits){
+    if(offset<0||bits<=0||bits>64||offset>64-bits){return 0;}
+    return bits==64?~(uint64)0:(((uint64)1<<bits)-1)<<offset;
+}
+
+bool KrtKroSsaLocationOverlap(KrtSsaAllocation allocation,int32 left,int32 right){
+    int32 lb=allocation.registers[left];int32 rb=allocation.registers[right];
+    bool lp=KrtKroSsaPair(allocation,left);bool rp=KrtKroSsaPair(allocation,right);
+    if(lb>0&&rb>0){
+        if(lb==rb){
+            uint64 lm=KrtKroSsaSlice(allocation,left)?KrtKroSsaRangeMask(allocation.bit_offsets[left],allocation.bit_widths[left]):~(uint64)0;
+            uint64 rm=KrtKroSsaSlice(allocation,right)?KrtKroSsaRangeMask(allocation.bit_offsets[right],allocation.bit_widths[right]):~(uint64)0;
+            if((lm&rm)!=0){return true;}
+        }
+        return (lp&&(allocation.register_highs[left]==rb||(rp&&allocation.register_highs[left]==allocation.register_highs[right])))||
+            (rp&&allocation.register_highs[right]==lb);
+    }
+    if(lb!=0||rb!=0){return false;}
+    int32 ls=allocation.spills[left];int32 rs=allocation.spills[right];
+    return ls==rs||(lp&&(allocation.spills_highs[left]==rs||(rp&&allocation.spills_highs[left]==allocation.spills_highs[right])))||
+        (rp&&allocation.spills_highs[right]==ls);
+}
+
+bool KrtKroSsaLocationBinary(KrtKroObject output,ref int32 pc,int32 code,int32 destination,int32 source){
+    return KrtKroNativeByte(output,ref pc,72+(source>=8?4:0)+(destination>=8?1:0))&&
+        KrtKroNativeByte(output,ref pc,code)&&KrtKroNativeByte(output,ref pc,192+(source&7)*8+(destination&7));
+}
+
+bool KrtKroSsaLocationShift(KrtKroObject output,ref int32 pc,int32 target,int32 extension,int32 count){
+    if(count==0){return true;}
+    return count>0&&count<64&&KrtKroNativeByte(output,ref pc,72+(target>=8?1:0))&&
+        KrtKroNativeByte(output,ref pc,193)&&KrtKroNativeByte(output,ref pc,192+extension*8+(target&7))&&KrtKroNativeByte(output,ref pc,count);
+}
+
+bool KrtKroSsaLocationImmediate(KrtKroObject output,ref int32 pc,int32 target,uint64 bits){
+    return KrtKroNativeByte(output,ref pc,72+(target>=8?1:0))&&KrtKroNativeByte(output,ref pc,184+(target&7))&&
+        KrtKroNativeU64(output,ref pc,(int64)bits);
+}
+
+bool KrtKroSsaSliceReadInto(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtKroObject output,ref int32 pc,int32 value,int32 target){
+    if(!KrtKroSsaSlice(allocation,value)||target<0||target>15){return false;}
+    int32 incoming=KrtKroSsaLocationRegister(allocation,value);int32 bits=allocation.bit_widths[value];int32 offset=allocation.bit_offsets[value];
+    if(incoming<0||incoming==target||KrtKroSsaRangeMask(offset,bits)==0){return false;}
+    if(offset==0&&(bits==8||bits==16||bits==32)){
+        bool is_unsigned=KrtSsaIntegerUnsigned(ssa.semantic_widths[value]);
+        int32 prefix=64+((bits!=32||!is_unsigned)?8:0)+(target>=8?4:0)+(incoming>=8?1:0);
+        if(prefix!=64&&!KrtKroNativeByte(output,ref pc,prefix)){return false;}
+        if(bits==32){if(!KrtKroNativeByte(output,ref pc,is_unsigned?139:99)){return false;}}
+        else{int32 extension=is_unsigned?(bits==8?182:183):(bits==8?190:191);
+            if(!KrtKroNativeByte(output,ref pc,15)||!KrtKroNativeByte(output,ref pc,extension)){return false;}}
+        return KrtKroNativeByte(output,ref pc,192+(target&7)*8+(incoming&7));
+    }
+    // Only the requested destination changes. This also permits successive
+    // ABI argument reads without destroying arguments already in their regs.
+    return KrtForeignMove(output,ref pc,target,incoming)&&
+        KrtKroSsaLocationShift(output,ref pc,target,4,64-offset-bits)&&
+        KrtKroSsaLocationShift(output,ref pc,target,KrtSsaIntegerUnsigned(ssa.semantic_widths[value])?5:7,64-bits);
+}
+
+bool KrtKroSsaSliceStore(KrtSsaAllocation allocation,KrtKroObject output,ref int32 pc,int32 value){
+    if(!KrtKroSsaSlice(allocation,value)){return false;}
+    int32 bank=KrtKroSsaLocationRegister(allocation,value);int32 bits=allocation.bit_widths[value];int32 offset=allocation.bit_offsets[value];
+    uint64 mask=KrtKroSsaRangeMask(offset,bits);if(bank<0||mask==0){return false;}
+    if(allocation.packed_exclusive!=null&&allocation.packed_exclusive[value]&&offset==0){return KrtForeignMove(output,ref pc,bank,0);}
+    // Rotate a byte/word lane to the low end, replace only that lane, then
+    // restore its position. RAX and every neighbouring slice stay intact.
+    // Like the generic mask/OR store, this path does not preserve flags.
+    if(bits==8||bits==16){
+        if(!KrtKroSsaLocationShift(output,ref pc,bank,1,offset)){return false;}
+        if(bits==16&&!KrtKroNativeByte(output,ref pc,102)){return false;}
+        if(!KrtKroNativeByte(output,ref pc,65)||!KrtKroNativeByte(output,ref pc,bits==8?136:137)||
+            !KrtKroNativeByte(output,ref pc,192+(bank&7))){return false;}
+        return KrtKroSsaLocationShift(output,ref pc,bank,0,offset);
+    }
+    // End-point half words can preserve the other lane with shifts or a
+    // zero-extending register move. RAX remains the complete input word;
+    // R10 is scratch and no already prepared ABI argument is touched.
+    if(bits==32&&(offset==0||offset==32)){
+        // mov r10d,eax: truncate only the private scratch copy.
+        if(!KrtKroNativeByte(output,ref pc,68)||!KrtKroNativeByte(output,ref pc,139)||
+            !KrtKroNativeByte(output,ref pc,208)){return false;}
+        if(offset==0){
+            if(!KrtKroSsaLocationShift(output,ref pc,bank,5,32)||
+                !KrtKroSsaLocationShift(output,ref pc,bank,4,32)){return false;}
+        }else{
+            // mov bankd,bankd preserves its low lane and clears the high lane.
+            if(!KrtKroSsaLocationShift(output,ref pc,10,4,32)||
+                !KrtKroNativeByte(output,ref pc,69)||!KrtKroNativeByte(output,ref pc,139)||
+                !KrtKroNativeByte(output,ref pc,192+(bank&7)*9)){return false;}
+        }
+        return KrtKroSsaLocationBinary(output,ref pc,9,bank,10);
+    }
+    // RAX is canonical input. R10/R11 are scratch, so every neighbouring
+    // live slice and every already prepared ordinary ABI argument survives.
+    return KrtForeignMove(output,ref pc,10,0)&&KrtKroSsaLocationImmediate(output,ref pc,11,KrtKroSsaRangeMask(0,bits))&&
+        KrtKroSsaLocationBinary(output,ref pc,33,10,11)&&KrtKroSsaLocationShift(output,ref pc,10,4,offset)&&
+        KrtKroSsaLocationImmediate(output,ref pc,11,~mask)&&KrtKroSsaLocationBinary(output,ref pc,33,bank,11)&&
+        KrtKroSsaLocationBinary(output,ref pc,9,bank,10);
+}

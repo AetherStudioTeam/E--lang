@@ -1,0 +1,45 @@
+// A canonical class pointer carries one field region per nominal owner.
+// Primary-only objects keep the ordinary constant-offset path.
+bool KrtKroNativeClassFieldAddressRegisters(KrtKroObject output,ref int32 pc,int64 offset) {
+    if (offset < 0 || offset > 2147483647 ||
+        !KrtKroNativeCode(output,ref pc,0x088b48,3) ||
+        !KrtKroNativeCode(output,ref pc,0xd13948,3) ||
+        !KrtKroNativeCode(output,ref pc,0x840f,2)) { return false; }
+    // RAX is the complete receiver and RDX is its nominal owner. The header
+    // read retains the null trap. A class's own owner-row delta is zero,
+    // including graphs: native_offset == native_class_own_offset for self.
+    // Other descriptor identities retain the full owner-row lookup below.
+    int32 exact = pc; if (!KrtKroNativeU32(output,ref pc,0) ||
+        !KrtKroNativeCode(output,ref pc,0x045841f6,4) ||
+        !KrtKroNativeCode(output,ref pc,0x840f,2)) { return false; }
+    int32 legacy = pc; if (!KrtKroNativeU32(output,ref pc,0) ||
+        !KrtKroNativeCode(output,ref pc,0x60718b48,4) ||
+        !KrtKroNativeCode(output,ref pc,0xf68548,3) ||
+        !KrtKroNativeCode(output,ref pc,0x840f,2)) { return false; }
+    int32 primary = pc; if (!KrtKroNativeU32(output,ref pc,0) ||
+        !KrtKroNativeCode(output,ref pc,0x68498b48,4)) { return false; }
+    int32 loop = pc;
+    if (!KrtKroNativeCode(output,ref pc,0x113948,3) || !KrtKroNativeCode(output,ref pc,0x840f,2)) { return false; }
+    int32 matched = pc; if (!KrtKroNativeU32(output,ref pc,0) ||
+        !KrtKroNativeCode(output,ref pc,0x10c18348,4) || !KrtKroNativeCode(output,ref pc,0xceff48,3) ||
+        !KrtKroNativeCode(output,ref pc,0x850f,2)) { return false; }
+    int32 again = pc;
+    if (!KrtKroNativeU32(output,ref pc,loop-again-4) ||
+        !KrtKroNativeByte(output,ref pc,191) || !KrtKroNativeU32(output,ref pc,126) ||
+        !KrtKroPlatformExit(output,ref pc)) { return false; }
+    int32 found = pc;
+    if (!KrtKroNativeCode(output,ref pc,0x08410348,4)) { return false; }
+    int32 finish = pc;
+    return KrtKroNativeCode(output,ref pc,0xc08148,3) && KrtKroNativeU32(output,ref pc,(int32)offset) &&
+        KrtKroEmitTextU32(output,exact,finish-exact-4) &&
+        KrtKroEmitTextU32(output,legacy,finish-legacy-4) &&
+        KrtKroEmitTextU32(output,primary,finish-primary-4) && KrtKroEmitTextU32(output,matched,found-matched-4);
+}
+
+// Keep the legacy stack transfer for unproved SSA shapes and other backends.
+// Check the offset before emitting either pop, including for direct callers.
+bool KrtKroNativeClassFieldAddress(KrtKroObject output,ref int32 pc,int64 offset) {
+    if(offset<0||offset>2147483647){return false;}
+    return KrtKroNativeCode(output,ref pc,0x585a,2)&&
+        KrtKroNativeClassFieldAddressRegisters(output,ref pc,offset)&&KrtKroNativeByte(output,ref pc,80);
+}

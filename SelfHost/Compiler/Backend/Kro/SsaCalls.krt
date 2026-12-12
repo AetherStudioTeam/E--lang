@@ -1,0 +1,81 @@
+// Internal Kairote calls consume complete SSA values. Their arguments have
+// already been evaluated in source order; placing them in ABI registers does
+// not need a second expression stack or a saved/aligned rsp round trip.
+int32 KrtKroSsaArgumentRegister(int32 argument){
+    if(argument==0){return 7;}if(argument==1){return 6;}
+    if(argument==2){return 2;}if(argument==3){return 1;}
+    if(argument==4){return 8;}if(argument==5){return 9;}return -1;
+}
+
+// SSA homes are callee-saved banks or rbp-relative slots, so writing an ABI
+// argument cannot destroy the source of another argument. Copy complete words
+// directly, including floating bits and aggregate/reference carriers.
+bool KrtKroSsaCallArgument(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtKroObject output,
+    ref int32 pc,int32 value,int32 argument){
+    if(value<0||value>=ssa.count||!ssa.results[value]){return false;}
+    int32 target=KrtKroSsaArgumentRegister(argument);if(target<0){return false;}
+    if(KrtDriverOptimization<=0||KrtDriverDebug||ssa.handlers[ssa.block_functions[ssa.value_blocks[value]]]){
+        return KrtKroSsaRead(ssa,allocation,output,ref pc,value)&&KrtKroNativeMoveArg(output,ref pc,argument);
+    }
+    if(KrtKroSsaCallTransferRegister(allocation,value)==target){return true;}
+    if(KrtKroSsaPair(allocation,value)){return KrtKroSsaWideReadWord(ssa,allocation,output,ref pc,value)&&KrtForeignMove(output,ref pc,target,0);}
+    if(KrtKroSsaSlice(allocation,value)){return KrtKroSsaSliceReadInto(ssa,allocation,output,ref pc,value,target);}
+    int32 low=target&7;
+    if(ssa.ops[value]==1){
+        int64 immediate=ssa.args[value];
+        if(immediate==0){
+            return (target<8||KrtKroNativeByte(output,ref pc,69))&&
+                KrtKroNativeByte(output,ref pc,49)&&KrtKroNativeByte(output,ref pc,192+low*9);
+        }
+        if(immediate>0&&immediate<=4294967295){
+            return (target<8||KrtKroNativeByte(output,ref pc,65))&&
+                KrtKroNativeByte(output,ref pc,184+low)&&KrtKroNativeU32(output,ref pc,(int32)immediate);
+        }
+        if(immediate>=-2147483648&&immediate<0){
+            return KrtKroNativeByte(output,ref pc,target<8?72:73)&&KrtKroNativeByte(output,ref pc,199)&&
+                KrtKroNativeByte(output,ref pc,192+low)&&KrtKroNativeU32(output,ref pc,(int32)immediate);
+        }
+        return KrtKroNativeByte(output,ref pc,target<8?72:73)&&KrtKroNativeByte(output,ref pc,184+low)&&
+            KrtKroNativeU64(output,ref pc,immediate);
+    }
+    int32 bank=allocation.registers[value];
+    if(bank>0){
+        return bank<=3&&KrtKroNativeByte(output,ref pc,target<8?76:77)&&
+            KrtKroNativeByte(output,ref pc,137)&&KrtKroNativeByte(output,ref pc,192+(bank+3)*8+low);
+    }
+    if(allocation.spills[value]<0){return false;}
+    int32 displacement=-8*(allocation.spills[value]+1);bool small=displacement>=-128&&displacement<=127;
+    return KrtKroNativeByte(output,ref pc,target<8?72:76)&&KrtKroNativeByte(output,ref pc,139)&&
+        KrtKroNativeByte(output,ref pc,(small?69:133)+low*8)&&
+        (small?KrtKroNativeByte(output,ref pc,displacement):KrtKroNativeU32(output,ref pc,displacement));
+}
+
+bool KrtKroSsaDirectCall(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtKroObject output,
+    ref int32 pc,int32 value,ref int32 relocation) {
+    if(value<0||value>=ssa.count||ssa.ops[value]!=19||
+        ssa.extra[value]<0||ssa.extra[value]!=ssa.operand_counts[value]){return false;}
+    int32 arity=ssa.operand_counts[value];int32 start=ssa.operand_starts[value];
+    int32 stacked=arity>6?arity-6:0;
+    int64 bytes=((int64)stacked+(stacked&1))*8;
+    if(bytes>2147483647){return false;}
+    // Every SSA instruction leaves the physical expression stack empty. The
+    // frame and dynamic stack allocations are multiples of sixteen bytes.
+    // Padding precedes arguments so argument seven stays nearest the return PC.
+    if((stacked&1)!=0&&!KrtKroNativeCode(output,ref pc,0x08ec8348,4)){return false;}
+    int32 argument=arity-1;
+    while(argument>=6){
+        if(!KrtKroSsaRead(ssa,allocation,output,ref pc,ssa.operands[start+argument])||
+            !KrtKroNativeByte(output,ref pc,80)){return false;}
+        argument--;
+    }
+    argument=0;
+    while(argument<arity&&argument<6){
+        if(!KrtKroSsaCallArgument(ssa,allocation,output,ref pc,ssa.operands[start+argument],argument)){return false;}
+        argument++;
+    }
+    if(!KrtKroNativeByte(output,ref pc,232)){return false;}
+    relocation=pc;
+    if(!KrtKroNativeU32(output,ref pc,0)){return false;}
+    if(bytes!=0&&(!KrtKroNativeCode(output,ref pc,0xc48148,3)||!KrtKroNativeU32(output,ref pc,(int32)bytes))){return false;}
+    return !ssa.results[value]||KrtKroSsaStore(ssa,allocation,output,ref pc,value);
+}

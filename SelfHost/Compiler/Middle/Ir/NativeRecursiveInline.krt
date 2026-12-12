@@ -1,0 +1,208 @@
+// Bounded expansion copies a return continuation into every exit. The final
+// recursive call/combine/return therefore stays in one block, permitting the
+// general associative tail transformation without introducing join phis.
+class KrtNativeRecursiveContinuation {
+    public int32 index;
+    public int32 slots;
+    public int32 depth;
+    public KrtNativeRecursiveContinuation next;
+}
+
+class KrtNativeRecursiveExpansion {
+    public KrtNativeModule source;
+    public KrtNativeModule output;
+    public int32 function_index;
+    public int32 first;
+    public int32 last;
+    public int32 locals;
+    public int32 copies;
+}
+
+KrtNativeModule KrtNativeOptimizationBuffer() {
+    KrtNativeModule output = new KrtNativeModule(); output.capacity = 64; output.current_source_position = -1;
+    output.ops = new int32[64]; output.args = new int64[64]; output.extra = new int64[64]; output.instruction_positions = new int64[64];
+    return output;
+}
+
+bool KrtNativeRecursiveAcyclic(KrtNativeModule module,int32 index,int32 first,int32 last,int32[] colors) {
+    if (index < first || index >= last) { return false; }
+    int32 offset = index - first;
+    if (colors[offset] == 1) { return false; }
+    if (colors[offset] == 2) { return true; }
+    colors[offset] = 1; int32 op = module.ops[index]; bool ok = false;
+    if (op == 20) { ok = module.extra[index] == 1; }
+    else if (op == 17) { ok = KrtNativeRecursiveAcyclic(module,(int32)module.args[index],first,last,colors); }
+    else if (op == 18) {
+        ok = KrtNativeRecursiveAcyclic(module,(int32)module.args[index],first,last,colors) &&
+            KrtNativeRecursiveAcyclic(module,(int32)module.extra[index],first,last,colors);
+    } else { ok = KrtNativeRecursiveAcyclic(module,index + 1,first,last,colors); }
+    colors[offset] = ok ? 2 : 0; return ok;
+}
+
+bool KrtNativeRecursiveLaterCall(KrtNativeModule module,int32 function_index,int32 index,int32 last) {
+    index = index + 1;
+    while (index < last) {
+        int32 op = module.ops[index];
+        if (op == 19 && module.args[index] == function_index) { return true; }
+        if (op == 17 || op == 18 || op == 20) { return false; }
+        index = index + 1;
+    }
+    return false;
+}
+
+bool KrtNativeRecursiveCandidate(KrtNativeModule module,KrtAstNode function_node,int32 function_index) {
+    if (function_node == null || function_node.syntax_foreign_c || KrtNativeTailResultWidth(function_node,module) == 0 ||
+        module.parameter_counts[function_index] > 8 || module.local_counts[function_index] > 32) { return false; }
+    KrtAstNode parameter = function_node.declarations;
+    while (parameter != null) {
+        if (parameter.native_ref || parameter.native_float != 0 || parameter.native_wide || parameter.native_type != null ||
+            parameter.native_string || parameter.native_array || parameter.native_pointer_depth != 0 || parameter.native_function_pointer != null) { return false; }
+        parameter = parameter.next;
+    }
+    int32 first = module.starts[function_index]; int32 last = function_index + 1 < module.function_count ? module.starts[function_index + 1] : module.count;
+    if (last - first > 48) { return false; }
+    int32 index = first; int32 blocks = 1; bool expandable = false;
+    while (index < last) {
+        int32 op = module.ops[index];
+        if (op == 19) {
+            if (module.args[index] != function_index || module.extra[index] != module.parameter_counts[function_index]) { return false; }
+            expandable = expandable || KrtNativeRecursiveLaterCall(module,function_index,index,last);
+        } else if (!((op >= 0 && op <= 18) || op == 20 || op == 27 || op == 28 || op == 31 || op == 32)) { return false; }
+        if (op == 17 || op == 18) { blocks = blocks + 1; }
+        index = index + 1;
+    }
+    if (!expandable || blocks > 12) { return false; }
+    int32[] colors = new int32[last - first];
+    bool acyclic = KrtNativeRecursiveAcyclic(module,first,first,last,colors); delete colors; return acyclic;
+}
+
+bool KrtNativeRecursiveEmit(KrtNativeRecursiveExpansion expansion,int32 op,int64 argument,int64 extra,int64 position) {
+    if (expansion.output.count >= 384) { return false; }
+    expansion.output.current_source_position = position;
+    return KrtNativeEmit(expansion.output,op,argument,extra) >= 0;
+}
+
+bool KrtNativeRecursivePath(KrtNativeRecursiveExpansion expansion,int32 index,int32 slots,int32 depth,KrtNativeRecursiveContinuation continuation) {
+    KrtNativeModule source = expansion.source;
+    while (index >= expansion.first && index < expansion.last) {
+        int32 op = source.ops[index]; int64 argument = source.args[index]; int64 extra = source.extra[index];
+        int64 position = source.instruction_positions != null ? source.instruction_positions[index] : -1;
+        if (op == 20 && continuation != null) {
+            return KrtNativeRecursivePath(expansion,continuation.index,continuation.slots,continuation.depth,continuation.next);
+        }
+        if (op == 19 && depth > 0 && KrtNativeRecursiveLaterCall(source,expansion.function_index,index,expansion.last)) {
+            int32 nested_slots = expansion.locals; int32 locals = source.local_counts[expansion.function_index];
+            if (nested_slots > 4096 - locals) { return false; }
+            expansion.locals = nested_slots + locals; int32 parameter = source.parameter_counts[expansion.function_index];
+            while (parameter > 0) {
+                parameter = parameter - 1;
+                if (!KrtNativeRecursiveEmit(expansion,3,nested_slots + parameter,0,position)) { return false; }
+            }
+            int32 local = source.parameter_counts[expansion.function_index];
+            while (local < locals) {
+                if (!KrtNativeRecursiveEmit(expansion,1,0,0,position) || !KrtNativeRecursiveEmit(expansion,3,nested_slots + local,0,position)) { return false; }
+                local = local + 1;
+            }
+            KrtNativeRecursiveContinuation next = new KrtNativeRecursiveContinuation();
+            next.index = index + 1; next.slots = slots; next.depth = depth; next.next = continuation;
+            expansion.copies = expansion.copies + 1;
+            bool ok = KrtNativeRecursivePath(expansion,expansion.first,nested_slots,depth - 1,next); delete next; return ok;
+        }
+        if (op == 17) { index = (int32)argument; continue; }
+        if (op == 18) {
+            int32 branch = expansion.output.count;
+            if (!KrtNativeRecursiveEmit(expansion,18,0,0,position)) { return false; }
+            expansion.output.args[branch] = expansion.output.count;
+            if (!KrtNativeRecursivePath(expansion,(int32)argument,slots,depth,continuation)) { return false; }
+            expansion.output.extra[branch] = expansion.output.count;
+            return KrtNativeRecursivePath(expansion,(int32)extra,slots,depth,continuation);
+        }
+        if (op == 2 || op == 3) { argument = argument + slots; }
+        if (!KrtNativeRecursiveEmit(expansion,op,argument,extra,position)) { return false; }
+        if (op == 20) { return true; }
+        index = index + 1;
+    }
+    return false;
+}
+
+bool KrtNativeExpandRecursiveCalls(KrtNativeModule module) {
+    if (KrtDriverDebug) { return true; }
+    // Most modules have no eligible recursive body. Avoid cloning their whole
+    // instruction stream solely to run an optional structural optimization.
+    bool[] candidates=new bool[module.function_count];bool eligible=false;
+    int32 candidate_index=0;KrtAstNode candidate_node=module.function_ast;
+    while(candidate_index<module.function_count){
+        candidates[candidate_index]=KrtNativeRecursiveCandidate(module,candidate_node,candidate_index);
+        eligible=eligible||candidates[candidate_index];candidate_index++;
+        if(candidate_node!=null){candidate_node=candidate_node.next;}
+    }
+    if(!eligible){delete candidates;return true;}
+    KrtNativeModule rewritten = KrtNativeOptimizationBuffer();
+    int32[] starts = new int32[module.function_capacity]; int32[] mapping = new int32[module.count + 1];
+    KrtAstNode patch_list = null; int32[] local_counts = new int32[module.function_count];
+    int32 remaining_growth=module.count/4;if(remaining_growth<384){remaining_growth=384;}
+    int32 function_index = 0; KrtAstNode function_node = module.function_ast;
+    while (function_index < module.function_count) {
+        int32 first = module.starts[function_index]; int32 last = function_index + 1 < module.function_count ? module.starts[function_index + 1] : module.count;
+        starts[function_index] = rewritten.count; local_counts[function_index] = module.local_counts[function_index];
+        KrtNativeRecursiveExpansion expansion = null; bool expanded = false;
+        if (candidates[function_index]) {
+            int32 depth=1;
+            while(depth<=3){
+                KrtNativeRecursiveExpansion probe=new KrtNativeRecursiveExpansion();probe.source=module;probe.output=KrtNativeOptimizationBuffer();
+                probe.function_index=function_index;probe.first=first;probe.last=last;probe.locals=local_counts[function_index];
+                bool valid=KrtNativeRecursivePath(probe,first,0,depth,null)&&probe.copies>0;
+                int32 reuse=valid?KrtNativeRecursiveReuseCalls(probe,function_node): -1;
+                int32 growth=probe.output.count-(last-first);
+                // Stop at the first depth exposing reuse. Larger expansion
+                // otherwise stays inside per-body and per-module budgets.
+                valid=valid&&reuse>=0&&probe.output.count<=384&&growth<=remaining_growth&&
+                    (int64)rewritten.count+probe.output.count+module.count-last<=16777216;
+                if(!valid){KrtNativeRecursiveDisposeBuffer(probe.output);delete probe;break;}
+                if(expansion!=null){KrtNativeRecursiveDisposeBuffer(expansion.output);delete expansion;}
+                expansion=probe;expanded=true;
+                if(reuse>0){break;}depth++;
+            }
+        }
+        if (expanded) {
+            int32 base_offset = rewritten.count; int32 index = 0;
+            while (index < expansion.output.count) {
+                rewritten.current_source_position = expansion.output.instruction_positions[index];
+                int32 op = expansion.output.ops[index]; int64 argument = expansion.output.args[index]; int64 extra = expansion.output.extra[index];
+                if (op == 18) { argument = argument + base_offset; extra = extra + base_offset; }
+                if (KrtNativeEmit(rewritten,op,argument,extra) < 0) { return false; }
+                index = index + 1;
+            }
+            local_counts[function_index] = expansion.locals;
+            remaining_growth=remaining_growth-(expansion.output.count-(last-first));
+        } else {
+            int32 index = first;
+            while (index < last) {
+                mapping[index] = rewritten.count;
+                rewritten.current_source_position = module.instruction_positions != null ? module.instruction_positions[index] : -1;
+                if (module.ops[index] == 17 || module.ops[index] == 18 || module.ops[index] == 50) {
+                    KrtAstNode patch = KrtAstMake(KrtAstKind.Type,0,0); patch.value = rewritten.count; patch.next = patch_list; patch_list = patch;
+                }
+                if (KrtNativeEmit(rewritten,module.ops[index],module.args[index],module.extra[index]) < 0) { return false; }
+                index = index + 1;
+            }
+        }
+        if (expansion != null) {
+            KrtNativeRecursiveDisposeBuffer(expansion.output);delete expansion;
+        }
+        function_index = function_index + 1; if (function_node != null) { function_node = function_node.next; }
+    }
+    mapping[module.count] = rewritten.count;
+    while (patch_list != null) {
+        int32 index = (int32)patch_list.value;
+        rewritten.args[index] = mapping[(int32)rewritten.args[index]];
+        if (rewritten.ops[index] == 18) { rewritten.extra[index] = mapping[(int32)rewritten.extra[index]]; }
+        KrtAstNode next = patch_list.next; delete patch_list; patch_list = next;
+    }
+    function_index = 0;
+    while (function_index < module.function_count) { module.local_counts[function_index] = local_counts[function_index]; function_index = function_index + 1; }
+    delete module.ops; delete module.args; delete module.extra; delete module.starts; delete module.instruction_positions;
+    module.ops = rewritten.ops; module.args = rewritten.args; module.extra = rewritten.extra; module.instruction_positions = rewritten.instruction_positions;
+    module.starts = starts; module.count = rewritten.count; module.capacity = rewritten.capacity;
+    delete candidates;delete mapping; delete local_counts; delete rewritten; return true;
+}

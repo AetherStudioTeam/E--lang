@@ -1,0 +1,25 @@
+// An edge can branch directly only when every live phi already occupies its
+// destination location. Constants still need a copy even if allocation gave
+// their unused source a coincidentally matching location.
+bool KrtKroSsaEdgeHasNoCopies(KrtSsaModule ssa,KrtSsaAllocation allocation,int32 predecessor,int32 target){
+    if(target<0||target>=ssa.block_count){return false;}
+    int32 first=ssa.block_phis[target];int32 last=first+ssa.block_phi_counts[target];
+    int32 value=first;
+    while(value<last){
+        if(ssa.ops[value]==101&&ssa.uses[value]>0){
+            int32 operand=0;bool found=false;
+            while(operand<ssa.operand_counts[value]){
+                int32 position=ssa.operand_starts[value]+operand;
+                if(ssa.phi_predecessors[position]==predecessor){
+                    int32 incoming=ssa.operands[position];
+                    if(ssa.ops[incoming]==1||!KrtKroSsaSameLocation(allocation,incoming,value)){return false;}
+                    found=true;break;
+                }
+                operand++;
+            }
+            if(!found){return false;}
+        }
+        value++;
+    }
+    return true;
+}

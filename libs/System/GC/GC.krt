@@ -1,0 +1,14 @@
+namespace System;
+
+/** Managed heap collection, shared by all modules in the process. */
+public static class GC {
+    /** Collect unreachable objects; finalizers run outside the registry lock. */
+    public static int64 Collect(){return __krt_gc_collect();}
+    public static int64 LiveBytes(){return __krt_gc_stat(0);}
+    public static int64 LiveObjects(){return __krt_gc_stat(1);}
+    public static int64 CollectionCount(){return __krt_gc_stat(2);}
+    public static int64 ReclaimedBytes(){return __krt_gc_stat(3);}
+    public static int64 FinalizerErrors(){return __krt_gc_stat(4);}
+    public static int64 SnapshotFailures(){return __krt_gc_stat(5);}
+    public static void Enable(bool enabled){__krt_gc_enable(enabled);}
+}

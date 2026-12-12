@@ -1,0 +1,17 @@
+// Build the complete value in a separate frame before a destination copy.
+// This keeps aliases and initializer side effects in ordinary source order.
+bool KrtNativeLowerFixedArrayLiteral(KrtAstNode expression,KrtAstNode ast,KrtNativeModule module,int64 source) {
+    if(!KrtNativeLowerAggregateDefault(expression,module)){return false;}
+    KrtAstNode element=expression.left;KrtAstNode item=KrtNativeArrayElement(expression);
+    int32 stride=KrtNativeSemanticStride(expression);int32 index=0;
+    while(element!=null){
+        if(index>=expression.native_fixed_length||KrtNativeEmit(module,(int32)KrtNativeOp.Dup,0,0)<0||
+            KrtNativeEmit(module,(int32)KrtNativeOp.Address,0,index*stride)<0||
+            !KrtNativeLowerExpression(element,ast,module,source)){return false;}
+        if(KrtNativeInlineValue(item)){
+            if(!KrtNativeConvertInlineValue(module,element,item)||!KrtNativeLowerAggregateCopy(item,module)){return false;}
+        }else if(!KrtNativeConvertValue(module,element,item)||KrtNativeEmit(module,(int32)KrtNativeOp.Store,0,stride)<0){return false;}
+        index=index+1;element=element.next;
+    }
+    return index==expression.child_count;
+}

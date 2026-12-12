@@ -1,0 +1,107 @@
+// Preserve only banks which a proved scalar emitter can actually read or
+// write. Allocation remains unchanged: a producer's physical destination can
+// be its fused cast, RAX, or an adjacent call's ABI register. Unknown emitters
+// keep the full bank, including their unallocated scratch registers.
+int32 KrtKroSsaActualBankHome(KrtSsaModule ssa,KrtSsaAllocation allocation,int32 value){
+    if(value<0||value>=ssa.count||!ssa.results[value]){return 7;}
+    if(ssa.ops[value]==1){return 0;}
+    int32 bank=allocation.registers[value];
+    int32 mask=bank==0?0:bank>=1&&bank<=3?1<<(bank-1):7;
+    if(KrtKroSsaPair(allocation,value)){int32 high=allocation.register_highs[value];
+        mask=mask|(high==0?0:high>=1&&high<=3?1<<(high-1):7);}
+    return mask;
+}
+
+int32 KrtKroSsaActualBankRead(KrtSsaModule ssa,KrtSsaAllocation allocation,int32 value){
+    if(value>=0&&value<ssa.count&&allocation.rax_values!=null&&allocation.rax_values[value]){return 0;}
+    return KrtKroSsaActualBankHome(ssa,allocation,value);
+}
+
+int32 KrtKroSsaActualBankStore(KrtSsaModule ssa,KrtSsaAllocation allocation,int32 value){
+    int32 cast=KrtKroSsaResultCast(ssa,value);if(cast>=0){value=cast;}
+    if(ssa.uses[value]==0||ssa.ops[value]==1||KrtKroSsaReturnProduced(ssa,value)||
+        (allocation.rax_values!=null&&allocation.rax_values[value])){return 0;}
+    return KrtKroSsaActualBankHome(ssa,allocation,value);
+}
+
+int32 KrtKroSsaActualBankTarget(int32 target){
+    return target>=12&&target<=14?1<<(target-12):target>=0&&target<=11?0:7;
+}
+
+int32 KrtKroSsaActualBanks(KrtSsaModule ssa,KrtSsaAllocation allocation,
+    KrtForeignModulePlan foreign_plans,KrtSsaGcFrameInfo gc_frames,int32 function_index,bool compact){
+    if(!compact||KrtDriverOptimization<=0||KrtDriverDebug||ssa.handlers[function_index]||
+        gc_frames==null||gc_frames.functions[function_index]||foreign_plans.functions[function_index]!=null||
+        (ssa.source.aggregate_return_sizes!=null&&ssa.source.aggregate_return_sizes[function_index]!=0)||
+        (function_index==ssa.source.entry&&KrtDriverPlatformTarget==1&&ssa.source.parameter_counts[function_index]>0)){return 7;}
+    // No accepted instruction uses a bank as hidden scratch. Entry argv is
+    // the sole implicit bank read/write outside this scalar instruction set.
+    int32 mask=function_index==ssa.source.entry&&KrtDriverPlatformTarget==0&&
+        ssa.source.parameter_counts[function_index]>0?4:0;
+    int32 value=ssa.starts[function_index];
+    while(value<ssa.ends[function_index]){
+        int32 op=ssa.ops[value];
+        if(op==0){value++;continue;}
+        if(!(KrtKroSsaScalarOp(op)||op==17||op==18||op==19||op==20||op==101)||
+            (ssa.results[value]&&(!KrtSsaPureScalar(ssa,value)||!KrtSsaIntegerWidth(ssa.semantic_widths[value])))||
+            (op==28&&!KrtSsaIntegerWidth(ssa.args[value]))||
+            (op==19&&(ssa.args[value]<0||ssa.extra[value]!=ssa.operand_counts[value]||
+                ssa.operand_counts[value]>6||KrtForeignInstructionPlan(foreign_plans,ssa,value)!=null))){return 7;}
+        int32 start=ssa.operand_starts[value];int32 count=ssa.operand_counts[value];int32 operand=0;
+        while(operand<count){
+            int32 incoming=ssa.operands[start+operand];
+            if(!KrtSsaPureScalar(ssa,incoming)||!KrtSsaIntegerWidth(ssa.semantic_widths[incoming])){return 7;}
+            operand++;
+        }
+        // Edge emission omits coincident nonconstant homes. Every other phi
+        // input is read and the destination written, including copy cycles.
+        if(op==101){
+            if(ssa.uses[value]>0){operand=0;while(operand<count){
+                int32 incoming=ssa.operands[start+operand];
+                if(ssa.ops[incoming]==1||!KrtKroSsaSameLocation(allocation,incoming,value)){
+                    mask=mask|KrtKroSsaActualBankRead(ssa,allocation,incoming)|KrtKroSsaActualBankStore(ssa,allocation,value);
+                }
+                operand++;
+            }}
+            value++;continue;
+        }
+        if(op==28&&KrtKroSsaCastProduced(ssa,value)){value++;continue;}
+        if(op==16&&KrtKroSsaComparisonBranch(ssa,value)>=0){
+            operand=0;while(operand<count){mask=mask|KrtKroSsaActualBankRead(ssa,allocation,ssa.operands[start+operand]);operand++;}
+            value++;continue;
+        }
+        if(op==18&&count==1&&KrtKroSsaComparisonBranch(ssa,ssa.operands[start])==value){value++;continue;}
+        if(op==20){
+            if(count==1&&!KrtKroSsaReturnProduced(ssa,ssa.operands[start])){mask=mask|KrtKroSsaActualBankRead(ssa,allocation,ssa.operands[start]);}
+            value++;continue;
+        }
+        if(op==19){
+            operand=0;while(operand<count){
+                int32 incoming=ssa.operands[start+operand];
+                // CallArgument reads the allocated home unless the actual ABI
+                // target was already filled. It has no generic RAX shortcut.
+                if(KrtKroSsaCallTransferRegister(allocation,incoming)!=KrtKroSsaArgumentRegister(operand)){
+                    mask=mask|KrtKroSsaActualBankHome(ssa,allocation,incoming);
+                }
+                operand++;
+            }
+        }else{
+            operand=0;while(operand<count){mask=mask|KrtKroSsaActualBankRead(ssa,allocation,ssa.operands[start+operand]);operand++;}
+        }
+        int32 narrow_cast=KrtKroSsaNarrowArithmeticCast(ssa,value);
+        if(narrow_cast>=0){
+            int32 target=KrtKroSsaCallTransferRegister(allocation,narrow_cast);
+            if(target<0){target=KrtKroSsaReturnProduced(ssa,narrow_cast)?0:KrtKroSsaNarrowRegister(allocation,narrow_cast);}
+            if(target<0){target=0;}
+            mask=mask|KrtKroSsaActualBankTarget(target);
+            // Finish returns directly after writing a fused ABI or return
+            // target. Its allocated slice home is not touched on those paths.
+            if(KrtKroSsaSlice(allocation,narrow_cast)&&!KrtKroSsaReturnProduced(ssa,narrow_cast)&&
+                KrtKroSsaCallTransferRegister(allocation,narrow_cast)!=target){
+                mask=mask|KrtKroSsaActualBankStore(ssa,allocation,narrow_cast);
+            }
+        }else if(ssa.results[value]&&op!=1){mask=mask|KrtKroSsaActualBankStore(ssa,allocation,value);}
+        value++;
+    }
+    return mask;
+}

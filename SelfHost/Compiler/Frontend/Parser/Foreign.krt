@@ -1,0 +1,31 @@
+// Foreign ABI and library authority belong to the declaration syntax.
+KrtAstNode KrtParserParseForeignSpec(KrtParser parser) {
+    KrtAstNode spec = KrtAstMake(KrtAstKind.Type,parser.token.start,0);
+    KrtLexerNext(parser.lexer,parser.token);
+    if (parser.token.kind != KrtTokenKind.String) { return spec; }
+    if (parser.token.length != 3 || !KrtNativeSpanWord(parser.lexer.source,parser.token.start+1,1,"C")) {
+        KrtParserRecordError(parser); return spec;
+    }
+    spec.syntax_foreign_c = true; KrtLexerNext(parser.lexer,parser.token);
+    if (KrtParserTokenText(parser,91)) {
+        KrtLexerNext(parser.lexer,parser.token);
+        if (!KrtParserIsWord(parser,"library")) { KrtParserRecordError(parser); return spec; }
+        KrtLexerNext(parser.lexer,parser.token);
+        if (!KrtParserTokenText(parser,61)) { KrtParserRecordError(parser); return spec; }
+        KrtLexerNext(parser.lexer,parser.token);
+        if (parser.token.kind != KrtTokenKind.String || parser.token.length < 3) { KrtParserRecordError(parser); return spec; }
+        spec.syntax_foreign_library_start = parser.token.start+1;
+        spec.syntax_foreign_library_length = (int32)parser.token.length-2;
+        KrtLexerNext(parser.lexer,parser.token);
+        if (!KrtParserTokenText(parser,93)) { KrtParserRecordError(parser); return spec; }
+        KrtLexerNext(parser.lexer,parser.token);
+    }
+    return spec;
+}
+
+void KrtParserApplyForeignSpec(KrtAstNode declaration,KrtAstNode spec) {
+    if (spec == null || declaration == null) { return; }
+    declaration.syntax_foreign_c = spec.syntax_foreign_c;
+    declaration.syntax_foreign_library_start = spec.syntax_foreign_library_start;
+    declaration.syntax_foreign_library_length = spec.syntax_foreign_library_length;
+}

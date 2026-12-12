@@ -1,4 +1,8 @@
-enum KrtAstKind { Invalid = 0, Program = 1, Function = 2, Block = 3, Return = 4, Integer = 5, Identifier = 6, String = 7, Binary = 8, Unary = 9, Type = 10, Variable = 11, Call = 12, If = 13, While = 14, Member = 15, Assign = 16, Expression = 17, New = 18, StackAlloc = 19, Index = 20, Boolean = 21, Cast = 22, Unsafe = 23, Delete = 24, Ternary = 25, Null = 26, Break = 27, Continue = 28, DoWhile = 29, For = 30, CompoundAssign = 31, ArrayLiteral = 32, Switch = 33, Case = 34, Default = 35, Foreach = 36, Try = 37, Catch = 38, Finally = 39, Throw = 40, Lambda = 41, YieldReturn = 42, YieldBreak = 43, Lock = 44, Await = 45, Fixed = 46, Sizeof = 47, DefaultValue = 48, TypeDeclaration = 49, Floating = 50, Print = 51, Point = 52, UsingDirective = 53, TypeTest = 54, NamespaceDeclaration = 55, NullConditional = 56, GuardReceiver = 57 }
+enum KrtAstKind { Invalid = 0, Program = 1, Function = 2, Block = 3, Return = 4, Integer = 5, Identifier = 6, String = 7, Binary = 8, Unary = 9, Type = 10, Variable = 11, Call = 12, If = 13, While = 14, Member = 15, Assign = 16, Expression = 17, New = 18, StackAlloc = 19, Index = 20, Boolean = 21, Cast = 22, Unsafe = 23, Delete = 24, Ternary = 25, Null = 26, Break = 27, Continue = 28, DoWhile = 29, For = 30, CompoundAssign = 31, ArrayLiteral = 32, Switch = 33, Case = 34, Default = 35, Foreach = 36, Try = 37, Catch = 38, Finally = 39, Throw = 40, Lambda = 41, YieldReturn = 42, YieldBreak = 43, Lock = 44, Await = 45, Fixed = 46, Sizeof = 47, DefaultValue = 48, TypeDeclaration = 49, Floating = 50, Print = 51, Point = 52, UsingDirective = 53, TypeTest = 54, NamespaceDeclaration = 55, NullConditional = 56, GuardReceiver = 57, UsingResource = 58, InterpolatedString = 59, StringPart = 60, Tuple = 61, TupleType = 62 }
+
+// The native runtime reserves kinds 5 through 9 for object and boxed values.
+// A delegate has a nominal ABI record and a structural fn value representation.
+enum KrtTypeDeclarationKind { Class = 1, Struct = 2, Interface = 3, Enum = 4, Delegate = 10 }
 
 // AST nodes own child arrays; token spans continue to borrow source storage.
 class KrtAstNode {
@@ -16,15 +20,16 @@ class KrtAstNode {
     public KrtAstNode native_member_first;
     public KrtAstNode native_member_next;
     public bool native_members_saved;
-    public bool native_destroy_mark;
-    public bool owns_parameter_starts;
-    public bool owns_parameter_lengths;
-    public bool owns_parameter_type_starts;
-    public bool owns_parameter_type_lengths;
-    public bool owns_parameter_refs;
     public int32 op;
+    public bool native_runtime_builtin;
+    public bool syntax_foreign_c;
+    public bool syntax_foreign_variadic;
+    public int64 syntax_foreign_library_start;
+    public int32 syntax_foreign_library_length;
     public bool grouped;
     public int32 parameter_count;
+    public int32 parameter_capacity;
+    public bool parameter_storage_owned;
     public int64[] parameter_starts;
     public int64[] parameter_lengths;
     public int64[] parameter_type_starts;
@@ -35,10 +40,16 @@ class KrtAstNode {
     public int64 type_start;
     public int64 type_length;
     public KrtAstNode syntax_type;
+    public KrtAstNode native_tuple_types;
     // Immutable source-order suffix nodes: '*' (42), '?' (63), '[]' (91).
     public KrtAstNode syntax_suffixes;
     public KrtAstNode syntax_array_size;
+    // A complete expression alternative for a syntactically ambiguous local
+    // declaration. The typed binder resolves names in the real module scope.
+    public KrtAstNode syntax_ambiguous_expression;
     public KrtAstNode syntax_parameter_types;
+    public KrtAstNode syntax_explicit_interface;
+    public KrtAstNode native_explicit_interface;
     // Argument labels belong to the argument, independently of member names.
     public int64 syntax_argument_name_start;
     public int64 syntax_argument_name_length;
@@ -46,10 +57,21 @@ class KrtAstNode {
     public int32 syntax_pointer_depth;
     public int32 syntax_array_rank;
     public bool syntax_nullable;
+    // A declaration keyword is not an explicit result type in the syntax tree.
+    public byte syntax_keyword_length;
     public int64 syntax_pointee_nullable;
     public bool syntax_wildcard;
     public KrtAstNode syntax_permissions;
     public KrtAstNode syntax_declarations;
+    // Append metadata never participates in the syntax sibling chain.
+    public KrtAstNode syntax_declaration_head;
+    public KrtAstNode syntax_declaration_tail;
+    // Present only while this compilation unit is being parsed. Semantic
+    // prototype/template removal keeps the original uncached append path.
+    public KrtParserDeclarationTails parser_declaration_tails;
+    // Nested syntax has its own sibling chain; next remains the module chain.
+    public KrtAstNode syntax_nested_types;
+    public KrtAstNode syntax_nested_next;
     public int64 value;
     public int32 local_slot;
     public int32 native_argument_index;
@@ -122,13 +144,20 @@ class KrtAstNode {
     public KrtAstNode native_target;
     public KrtAstNode native_external_next;
     public KrtAstNode native_base;
+    public KrtAstNode native_class_bases;
+    public int32 native_class_own_offset;
     public KrtAstNode native_interfaces;
     public KrtAstNode native_base_call;
+    public KrtNativeConstructorPlan native_constructor_plan;
+    public KrtAstNode native_constructor_origin;
+    public KrtNativeConstructorPlan native_constructor_plans;
     public int32 native_inheritance_state;
     public bool native_virtual;
     public bool native_override;
     public bool native_abstract;
     public KrtAstNode native_dispatch_slot;
+    public KrtAstNode native_dispatch_slots;
+    public KrtAstNode native_generic_dispatch;
     public int32 native_dispatch_state;
     // Closure bindings refer to lexical declarations rather than frame slots.
     public KrtAstNode native_variable;
@@ -151,6 +180,12 @@ class KrtAstNode {
     public int32 native_closure_environment_slot;
     public int32 native_closure_descriptor_slot;
     public int32 native_closure_environment_temp_slot;
+    public bool native_destroy_mark;
+    public bool owns_parameter_starts;
+    public bool owns_parameter_lengths;
+    public bool owns_parameter_type_starts;
+    public bool owns_parameter_type_lengths;
+    public bool owns_parameter_refs;
 }
 
 KrtAstNode KrtAstMakeBinary(int32 operation, KrtAstNode left, KrtAstNode right) {
@@ -163,6 +198,8 @@ KrtAstNode KrtAstMakeBinary(int32 operation, KrtAstNode left, KrtAstNode right) 
 }
 
 KrtAstNode KrtAstMakeUnary(int32 operation, KrtAstNode operand) {
+    // Keep the literal's precision until binding. In particular, negating
+    // 2^63 still operates on the inferred int128 operand before any cast.
     KrtAstNode node = KrtAstMake(KrtAstKind.Unary, operand.start, operand.length);
     node.op = operation;
     node.left = operand;
@@ -194,11 +231,19 @@ bool KrtAstIsLeaf(KrtAstNode node) {
     return node.kind == KrtAstKind.Integer || node.kind == KrtAstKind.Boolean || node.kind == KrtAstKind.Identifier || node.kind == KrtAstKind.String;
 }
 
-// A probe owns its lexer and token. Failed probes never change the input parser.
+// Each input parser owns a free list. Nested probes can coexist, including
+// the type and expression readings of an ambiguous declaration.
 KrtParser KrtParserFork(KrtParser parser) {
-    KrtParser probe = new KrtParser(); probe.lexer = new KrtLexer(); probe.token = new KrtToken();
+    KrtParser owner = parser.owner == null ? parser : parser.owner;
+    KrtParser probe = owner.spare;
+    if (probe == null) {
+        probe = new KrtParser(); probe.lexer = new KrtLexer(); probe.token = new KrtToken();
+    } else { owner.spare = probe.next_free; probe.next_free = null; }
+    probe.owner = owner; probe.errors = 0; probe.error_start = -1; probe.type_depth = 0;
+    probe.compat_rekrtc = parser.compat_rekrtc;
     probe.lexer.source = parser.lexer.source; probe.lexer.length = parser.lexer.length;
     probe.native_scope = parser.native_scope; probe.current_using_scope = parser.current_using_scope;
+    probe.value_names = parser.value_names;
     KrtParserCommit(probe, parser); return probe;
 }
 
@@ -219,7 +264,7 @@ void KrtParserTypeCloser(KrtParser parser) {
 }
 
 bool KrtParserTypeWord(KrtParser parser) {
-    return parser.token.kind == KrtTokenKind.Identifier || parser.token.kind == KrtTokenKind.Underscore ||
+    return KrtTokenCanName(parser.token.kind) || parser.token.kind == KrtTokenKind.Underscore ||
         KrtParserIsBuiltinType(parser) || KrtParserIsWord(parser, "var") || KrtParserIsWord(parser, "let") || KrtParserIsWord(parser, "fn");
 }
 
@@ -248,12 +293,15 @@ KrtAstNode KrtParserAppendTypeSuffix(KrtAstNode type, KrtAstNode tail, int32 ope
 }
 
 KrtAstNode KrtParserParseType(KrtParser parser) {
-    if (parser.type_depth >= 64 || !KrtParserTypeWord(parser)) { KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "expected type"); return null; }
+    if (parser.type_depth >= 64 || (!KrtParserTypeWord(parser) && parser.token.kind != KrtTokenKind.LeftParen)) { KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "expected type"); return null; }
     parser.type_depth = parser.type_depth + 1;
     int64 start = parser.token.start;
     KrtAstNode type = KrtAstMake(KrtAstKind.Type, start, parser.token.length);
     type.name_start = start; type.name_length = parser.token.length; type.type_start = start;
-    if (KrtParserIsWord(parser, "fn")) {
+    if (parser.token.kind == KrtTokenKind.LeftParen) {
+        type.op = 2;
+        if (!KrtParserParseTupleType(parser,type)) { parser.type_depth = parser.type_depth - 1; return null; }
+    } else if (KrtParserIsWord(parser, "fn")) {
         type.left = KrtParserParseFunctionType(parser);
         if (type.left == null) { parser.type_depth = parser.type_depth - 1; return null; }
         type.op = 1;
@@ -274,6 +322,9 @@ KrtAstNode KrtParserParseType(KrtParser parser) {
     }
     KrtAstNode suffix_tail = null;
     while (true) {
+        // In "let p:int*=&x" the star finishes the type. Leave *= intact
+        // in ordinary assignment expressions.
+        if (parser.token.kind == KrtTokenKind.MulAssign) { KrtParserSplitStars(parser); }
         if (KrtParserTokenText(parser, 42)) {
             if(type.syntax_pointer_depth>=64){KrtParserRecordError(parser);parser.type_depth=parser.type_depth-1;return null;}
             int64 suffix_start = parser.token.start; int64 suffix_length = parser.token.length;
@@ -286,10 +337,14 @@ KrtAstNode KrtParserParseType(KrtParser parser) {
             suffix_tail = KrtParserAppendTypeSuffix(type, suffix_tail, 63, suffix_start, suffix_length);
         }
         else if (KrtParserTokenText(parser, 91)) {
-            KrtParser suffix_probe = KrtParserFork(parser); KrtLexerNext(suffix_probe.lexer, suffix_probe.token);
-            if (!KrtParserTokenText(suffix_probe, 93)) { break; }
+            KrtParser suffix_probe = KrtParserFork(parser); bool empty_suffix=false; int64 suffix_length=0;
+            try {
+                KrtLexerNext(suffix_probe.lexer, suffix_probe.token);
+                empty_suffix=KrtParserTokenText(suffix_probe,93);
+                if(empty_suffix){suffix_length=suffix_probe.token.start+suffix_probe.token.length-parser.token.start;}
+            } finally { KrtParserReleaseFork(suffix_probe); }
+            if (!empty_suffix) { break; }
             int64 suffix_start = parser.token.start;
-            int64 suffix_length = suffix_probe.token.start + suffix_probe.token.length - suffix_start;
             KrtLexerNext(parser.lexer, parser.token);
             if (!KrtParserExpect(parser, KrtTokenKind.RightBracket)) { parser.type_depth = parser.type_depth - 1; return null; }
             type.syntax_array_rank = type.syntax_array_rank + 1; type.syntax_nullable = false;
@@ -300,13 +355,58 @@ KrtAstNode KrtParserParseType(KrtParser parser) {
     parser.type_depth = parser.type_depth - 1; parser.last_type = type; return type;
 }
 
-KrtAstNode KrtParserLocalTypeAhead(KrtParser parser) {
+// Most statement prefixes are names or a chain of member accesses. Probe
+// those with tokens alone. Preserve the original position for complete type
+// parsing whenever suffixes or type arguments can introduce ambiguity.
+bool KrtParserSkipPlainType(KrtParser parser) {
+    if (!KrtParserTypeWord(parser) || KrtParserIsWord(parser,"fn")) { return false; }
     KrtParser probe = KrtParserFork(parser);
-    KrtAstNode type = KrtParserParseType(probe);
-    if (type == null || probe.errors != 0 || probe.token.kind != KrtTokenKind.Identifier) { return null; }
-    KrtLexerNext(probe.lexer, probe.token);
-    if (probe.token.kind != KrtTokenKind.Assign && probe.token.kind != KrtTokenKind.Semicolon && probe.token.kind != KrtTokenKind.Comma && probe.token.kind != KrtTokenKind.LeftBracket) { return null; }
-    return type;
+    try {
+        KrtLexerNext(probe.lexer,probe.token);
+        while (KrtParserTokenText(probe,46) || probe.token.kind == KrtTokenKind.DoubleColon) {
+            KrtLexerNext(probe.lexer,probe.token);
+            if (!KrtParserTypeWord(probe)) { return false; }
+            KrtLexerNext(probe.lexer,probe.token);
+        }
+        if (KrtParserTokenText(probe,60) || KrtParserTokenText(probe,42) ||
+            KrtParserTokenText(probe,63) || probe.token.kind == KrtTokenKind.LeftBracket) { return false; }
+        KrtParserCommit(parser,probe); return true;
+    } finally { KrtParserReleaseFork(probe); }
+}
+
+bool KrtParserLocalTypeAhead(KrtParser parser, ref KrtAstNode alternative) {
+    alternative = null;
+    KrtParser probe = KrtParserFork(parser);
+    try {
+        KrtAstNode type = null;
+        if (!KrtParserSkipPlainType(probe)) {
+            type = KrtParserParseType(probe);
+            if (type == null || probe.errors != 0) { return false; }
+        }
+        if (!KrtTokenCanName(probe.token.kind)) { return false; }
+        KrtLexerNext(probe.lexer, probe.token);
+        if (probe.token.kind != KrtTokenKind.Assign && probe.token.kind != KrtTokenKind.Semicolon && probe.token.kind != KrtTokenKind.Comma && probe.token.kind != KrtTokenKind.LeftBracket) { return false; }
+        if (type == null) { return true; }
+        // Only pointer operators and generic angle brackets can also form an
+        // expression here. Ordinary adjacent type/name identifiers cannot.
+        bool expression_shape=type.syntax_pointer_depth>0||(type.op==0&&type.left!=null);
+        KrtAstNode component=type.right;
+        while(component!=null){if(component.left!=null){expression_shape=true;}component=component.next;}
+        if(expression_shape&&(probe.token.kind==KrtTokenKind.Semicolon||probe.token.kind==KrtTokenKind.LeftBracket)){
+            KrtParser expression_probe=KrtParserFork(parser);
+            try {
+                KrtAstNode expression=KrtParserParseExpression(expression_probe,1);
+                if(expression!=null&&expression.kind!=KrtAstKind.Invalid&&expression_probe.errors==0&&
+                    KrtParserTokenText(expression_probe,59)){
+                    if(KrtParserVisibleValueName(parser,type.name_start,type.name_length)){return false;}
+                    // Complete alternatives remain separate ASTs until real module
+                    // name lookup distinguishes an imported/global value from a type.
+                    alternative=expression;
+                }
+            } finally { KrtParserReleaseFork(expression_probe); }
+        }
+        return true;
+    } finally { KrtParserReleaseFork(probe); }
 }
 
 bool KrtParserStructuralCastType(KrtAstNode type) {
@@ -321,30 +421,36 @@ bool KrtParserStructuralCastType(KrtAstNode type) {
 
 KrtAstNode KrtParserCastTypeAheadDepth(KrtParser parser, int32 depth) {
     if (depth >= 64 || !KrtParserTokenText(parser, 40)) { return null; }
-    KrtParser probe = KrtParserFork(parser); KrtLexerNext(probe.lexer, probe.token);
-    bool builtin = KrtParserIsBuiltinType(probe);
-    KrtAstNode type = KrtParserParseType(probe);
-    if (type == null || probe.errors != 0 || !KrtParserTokenText(probe, 41)) { return null; }
-    KrtLexerNext(probe.lexer, probe.token);
-    // Plain names before +/-/*/& remain grouped expressions; structural type
-    // suffixes and builtin type tokens resolve the cast ambiguity in syntax.
-    bool structural = KrtParserStructuralCastType(type);
-    if (!builtin && !structural && (KrtParserTokenText(probe, 43) || KrtParserTokenText(probe, 45) || KrtParserTokenText(probe, 42) || KrtParserTokenText(probe, 38))) { return null; }
-    bool operand_start = probe.token.category == KrtTokenCategory.Integer || probe.token.category == KrtTokenCategory.Floating ||
-        probe.token.category == KrtTokenCategory.Character || probe.token.category == KrtTokenCategory.String ||
-        probe.token.kind == KrtTokenKind.Identifier || probe.token.kind==KrtTokenKind.This || probe.token.kind==KrtTokenKind.Base || probe.token.kind==KrtTokenKind.Console ||
-        probe.token.kind==KrtTokenKind.Stackalloc || probe.token.kind==KrtTokenKind.Await || probe.token.kind==KrtTokenKind.Increment || probe.token.kind==KrtTokenKind.Decrement || KrtParserIsWord(probe, "true") || KrtParserIsWord(probe, "false") || KrtParserIsWord(probe, "null") ||
-        KrtParserIsWord(probe, "new") || KrtParserIsWord(probe, "default") || KrtParserIsWord(probe, "sizeof") ||
-        KrtParserTokenText(probe, 40) || KrtParserTokenText(probe, 43) || KrtParserTokenText(probe, 45) || KrtParserTokenText(probe, 33) ||
-        KrtParserTokenText(probe, 126) || KrtParserTokenText(probe, 42) || KrtParserTokenText(probe, 38);
-    if (!operand_start) { return null; }
-    if (!builtin && !structural && KrtParserTokenText(probe, 40)) {
-        // A cast chain ending in an unambiguous unary operand cannot be a
-        // sequence of calls. Parenthesized calls remain unresolved in syntax.
-        KrtParser operand_probe = KrtParserFork(probe);
-        if (KrtParserCastTypeAheadDepth(operand_probe, depth + 1) == null) { return null; }
-    }
-    KrtParserCommit(parser, probe); return type;
+    KrtParser probe = KrtParserFork(parser);
+    try {
+        KrtLexerNext(probe.lexer, probe.token);
+        bool builtin = KrtParserIsBuiltinType(probe);
+        KrtAstNode type = KrtParserParseType(probe);
+        if (type == null || probe.errors != 0 || !KrtParserTokenText(probe, 41)) { return null; }
+        KrtLexerNext(probe.lexer, probe.token);
+        // Plain names before +/-/*/& remain grouped expressions; structural type
+        // suffixes and builtin type tokens resolve the cast ambiguity in syntax.
+        if (!builtin && KrtParserTupleIndexToken(probe)) { return null; }
+        bool structural = KrtParserStructuralCastType(type);
+        if (!builtin && !structural && (KrtParserTokenText(probe, 43) || KrtParserTokenText(probe, 45) || KrtParserTokenText(probe, 42) || KrtParserTokenText(probe, 38))) { return null; }
+        bool operand_start = probe.token.category == KrtTokenCategory.Integer || probe.token.category == KrtTokenCategory.Floating ||
+            probe.token.category == KrtTokenCategory.Character || probe.token.category == KrtTokenCategory.String ||
+            KrtTokenCanName(probe.token.kind) || probe.token.kind==KrtTokenKind.This || probe.token.kind==KrtTokenKind.Base || probe.token.kind==KrtTokenKind.Console ||
+            probe.token.kind==KrtTokenKind.Stackalloc || probe.token.kind==KrtTokenKind.Await || probe.token.kind==KrtTokenKind.Increment || probe.token.kind==KrtTokenKind.Decrement || KrtParserIsWord(probe, "true") || KrtParserIsWord(probe, "false") || KrtParserIsWord(probe, "null") ||
+            KrtParserIsWord(probe, "new") || KrtParserIsWord(probe, "default") || KrtParserIsWord(probe, "sizeof") ||
+            KrtParserTokenText(probe, 40) || KrtParserTokenText(probe, 43) || KrtParserTokenText(probe, 45) || KrtParserTokenText(probe, 33) ||
+            KrtParserTokenText(probe, 126) || KrtParserTokenText(probe, 42) || KrtParserTokenText(probe, 38);
+        if (!operand_start) { return null; }
+        if (!builtin && !structural && KrtParserTokenText(probe, 40)) {
+            // A cast chain ending in an unambiguous unary operand cannot be a
+            // sequence of calls. Parenthesized calls remain unresolved in syntax.
+            KrtParser operand_probe = KrtParserFork(probe);
+            try {
+                if (KrtParserCastTypeAheadDepth(operand_probe, depth + 1) == null) { return null; }
+            } finally { KrtParserReleaseFork(operand_probe); }
+        }
+        KrtParserCommit(parser, probe); return type;
+    } finally { KrtParserReleaseFork(probe); }
 }
 
 KrtAstNode KrtParserCastTypeAhead(KrtParser parser) {
@@ -354,17 +460,20 @@ KrtAstNode KrtParserCastTypeAhead(KrtParser parser) {
 // Keep the complete grouped-call interpretation. Type/value lookup later
 // resolves (Name)(operand), including qualified names and extra grouping.
 KrtAstNode KrtParserParenthesizedTypeAhead(KrtParser parser) {
-    KrtParser probe = KrtParserFork(parser); int32 parentheses = 0;
-    while (KrtParserTokenText(probe, 40) && parentheses < 64) {
-        parentheses++; KrtLexerNext(probe.lexer, probe.token);
-    }
-    KrtAstNode type = KrtParserParseType(probe);
-    if (type == null || probe.errors != 0) { return null; }
-    while (parentheses > 0) {
-        if (!KrtParserTokenText(probe, 41)) { return null; }
-        KrtLexerNext(probe.lexer, probe.token); parentheses--;
-    }
-    return KrtParserTokenText(probe, 40) ? type : null;
+    KrtParser probe = KrtParserFork(parser);
+    try {
+        int32 parentheses = 0;
+        while (KrtParserTokenText(probe, 40) && parentheses < 64) {
+            parentheses++; KrtLexerNext(probe.lexer, probe.token);
+        }
+        KrtAstNode type = KrtParserParseType(probe);
+        if (type == null || probe.errors != 0) { return null; }
+        while (parentheses > 0) {
+            if (!KrtParserTokenText(probe, 41)) { return null; }
+            KrtLexerNext(probe.lexer, probe.token); parentheses--;
+        }
+        return KrtParserTokenText(probe, 40) ? type : null;
+    } finally { KrtParserReleaseFork(probe); }
 }
 
 KrtAstNode KrtParserGroupedCallPrefix(KrtAstNode expression, KrtAstNode grouped) {
@@ -396,8 +505,11 @@ KrtAstNode KrtParserParenthesizedCastCandidate(KrtAstNode expression, KrtAstNode
 
 bool KrtParserTypeDeclarationAhead(KrtParser parser) {
     KrtParser probe = KrtParserFork(parser);
-    while (KrtParserIsWord(probe, "public") || KrtParserIsWord(probe, "private") || KrtParserIsWord(probe, "protected") || KrtParserIsWord(probe, "internal") || KrtParserIsWord(probe, "static") || KrtParserIsWord(probe, "abstract") || KrtParserIsWord(probe, "partial")) { KrtLexerNext(probe.lexer, probe.token); }
-    return KrtParserIsWord(probe, "class") || KrtParserIsWord(probe, "struct") || KrtParserIsWord(probe, "interface") || KrtParserIsWord(probe, "enum");
+    try {
+        while (KrtParserIsWord(probe, "public") || KrtParserIsWord(probe, "private") || KrtParserIsWord(probe, "protected") || KrtParserIsWord(probe, "internal") || KrtParserIsWord(probe, "static") || KrtParserIsWord(probe, "abstract") || KrtParserIsWord(probe, "partial")) { KrtLexerNext(probe.lexer, probe.token); }
+        return KrtParserIsWord(probe, "class") || KrtParserIsWord(probe, "struct") || KrtParserIsWord(probe, "interface") || KrtParserIsWord(probe, "enum") ||
+               KrtParserIsWord(probe, "delegate");
+    } finally { KrtParserReleaseFork(probe); }
 }
 
 void KrtParserAppendParameterType(KrtAstNode signature, KrtAstNode type) {
@@ -407,21 +519,35 @@ void KrtParserAppendParameterType(KrtAstNode signature, KrtAstNode type) {
 
 bool KrtParserFunctionDeclarationAhead(KrtParser parser){
     KrtParser probe=KrtParserFork(parser);
-    while(KrtParserModifierFlag(probe)!=0){KrtLexerNext(probe.lexer,probe.token);}
-    if(KrtParserFunctionKeyword(probe)){
-        KrtLexerNext(probe.lexer,probe.token);
-    }else{if(KrtParserParseType(probe)==null){return false;}}
-    if(probe.errors!=0||probe.token.kind!=KrtTokenKind.Identifier){return false;}
-    KrtLexerNext(probe.lexer,probe.token);KrtParserTypeParameters(probe);
-    return probe.errors==0&&KrtParserTokenText(probe,40);
+    try {
+        while(KrtParserModifierFlag(probe)!=0){
+            if (KrtParserIsWord(probe,"extern")) { KrtParserParseForeignSpec(probe); }
+            else { KrtLexerNext(probe.lexer,probe.token); }
+        }
+        int64 type_start=probe.token.start; int64 type_length=probe.token.length;
+        bool keyword=KrtParserFunctionKeyword(probe);
+        if(keyword){
+            KrtLexerNext(probe.lexer,probe.token);
+        }else if(!KrtParserSkipPlainType(probe)&&KrtParserParseType(probe)==null){return false;}
+        if(probe.errors!=0||!KrtTokenCanName(probe.token.kind)){return false;}
+        KrtLexerNext(probe.lexer,probe.token);KrtParserTypeParameters(probe);
+        if(probe.errors!=0||!KrtParserTokenText(probe,40)){return false;}
+        // Lexical values shadow nominal and generic type names. Complete value
+        // expressions also stay expressions during error recovery lookahead.
+        if(!keyword&&KrtParserVisibleValueName(parser,type_start,type_length)&&
+            KrtParserStatementExpressionAhead(parser)!=null){return false;}
+        return true;
+    } finally { KrtParserReleaseFork(probe); }
 }
 
 // fn followed by a name declares a function; fn(...) begins a function type.
 bool KrtParserFunctionKeyword(KrtParser parser){
     if(KrtParserIsWord(parser,"function")||KrtParserIsWord(parser,"func")){return true;}
     if(!KrtParserIsWord(parser,"fn")){return false;}
-    KrtParser probe=KrtParserFork(parser);KrtLexerNext(probe.lexer,probe.token);
-    return probe.token.kind==KrtTokenKind.Identifier;
+    KrtParser probe=KrtParserFork(parser);
+    try {KrtLexerNext(probe.lexer,probe.token);
+        return KrtTokenCanName(probe.token.kind);
+    } finally { KrtParserReleaseFork(probe); }
 }
 
 // Namespace scopes retain source spans and imports; no source text is rewritten.
@@ -430,6 +556,8 @@ void KrtParserMarkScope(KrtAstNode node, KrtAstNode scope) {
     node.native_scope = scope;
     KrtParserMarkScope(node.syntax_type,scope);KrtParserMarkScope(node.syntax_parameter_types,scope);
     KrtParserMarkScope(node.syntax_array_size,scope);KrtParserMarkScope(node.syntax_permissions,scope);
+    KrtParserMarkScope(node.syntax_ambiguous_expression,scope);
+    KrtParserMarkScope(node.syntax_explicit_interface,scope);
     KrtParserMarkScope(node.native_constraints,scope);
     KrtParserMarkScope(node.native_base_call, scope);
     KrtParserMarkScope(node.left, scope); KrtParserMarkScope(node.right, scope);
@@ -453,6 +581,39 @@ KrtAstNode KrtParserNamePath(KrtParser parser) {
 
 void KrtParserAppendDeclaration(KrtAstNode unit, KrtAstNode declaration) {
     if (declaration == null) { return; }
+    KrtParserDeclarationTails tails = unit.parser_declaration_tails;
+    if (tails != null) {
+        if (declaration.kind == KrtAstKind.TypeDeclaration) {
+            if (unit.declarations == null) { unit.declarations = declaration; }
+            else {
+                KrtAstNode tail = tails.types;
+                if (tail == null) { tail = unit.declarations; }
+                while (tail.next != null) { tail = tail.next; }
+                tail.next = declaration;
+            }
+            tails.types = declaration;
+        } else if (declaration.kind == KrtAstKind.Function) {
+            if (unit.left == null) { unit.left = declaration; }
+            else {
+                KrtAstNode tail = tails.functions;
+                if (tail == null) { tail = unit.left; }
+                while (tail.next != null) { tail = tail.next; }
+                tail.next = declaration;
+            }
+            tails.functions = declaration;
+            unit.child_count = unit.child_count + 1;
+        } else {
+            if (unit.body == null) { unit.body = declaration; }
+            else {
+                KrtAstNode tail = tails.globals;
+                if (tail == null) { tail = unit.body; }
+                while (tail.next != null) { tail = tail.next; }
+                tail.next = declaration;
+            }
+            tails.globals = declaration;
+        }
+        return;
+    }
     if (declaration.kind == KrtAstKind.TypeDeclaration) {
         if (unit.declarations == null) { unit.declarations = declaration; }
         else { KrtAstNode tail = unit.declarations; while (tail.next != null) { tail = tail.next; } tail.next = declaration; }
@@ -468,7 +629,7 @@ void KrtParserAppendDeclaration(KrtAstNode unit, KrtAstNode declaration) {
 
 bool KrtParserParseDeclarations(KrtParser parser, KrtAstNode unit, bool nested) {
     int32 declaration_count = 0;
-    while (parser.token.kind != KrtTokenKind.Eof && declaration_count < 16384) {
+    while (parser.token.kind != KrtTokenKind.Eof) {
         int64 start = parser.token.start; int32 previous_errors = parser.errors;
         if (KrtParserTokenText(parser, 125)) {
             if (nested) { KrtLexerNext(parser.lexer, parser.token); return true; }
@@ -537,7 +698,9 @@ bool KrtParserParseDeclarations(KrtParser parser, KrtAstNode unit, bool nested) 
         KrtParserMarkScope(declaration, parser.native_scope);
         KrtParserMarkUsingScope(declaration, parser.current_using_scope);
         KrtParserAppendSyntax(parser,declaration);
-        KrtParserAppendDeclaration(unit, declaration); declaration_count = declaration_count + 1;
+        KrtParserAppendDeclaration(unit, declaration);
+        if (declaration.kind == KrtAstKind.TypeDeclaration) { KrtParserAppendNestedTypes(unit,declaration); }
+        declaration_count = declaration_count + 1;
     }
     if (nested) { KrtParserRecordExpected(parser, KrtTokenKind.RightBrace, "expected closing namespace brace"); return false; }
     return parser.errors == 0;
@@ -572,18 +735,21 @@ int64 KrtNameLength(int64 source, int64 start, int64 length) {
     while (i < length) { i = KrtNameSkipTrivia(source, start, length, i); if (i < length) { count = count + 1; i = i + 1; } }
     return count;
 }
+
 int64 KrtNameAt(int64 source, int64 start, int64 length, int64 index) {
     unsafe(using krt.mem;) { byte* text = (byte*)source; int64 i = 0;
         while (i < length) { i = KrtNameSkipTrivia(source, start, length, i); if (i < length) { if (index == 0) { return text[start + i]; } index = index - 1; i = i + 1; } }
     }
     return -1;
 }
+
 int64 KrtScopeLength(KrtAstNode scope, int64 source) {
     if (scope == null || scope.name_length == 0) { return 0; }
     int64 length = KrtScopeLength(scope.left, source);
     if (length > 0) { length = length + 1; }
     return length + KrtNameLength(source, scope.name_start, scope.name_length);
 }
+
 int64 KrtScopeAt(KrtAstNode scope, int64 source, int64 index) {
     if (scope == null) { return -1; }
     int64 prefix = KrtScopeLength(scope.left, source);
@@ -591,37 +757,28 @@ int64 KrtScopeAt(KrtAstNode scope, int64 source, int64 index) {
     if (prefix > 0) { if (index == prefix) { return 46; } prefix = prefix + 1; }
     return KrtNameAt(source, scope.name_start, scope.name_length, index - prefix);
 }
+
 bool KrtScopeEqual(KrtAstNode left, KrtAstNode right, int64 source) {
-    if (left == right) { return true; }
-    int64 length = KrtScopeLength(left, source);
-    if (length != KrtScopeLength(right, source)) { return false; }
-    int64 i = 0; while (i < length) { if (KrtScopeAt(left, source, i) != KrtScopeAt(right, source, i)) { return false; } i = i + 1; }
-    return true;
+    if(left==right){return true;}
+    return KrtNamePathsEqual(left,0,0,false,right,0,0,false,source);
 }
+
 int64 KrtDeclarationLength(KrtAstNode declaration, int64 source) {
     int64 prefix = KrtScopeLength(declaration.native_scope, source);
     return prefix + (prefix > 0 ? 1 : 0) + KrtNameLength(source, declaration.name_start, declaration.name_length);
 }
+
 int64 KrtDeclarationAt(KrtAstNode declaration, int64 source, int64 index) {
     int64 prefix = KrtScopeLength(declaration.native_scope, source);
     if (index < prefix) { return KrtScopeAt(declaration.native_scope, source, index); }
     if (prefix > 0) { if (index == prefix) { return 46; } prefix = prefix + 1; }
     return KrtNameAt(source, declaration.name_start, declaration.name_length, index - prefix);
 }
+
 bool KrtDeclarationMatches(KrtAstNode declaration, KrtAstNode prefix, int64 source, int64 start, int64 length) {
-    int64 prefix_length = KrtScopeLength(prefix, source); int64 suffix = KrtNameLength(source, start, length);
-    int64 total = prefix_length + (prefix_length > 0 ? 1 : 0) + suffix;
-    if (total != KrtDeclarationLength(declaration, source)) { return false; }
-    int64 i = 0;
-    while (i < total) {
-        int64 value = 0;
-        if (i < prefix_length) { value = KrtScopeAt(prefix, source, i); }
-        else if (prefix_length > 0 && i == prefix_length) { value = 46; }
-        else { value = KrtNameAt(source, start, length, i - prefix_length - (prefix_length > 0 ? 1 : 0)); }
-        if (value != KrtDeclarationAt(declaration, source, i)) { return false; }
-        i = i + 1;
-    }
-    return true;
+    return KrtNamePathsEqual(
+        declaration.native_scope,declaration.name_start,declaration.name_length,true,
+        prefix,start,length,true,source);
 }
 
 KrtAstNode KrtParserTypeParameters(KrtParser parser) {
@@ -648,8 +805,16 @@ KrtAstNode KrtParserTypeParameters(KrtParser parser) {
 bool KrtParserGenericCallAhead(KrtParser parser) {
     if (!KrtParserTokenText(parser, 60)) { return false; }
     KrtParser probe = KrtParserFork(parser);
-    KrtAstNode arguments = KrtParserParseTypeArguments(probe);
-    return arguments != null && probe.errors == 0 && (KrtParserTokenText(probe, 40) || KrtParserTokenText(probe, 46));
+    try {
+        KrtAstNode arguments = KrtParserParseTypeArguments(probe);
+        if(arguments==null||probe.errors!=0){return false;}
+        // A closed type-argument list can also name a callable value. Only tokens
+        // that end the primary expression disambiguate it from relational syntax.
+        return KrtParserTokenText(probe,40)||KrtParserTokenText(probe,46)||
+            KrtParserTokenText(probe,41)||KrtParserTokenText(probe,93)||KrtParserTokenText(probe,125)||
+            KrtParserTokenText(probe,59)||KrtParserTokenText(probe,44)||KrtParserTokenText(probe,58)||
+            KrtParserTokenText(probe,63)||probe.token.kind==KrtTokenKind.Eof;
+    } finally { KrtParserReleaseFork(probe); }
 }
 
 KrtAstNode KrtParserCallTypeArguments(KrtParser parser) {
@@ -662,8 +827,16 @@ KrtAstNode KrtParserAppendSyntax(KrtParser parser,KrtAstNode declaration){
     KrtAstNode reference=KrtAstMake(declaration.kind,declaration.start,declaration.length);reference.left=declaration;
     reference.native_scope=parser.native_scope;reference.native_using_scope=parser.current_using_scope;
     if(parser.syntax_scope!=null){
-        if(parser.syntax_scope.syntax_declarations==null){parser.syntax_scope.syntax_declarations=reference;}
-        else{KrtAstNode tail=parser.syntax_scope.syntax_declarations;while(tail.next!=null){tail=tail.next;}tail.next=reference;}
+        KrtAstNode scope=parser.syntax_scope;
+        if(scope.syntax_declarations==null){scope.syntax_declarations=reference;}
+        else{
+            KrtAstNode tail=scope.syntax_declaration_head==scope.syntax_declarations?scope.syntax_declaration_tail:null;
+            if(tail==null){tail=scope.syntax_declarations;}
+            while(tail.next!=null){tail=tail.next;}
+            tail.next=reference;
+        }
+        scope.syntax_declaration_head=scope.syntax_declarations;
+        scope.syntax_declaration_tail=reference;
     }
     return reference;
 }
@@ -672,11 +845,12 @@ KrtAstNode KrtParserAppendSyntax(KrtParser parser,KrtAstNode declaration){
 // through parent links, while siblings and file boundaries keep distinct frames.
 class KrtUsingScope {
     public KrtUsingScope parent;
-    public KrtUsingScope release_next;
-    public bool destroy_mark;
     public KrtAstNode imports;
     public KrtAstNode namespace_scope;
+    public KrtAstNode type_owner;
     public int64 source_start;
+    public KrtUsingScope release_next;
+    public bool destroy_mark;
 }
 
 KrtUsingScope KrtParserUsingScope(KrtUsingScope parent, KrtAstNode namespace_scope, int64 start) {
@@ -692,6 +866,8 @@ void KrtParserMarkUsingScope(KrtAstNode node, KrtUsingScope scope) {
     if(node.native_using_scope!=null){scope=node.native_using_scope;}else{node.native_using_scope=scope;}
     KrtParserMarkUsingScope(node.syntax_type,scope);KrtParserMarkUsingScope(node.syntax_parameter_types,scope);
     KrtParserMarkUsingScope(node.syntax_array_size,scope);KrtParserMarkUsingScope(node.syntax_permissions,scope);
+    KrtParserMarkUsingScope(node.syntax_ambiguous_expression,scope);
+    KrtParserMarkUsingScope(node.syntax_explicit_interface,scope);
     KrtParserMarkUsingScope(node.native_constraints,scope);
     KrtParserMarkUsingScope(node.native_base_call, scope);
     KrtParserMarkUsingScope(node.left, scope); KrtParserMarkUsingScope(node.right, scope);
@@ -722,6 +898,10 @@ class KrtParserDiagnostic {
 }
 
 class KrtParser {
+    public bool compat_rekrtc;
+    public KrtParser spare;
+    public KrtParser owner;
+    public KrtParser next_free;
     public KrtLexer lexer;
     public KrtToken token;
     public int32 errors;
@@ -729,6 +909,7 @@ class KrtParser {
     public KrtAstNode native_scope;
     public KrtAstNode last_type;
     public KrtAstNode syntax_scope;
+    public KrtParserValueName value_names;
     public int32 type_depth;
     public KrtUsingScope current_using_scope;
     public KrtParserDiagnostic diagnostics;
@@ -738,13 +919,14 @@ class KrtParser {
 void KrtParserInit(KrtParser parser, KrtLexer lexer, KrtToken token) {
     parser.lexer = lexer; parser.token = token; parser.errors = 0; parser.error_start = -1;
     parser.diagnostics = null; parser.diagnostic_tail = null;
-    parser.current_using_scope = null;parser.native_scope=null;parser.last_type=null;parser.syntax_scope=null;parser.type_depth=0;
+    parser.current_using_scope = null;parser.native_scope=null;parser.last_type=null;parser.syntax_scope=null;parser.type_depth=0;parser.value_names=null;
     KrtLexerNext(lexer, token);
 }
 
 void KrtParserRecordExpected(KrtParser parser, KrtTokenKind expected, string message) {
     if (parser.errors >= 64 || (parser.diagnostic_tail != null && parser.diagnostic_tail.position == parser.token.start)) { return; }
     if (parser.errors == 0) { parser.error_start = parser.token.start; }
+    if (parser.owner != null) { parser.errors = parser.errors + 1; return; }
     KrtParserDiagnostic diagnostic = new KrtParserDiagnostic();
     diagnostic.position = parser.token.start; diagnostic.actual = parser.token.kind;
     diagnostic.expected = expected; diagnostic.message = message;
@@ -837,25 +1019,20 @@ KrtAstNode KrtParserConstraints(KrtParser parser, KrtAstNode parameters) {
     return first;
 }
 
-// Synchronize on grammar boundaries and retain malformed syntax as Invalid AST.
 bool KrtParserStatementBoundary(KrtParser parser) {
-    return KrtParserIsWord(parser, "return") || KrtParserIsWord(parser, "if") || KrtParserIsWord(parser, "while") ||
-        KrtParserIsWord(parser, "do") || KrtParserIsWord(parser, "for") || KrtParserIsWord(parser, "foreach") ||
-        KrtParserIsWord(parser, "switch") || KrtParserIsWord(parser, "try") || KrtParserIsWord(parser, "throw") ||
-        KrtParserIsWord(parser, "break") || KrtParserIsWord(parser, "continue") || KrtParserIsWord(parser, "unsafe") ||
-        KrtParserIsWord(parser, "delete") || KrtParserIsWord(parser, "yield") || KrtParserIsWord(parser, "lock") ||
-        KrtParserIsWord(parser, "fixed") || KrtParserIsWord(parser, "const") || KrtParserIsWord(parser,"case") || KrtParserIsWord(parser,"default") || KrtParserTypeDeclarationAhead(parser) ||
-        KrtParserFunctionDeclarationAhead(parser) || KrtParserLocalTypeAhead(parser) != null;
+    return KrtParserStatementGrammarBoundary(parser) || KrtParserStatementExpressionAhead(parser) != null;
 }
 
 bool KrtParserDeclarationBoundary(KrtParser parser) {
     if (KrtParserIsWord(parser, "namespace") || KrtParserIsWord(parser, "using") || KrtParserIsWord(parser, "const") ||
         KrtParserIsWord(parser, "template") || KrtParserIsWord(parser, "delegate") || KrtParserTypeDeclarationAhead(parser)) { return true; }
     KrtParser probe = KrtParserFork(parser);
-    while (KrtParserModifierFlag(probe)!=0) { KrtLexerNext(probe.lexer, probe.token); }
-    if (KrtParserIsWord(probe, "function") || KrtParserIsWord(probe, "func")) { return true; }
-    KrtAstNode type = KrtParserParseType(probe);
-    return type != null && probe.errors == 0 && probe.token.kind == KrtTokenKind.Identifier;
+    try {
+        while (KrtParserModifierFlag(probe)!=0) { KrtLexerNext(probe.lexer, probe.token); }
+        if (KrtParserIsWord(probe, "function") || KrtParserIsWord(probe, "func")) { return true; }
+        KrtAstNode type = KrtParserParseType(probe);
+        return type != null && probe.errors == 0 && KrtTokenCanName(probe.token.kind);
+    } finally { KrtParserReleaseFork(probe); }
 }
 
 void KrtParserSynchronize(KrtParser parser, int64 failed_start, bool declaration) {
@@ -891,35 +1068,86 @@ bool KrtParserSkipNativeType(KrtParser parser) {
     return KrtParserParseType(parser) != null;
 }
 
-KrtAstNode KrtParserParseFunctionType(KrtParser parser) {
-    if (!KrtParserIsWord(parser, "fn")) { KrtParserRecordError(parser); return null; }
-    int64 start = parser.token.start;
+bool KrtParserSignatureParameters(KrtParser parser,KrtAstNode signature,bool named) {
+    if (!KrtParserTokenText(parser, 40)) { KrtParserRecordError(parser); return false; }
     KrtLexerNext(parser.lexer, parser.token);
-    if (!KrtParserTokenText(parser, 40)) { KrtParserRecordError(parser); return null; }
-    KrtLexerNext(parser.lexer, parser.token);
-    KrtAstNode signature = KrtAstMake(KrtAstKind.Function, start, 0);
-    signature.parameter_type_starts = new int64[128]; signature.parameter_type_lengths = new int64[128];
-    signature.parameter_refs = new bool[128]; signature.owns_parameter_type_starts = true;
-    signature.owns_parameter_type_lengths = true; signature.owns_parameter_refs = true; bool overflow_reported=false;
+    bool overflow_reported=false;
     while (!KrtParserTokenText(parser, 41)) {
-        bool parameter_fits=signature.parameter_count<128;
-        if(!parameter_fits&&!overflow_reported){KrtParserRecordExpected(parser,KrtTokenKind.RightParen,"function type exceeds 128 parameters");overflow_reported=true;}
+        bool parameter_fits=KrtAstReserveParameters(signature,signature.parameter_count+1);
+        if(!parameter_fits&&!overflow_reported){KrtParserRecordExpected(parser,KrtTokenKind.RightParen,"parameter storage exceeds the IR index budget");overflow_reported=true;}
         int32 index = signature.parameter_count;
         bool by_reference=KrtParserIsWord(parser,"ref");
         if (by_reference) { KrtLexerNext(parser.lexer, parser.token); }
         int64 type_start = parser.token.start;
-        if (!KrtParserSkipNativeType(parser)) { return null; }
+        if (!KrtParserSkipNativeType(parser)) { return false; }
         if(parameter_fits){
             KrtParserAppendParameterType(signature, parser.last_type);signature.parameter_refs[index]=by_reference;
             signature.parameter_type_starts[index] = type_start;
             signature.parameter_type_lengths[index] = KrtParserTypeSpanLength(parser, type_start, parser.token.start - type_start);
             signature.parameter_count = index + 1;
         }
+        if (named && parser.token.category == KrtTokenCategory.Identifier) {
+            if (parameter_fits) {
+                int32 previous = 0;
+                while (previous < index) {
+                    if (signature.parameter_lengths[previous] > 0 &&
+                        KrtSemanticSameName(parser.lexer.source,signature.parameter_starts[previous],signature.parameter_lengths[previous],
+                                            parser.token.start,parser.token.length)) {
+                        KrtParserRecordExpected(parser,KrtTokenKind.Identifier,"duplicate delegate parameter");
+                        return false;
+                    }
+                    previous++;
+                }
+                signature.parameter_starts[index] = parser.token.start;
+                signature.parameter_lengths[index] = parser.token.length;
+            }
+            KrtLexerNext(parser.lexer,parser.token);
+        }
         if (!KrtParserTokenText(parser, 44)) { break; }
         KrtLexerNext(parser.lexer, parser.token);
+        if (named && KrtParserTokenText(parser,41)) { KrtParserRecordError(parser); return false; }
     }
-    if (!KrtParserTokenText(parser, 41)) { KrtParserRecordError(parser); return null; }
+    if (!KrtParserTokenText(parser, 41)) { KrtParserRecordError(parser); return false; }
     KrtLexerNext(parser.lexer, parser.token);
+    return !overflow_reported;
+}
+
+// A delegate declares a name for the existing fn signature. Keep its syntax
+// separate from executable functions, including when the type is generic.
+KrtAstNode KrtParserParseDelegate(KrtParser parser,int64 start,int32 modifiers) {
+    KrtLexerNext(parser.lexer,parser.token);
+    KrtAstNode signature = KrtAstMake(KrtAstKind.Function, start, 0);
+    signature.type_start = parser.token.start;
+    signature.syntax_type = KrtParserParseType(parser);
+    if (signature.syntax_type == null) { return null; }
+    signature.type_length = KrtParserTypeSpanLength(parser,signature.type_start,parser.token.start-signature.type_start);
+    if (parser.token.category != KrtTokenCategory.Identifier) {
+        KrtParserRecordExpected(parser,KrtTokenKind.Identifier,"expected delegate name"); return null;
+    }
+    KrtAstNode declaration = KrtAstMake(KrtAstKind.TypeDeclaration, start, 0);
+    declaration.value = (int64)KrtTypeDeclarationKind.Delegate; declaration.syntax_modifiers = modifiers;
+    declaration.name_start = parser.token.start; declaration.name_length = parser.token.length;
+    KrtLexerNext(parser.lexer,parser.token);
+    declaration.native_generic_parameters = KrtParserTypeParameters(parser);
+    if (declaration.native_generic_parameters != null) { declaration.op = 1; }
+    if (!KrtParserSignatureParameters(parser,signature,true)) { return null; }
+    declaration.native_constraints = KrtParserConstraints(parser,declaration.native_generic_parameters);
+    if (!KrtParserTokenText(parser,59)) {
+        KrtParserRecordExpected(parser,KrtTokenKind.Semicolon,"expected ';' after delegate signature"); return null;
+    }
+    declaration.length = parser.token.start + parser.token.length - start;
+    signature.length = declaration.length;
+    declaration.syntax_type = signature;
+    KrtLexerNext(parser.lexer,parser.token);
+    return declaration;
+}
+
+KrtAstNode KrtParserParseFunctionType(KrtParser parser) {
+    if (!KrtParserIsWord(parser, "fn")) { KrtParserRecordError(parser); return null; }
+    int64 start = parser.token.start;
+    KrtLexerNext(parser.lexer, parser.token);
+    KrtAstNode signature = KrtAstMake(KrtAstKind.Function, start, 0);
+    if (!KrtParserSignatureParameters(parser,signature,false)) { return null; }
     if (parser.token.kind == KrtTokenKind.Arrow) { KrtLexerNext(parser.lexer, parser.token); }
     else {
         if (!KrtParserTokenText(parser, 45)) { KrtParserRecordError(parser); return null; }
@@ -936,18 +1164,24 @@ KrtAstNode KrtParserParseFunctionType(KrtParser parser) {
 }
 
 KrtAstNode KrtParserParseGlobalVariable(KrtParser parser) {
-    if (parser.token.category != KrtTokenCategory.Identifier) { return null; }
+    if (parser.token.category != KrtTokenCategory.Identifier && parser.token.kind != KrtTokenKind.LeftParen) { return null; }
     KrtParser probe = KrtParserFork(parser); bool readonly_global = false;int32 modifiers=0;
-    while (KrtParserIsWord(probe, "public") || KrtParserIsWord(probe, "private") || KrtParserIsWord(probe, "protected") || KrtParserIsWord(probe, "internal") || KrtParserIsWord(probe, "static") || KrtParserIsWord(probe, "readonly") || KrtParserIsWord(probe,"const")) {
-        modifiers=KrtParserAddModifierFlag(modifiers,KrtParserModifierFlag(probe));
-        if (KrtParserIsWord(probe, "readonly") || KrtParserIsWord(probe,"const")) { readonly_global = true; }
-        KrtLexerNext(probe.lexer, probe.token);
-    }
-    int64 start = probe.token.start; KrtAstNode type = KrtParserParseType(probe);
-    if (type == null || probe.errors != 0 || probe.token.kind != KrtTokenKind.Identifier) { return null; }
-    KrtParser named_probe = KrtParserFork(probe); KrtLexerNext(named_probe.lexer, named_probe.token);
-    if (!KrtParserTokenText(named_probe, 61) && !KrtParserTokenText(named_probe, 59)) { return null; }
-    KrtParserCommit(parser, probe);
+    int64 start=0; KrtAstNode type=null;
+    try {
+        while (KrtParserIsWord(probe, "public") || KrtParserIsWord(probe, "private") || KrtParserIsWord(probe, "protected") || KrtParserIsWord(probe, "internal") || KrtParserIsWord(probe, "static") || KrtParserIsWord(probe, "readonly") || KrtParserIsWord(probe,"const")) {
+            modifiers=KrtParserAddModifierFlag(modifiers,KrtParserModifierFlag(probe));
+            if (KrtParserIsWord(probe, "readonly") || KrtParserIsWord(probe,"const")) { readonly_global = true; }
+            KrtLexerNext(probe.lexer, probe.token);
+        }
+        start = probe.token.start; type = KrtParserParseType(probe);
+        if (type == null || probe.errors != 0 || !KrtTokenCanName(probe.token.kind)) { return null; }
+        KrtParser named_probe = KrtParserFork(probe);
+        try {
+            KrtLexerNext(named_probe.lexer, named_probe.token);
+            if (!KrtParserTokenText(named_probe, 61) && !KrtParserTokenText(named_probe, 59)) { return null; }
+        } finally { KrtParserReleaseFork(named_probe); }
+        KrtParserCommit(parser, probe);
+    } finally { KrtParserReleaseFork(probe); }
     KrtAstNode declaration = KrtAstMake(KrtAstKind.Variable, start, 0);
     declaration.syntax_modifiers=modifiers;declaration.syntax_type = type;
     declaration.type_start = start; declaration.type_length = KrtParserTypeSpanLength(parser, start, parser.token.start - start);
@@ -983,21 +1217,35 @@ KrtAstNode KrtParserBaseTypes(KrtParser parser) {
 bool KrtParserBaseConstructor(KrtParser parser, KrtAstNode method) {
     if (!KrtParserTokenText(parser, 58)) { return true; }
     KrtLexerNext(parser.lexer, parser.token);
-    if (!KrtParserIsWord(parser, "base")) { KrtParserRecordError(parser); return false; }
-    KrtAstNode call = KrtAstMake(KrtAstKind.Call, parser.token.start, parser.token.length); call.op = 222;
-    KrtLexerNext(parser.lexer, parser.token);
-    if (!KrtParserTokenText(parser, 40)) { KrtParserRecordError(parser); return false; }
-    KrtLexerNext(parser.lexer, parser.token); KrtAstNode tail = null;
-    int32 previous_errors = parser.errors;
-    while (!KrtParserTokenText(parser, 41) && parser.errors == previous_errors) {
-        KrtAstNode argument = KrtParserParseArgument(parser);
-        if (call.right == null) { call.right = argument; } else { tail.next = argument; } tail = argument;
-        call.parameter_count = call.parameter_count + 1;
-        if (!KrtParserTokenText(parser, 44)) { break; }
+    KrtAstNode calls = null;
+    while (parser.token.kind != KrtTokenKind.Eof) {
+        if (!KrtParserIsWord(parser, "base")) { KrtParserRecordError(parser); return false; }
+        KrtAstNode call = KrtAstMake(KrtAstKind.Call, parser.token.start, parser.token.length); call.op = 222;
         KrtLexerNext(parser.lexer, parser.token);
+        if (KrtParserTokenText(parser,60)) {
+            KrtLexerNext(parser.lexer,parser.token); call.syntax_type = KrtParserParseType(parser);
+            if (call.syntax_type == null || call.syntax_type.syntax_suffixes != null) { KrtParserRecordError(parser); return false; }
+            call.type_start = call.syntax_type.type_start; call.type_length = call.syntax_type.type_length;
+            KrtParserTypeCloser(parser);
+            if (!KrtParserExpect(parser,KrtTokenKind.Greater)) { return false; }
+        }
+        if (!KrtParserTokenText(parser, 40)) { KrtParserRecordError(parser); return false; }
+        KrtLexerNext(parser.lexer, parser.token); KrtAstNode tail = null;
+        int32 previous_errors = parser.errors;
+        while (!KrtParserTokenText(parser, 41) && parser.errors == previous_errors) {
+            KrtAstNode argument = KrtParserParseArgument(parser);
+            if (call.right == null) { call.right = argument; } else { tail.next = argument; } tail = argument;
+            call.parameter_count = call.parameter_count + 1;
+            if (!KrtParserTokenText(parser, 44)) { break; }
+            KrtLexerNext(parser.lexer, parser.token);
+        }
+        if (!KrtParserTokenText(parser, 41)) { KrtParserRecordError(parser); return false; }
+        KrtLexerNext(parser.lexer, parser.token);
+        if (calls == null) { method.native_base_call = call; } else { calls.next = call; } calls = call;
+        if (!KrtParserTokenText(parser,44)) { return true; }
+        KrtLexerNext(parser.lexer,parser.token);
     }
-    if (!KrtParserTokenText(parser, 41)) { KrtParserRecordError(parser); return false; }
-    KrtLexerNext(parser.lexer, parser.token); method.native_base_call = call; return true;
+    KrtParserRecordError(parser); return false;
 }
 
 // Preserve declaration modifiers independently of semantic visibility checks.
@@ -1028,24 +1276,35 @@ int32 KrtParserAddModifierFlag(int32 modifiers,int32 flag){
 
 // Expressions, statements, and declarations retain typed children and spans.
 
+// Expressions, statements, and declarations retain typed children and spans.
+
 bool KrtParserBuiltinCastAhead(KrtParser parser) {
     if (!KrtParserIsBuiltinType(parser)) { return false; }
     KrtParser probe = KrtParserFork(parser);
-    KrtAstNode type = KrtParserParseType(probe);
-    return type != null && probe.errors == 0 && KrtParserTokenText(probe, 40);
+    try {
+        KrtAstNode type = KrtParserParseType(probe);
+        return type != null && probe.errors == 0 && KrtParserTokenText(probe, 40);
+    } finally { KrtParserReleaseFork(probe); }
 }
 
 KrtAstNode KrtParserParseArgument(KrtParser parser) {
     KrtParser probe = KrtParserFork(parser);
-    bool leading_ref = KrtParserIsWord(probe, "ref");
-    int64 ref_start = probe.token.start;
-    if (leading_ref) { KrtLexerNext(probe.lexer, probe.token); }
-    if (probe.token.kind != KrtTokenKind.Identifier) { return KrtParserParseExpression(parser, 1); }
-    int64 name_start = probe.token.start; int64 name_length = probe.token.length;
-    KrtLexerNext(probe.lexer, probe.token);
-    if (!KrtParserTokenText(probe, 58)) { return KrtParserParseExpression(parser, 1); }
-    // A validated label commits the probe; expressions and siblings retain source order.
-    KrtParserCommit(parser, probe); KrtLexerNext(parser.lexer, parser.token);
+    bool leading_ref=false; bool named=false;
+    int64 ref_start=0; int64 name_start=0; int64 name_length=0;
+    try {
+        leading_ref = KrtParserIsWord(probe, "ref"); ref_start = probe.token.start;
+        if (leading_ref) { KrtLexerNext(probe.lexer, probe.token); }
+        if (KrtTokenCanName(probe.token.kind)) {
+            name_start = probe.token.start; name_length = probe.token.length;
+            KrtLexerNext(probe.lexer, probe.token);
+            if (KrtParserTokenText(probe,58)) {
+                // A validated label commits the probe; expressions and siblings retain source order.
+                KrtParserCommit(parser,probe); named=true;
+            }
+        }
+    } finally { KrtParserReleaseFork(probe); }
+    if (!named) { return KrtParserParseExpression(parser,1); }
+    KrtLexerNext(parser.lexer, parser.token);
     KrtAstNode argument = KrtParserParseExpression(parser, 1);
     if (leading_ref) {
         KrtAstNode reference = KrtAstMakeUnary(200, argument);
@@ -1060,102 +1319,44 @@ KrtAstNode KrtParserParseArgument(KrtParser parser) {
 // only its balanced signature and optional return type; leave the body untouched.
 bool KrtParserLambdaBodyAhead(KrtParser parser) {
     if (!KrtParserIsWord(parser, "function") && !KrtParserIsWord(parser, "func") && !KrtParserIsWord(parser, "fn")) { return false; }
-    KrtParser probe = KrtParserFork(parser); KrtLexerNext(probe.lexer, probe.token);
-    if (!KrtParserTokenText(probe, 40)) { return false; }
-    int32 parentheses = 1; KrtLexerNext(probe.lexer, probe.token);
-    while (parentheses > 0 && probe.token.kind != KrtTokenKind.Eof) {
-        if (KrtParserTokenText(probe, 40)) { parentheses = parentheses + 1; }
-        else if (KrtParserTokenText(probe, 41)) { parentheses = parentheses - 1; }
+    KrtParser probe = KrtParserFork(parser);
+    try {
         KrtLexerNext(probe.lexer, probe.token);
-    }
-    if (parentheses != 0) { return false; }
-    if (probe.token.kind == KrtTokenKind.Arrow) {
-        KrtLexerNext(probe.lexer, probe.token);
-        if (KrtParserParseType(probe) == null || probe.errors != 0) { return false; }
-    }
-    return KrtParserTokenText2(probe, 61, 62) || KrtParserTokenText(probe, 123);
+        if (!KrtParserTokenText(probe, 40)) { return false; }
+        int32 parentheses = 1; KrtLexerNext(probe.lexer, probe.token);
+        while (parentheses > 0 && probe.token.kind != KrtTokenKind.Eof) {
+            if (KrtParserTokenText(probe, 40)) { parentheses = parentheses + 1; }
+            else if (KrtParserTokenText(probe, 41)) { parentheses = parentheses - 1; }
+            KrtLexerNext(probe.lexer, probe.token);
+        }
+        if (parentheses != 0) { return false; }
+        if (probe.token.kind == KrtTokenKind.Arrow) {
+            KrtLexerNext(probe.lexer, probe.token);
+            if (KrtParserParseType(probe) == null || probe.errors != 0) { return false; }
+        }
+        return KrtParserTokenText2(probe, 61, 62) || KrtParserTokenText(probe, 123);
+    } finally { KrtParserReleaseFork(probe); }
 }
 
 KrtAstNode KrtParserParseLambda(KrtParser parser) {
-    int64 start = parser.token.start;
-    KrtLexerNext(parser.lexer, parser.token);
-    if (!KrtParserExpect(parser, KrtTokenKind.LeftParen)) { return KrtAstMake(KrtAstKind.Invalid, start, 0); }
-    KrtAstNode lambda = KrtAstMake(KrtAstKind.Lambda, start, 0);
-    lambda.parameter_starts = new int64[128]; lambda.parameter_lengths = new int64[128];
-    lambda.parameter_type_starts = new int64[128]; lambda.parameter_type_lengths = new int64[128];
-    lambda.parameter_refs = new bool[128]; lambda.owns_parameter_starts = true; lambda.owns_parameter_lengths = true;
-    lambda.owns_parameter_type_starts = true; lambda.owns_parameter_type_lengths = true; lambda.owns_parameter_refs = true;
-    bool overflow_reported = false;
-    while (!KrtParserTokenText(parser, 41) && parser.token.kind != KrtTokenKind.Eof) {
-        bool parameter_fits = lambda.parameter_count < 128;
-        if (!parameter_fits && !overflow_reported) {
-            KrtParserRecordExpected(parser, KrtTokenKind.RightParen, "lambda exceeds 128 parameters"); overflow_reported = true;
-        }
-        bool by_reference = false; bool parameter_readonly = false;
-        while (KrtParserIsWord(parser, "ref") || KrtParserIsWord(parser, "readonly")) {
-            if (KrtParserIsWord(parser, "ref")) {
-                if (by_reference) { KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "repeated ref modifier"); }
-                by_reference = true;
-            } else {
-                if (parameter_readonly) { KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "repeated readonly modifier"); }
-                parameter_readonly = true;
-            }
-            KrtLexerNext(parser.lexer, parser.token);
-        }
-        int64 parameter_type_start = parser.token.start;
-        KrtParser probe = KrtParserFork(parser);
-        KrtAstNode parameter_type = KrtParserParseType(probe);
-        bool explicit_type = parameter_type != null && probe.errors == 0 && probe.token.kind == KrtTokenKind.Identifier;
-        if (explicit_type) { KrtParserCommit(parser, probe); }
-        else {
-            if (parser.token.kind != KrtTokenKind.Identifier && parser.token.kind != KrtTokenKind.Underscore) {
-                KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "expected lambda parameter name"); return lambda;
-            }
-            // Every parameter owns a type slot. A zero length requests contextual
-            // inference without shifting later explicit types to the wrong index.
-            parameter_type = KrtAstMake(KrtAstKind.Type, parameter_type_start, 0);
-            parameter_type.type_start = parameter_type_start;
-        }
-        if (parser.token.kind != KrtTokenKind.Identifier && parser.token.kind != KrtTokenKind.Underscore) {
-            KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "expected lambda parameter name"); return lambda;
-        }
-        if (parameter_fits) {
-            int32 index = lambda.parameter_count;
-            parameter_type.syntax_modifiers = parameter_readonly ? 16 : 0;
-            parameter_type.native_readonly = parameter_readonly;
-            KrtParserAppendParameterType(lambda, parameter_type);
-            lambda.parameter_type_starts[index] = parameter_type_start;
-            lambda.parameter_type_lengths[index] = explicit_type ? parameter_type.type_length : 0;
-            lambda.parameter_starts[index] = parser.token.start; lambda.parameter_lengths[index] = parser.token.length;
-            lambda.parameter_refs[index] = by_reference; lambda.parameter_count = index + 1;
-        }
-        KrtLexerNext(parser.lexer, parser.token);
-        if (!KrtParserTokenText(parser, 44)) { break; }
-        KrtLexerNext(parser.lexer, parser.token);
-        if (KrtParserTokenText(parser, 41)) {
-            KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "expected lambda parameter after comma"); return lambda;
-        }
-    }
-    if (!KrtParserExpect(parser, KrtTokenKind.RightParen)) { return lambda; }
-    if (parser.token.kind == KrtTokenKind.Arrow) {
-        KrtLexerNext(parser.lexer, parser.token);
-        lambda.syntax_type = KrtParserParseType(parser);
-        if (lambda.syntax_type == null) { return lambda; }
-        lambda.type_start = lambda.syntax_type.type_start; lambda.type_length = lambda.syntax_type.type_length;
-    }
-    bool expression_arrow = KrtParserTokenText2(parser, 61, 62);
-    if (expression_arrow) { KrtLexerNext(parser.lexer, parser.token); }
-    else if (!KrtParserTokenText(parser, 123)) {
-        KrtParserRecordExpected(parser, KrtTokenKind.Lambda, "expected lambda arrow or block body"); return lambda;
-    }
-    lambda.left = KrtParserTokenText(parser, 123) ? KrtParserParseBlock(parser) : KrtParserParseExpression(parser, 1);
-    lambda.length = lambda.left.start + lambda.left.length - start; lambda.child_count = 1;
-    return lambda.left.kind == KrtAstKind.Block ? KrtParserParsePostfix(parser, lambda) : lambda;
+    KrtParserValueName previous_values=parser.value_names;
+    KrtAstNode result=KrtParserParseLambdaBody(parser);parser.value_names=previous_values;return result;
 }
 
 KrtAstNode KrtParserParsePrimary(KrtParser parser) {
+    if (parser.token.kind == KrtTokenKind.Dollar) {
+        return KrtParserParsePostfix(parser,KrtParserInterpolation(parser));
+    }
     KrtToken token = parser.token;
     KrtAstKind kind = KrtAstKind.Invalid;
+    if (KrtParserIsWord(parser,"async")) {
+        int64 asynchronous_start = parser.token.start; int64 asynchronous_length = parser.token.length;
+        KrtLexerNext(parser.lexer,parser.token);
+        if (!KrtParserLambdaBodyAhead(parser)) { KrtParserRecordExpected(parser,KrtTokenKind.Function,"expected anonymous function after async"); return KrtAstMake(KrtAstKind.Invalid,asynchronous_start,asynchronous_length); }
+        KrtAstNode asynchronous = KrtParserParseLambda(parser); asynchronous.syntax_modifiers = asynchronous.syntax_modifiers | 512;
+        asynchronous.length = asynchronous.start+asynchronous.length-asynchronous_start; asynchronous.start = asynchronous_start;
+        return asynchronous;
+    }
     if (KrtParserBuiltinCastAhead(parser)) {
         int64 start = token.start;
         KrtAstNode cast_type = KrtParserParseType(parser);
@@ -1210,6 +1411,7 @@ KrtAstNode KrtParserParsePrimary(KrtParser parser) {
         if (constructed_type == null) { return KrtAstMake(KrtAstKind.Invalid, start, 0); }
         int64 type_start = constructed_type.type_start; int64 type_length = constructed_type.type_length;
         KrtAstNode count = null; KrtAstNode arguments = null; KrtAstNode last_argument = null; int32 argument_count = 0;
+        int32 jagged_suffixes = 0;
         if (KrtParserTokenText(parser, 40)) {
             KrtLexerNext(parser.lexer, parser.token);
             while (!KrtParserTokenText(parser, 41) && parser.token.kind != KrtTokenKind.Eof) {
@@ -1226,9 +1428,20 @@ KrtAstNode KrtParserParsePrimary(KrtParser parser) {
             count = KrtParserParseExpression(parser, 1);
             if (!KrtParserTokenText(parser, 93)) { KrtParserRecordError(parser); return KrtAstMake(KrtAstKind.Invalid, start, 0); }
             KrtLexerNext(parser.lexer, parser.token);
+            while (KrtParserTokenText(parser,91)) {
+                KrtParser suffix = KrtParserFork(parser); bool empty_suffix=false;
+                try {
+                    KrtLexerNext(suffix.lexer,suffix.token); empty_suffix=KrtParserTokenText(suffix,93);
+                    if(empty_suffix){KrtLexerNext(suffix.lexer,suffix.token);KrtParserCommit(parser,suffix);}
+                } finally { KrtParserReleaseFork(suffix); }
+                if (!empty_suffix) { break; }
+                jagged_suffixes = jagged_suffixes + 1;
+                if (jagged_suffixes > 64) { KrtParserRecordError(parser); return KrtAstMake(KrtAstKind.Invalid,start,0); }
+            }
         } else { KrtParserRecordError(parser); return KrtAstMake(KrtAstKind.Invalid, start, 0); }
         KrtAstNode node = KrtAstMake(KrtAstKind.New, start, parser.token.start - start);
         node.syntax_type = constructed_type;
+        node.syntax_array_rank = jagged_suffixes;
         node.type_start = type_start; node.type_length = type_length;
         node.name_start = type_start; node.name_length = type_length;
         node.left = count; node.right = arguments; node.parameter_count = argument_count; node.child_count = count == null ? argument_count : 1;
@@ -1269,6 +1482,9 @@ KrtAstNode KrtParserParsePrimary(KrtParser parser) {
         KrtAstNode candidate_type = KrtParserParenthesizedTypeAhead(parser);
         KrtLexerNext(parser.lexer, parser.token);
         KrtAstNode grouped = KrtParserParseExpression(parser, 1);
+        if (grouped != null && parser.token.kind == KrtTokenKind.Comma) {
+            return KrtParserParseTuple(parser,start,grouped);
+        }
         if (!KrtParserExpect(parser, KrtTokenKind.RightParen)) { return grouped; }
         grouped.grouped = true;
         KrtAstNode expression = KrtParserParsePostfix(parser, grouped);
@@ -1292,28 +1508,14 @@ KrtAstNode KrtParserParsePrimary(KrtParser parser) {
         unsafe(using krt.mem;) {
             byte* source = (byte*)parser.lexer.source;
             if (token.category == KrtTokenCategory.Character) {
-                value = source[token.start + 1];
-                if (value == 92) {
-                    value = source[token.start + 2];
-                    if (value == 110) { value = 10; }
-                    else if (value == 114) { value = 13; }
-                    else if (value == 116) { value = 9; }
-                    else if (value == 48) { value = 0; }
-                    else if (value == 97) { value = 7; }
-                    else if (value == 98) { value = 8; }
-                    else if (value == 102) { value = 12; }
-                    else if (value == 120 || value == 88) {
-                        value = 0; int64 index = token.start + 3; int32 digits = 0;
-                        while (index < token.start + token.length - 1 && digits < 2) {
-                            int64 part = lexer_hex_digit(source[index]);
-                            if (part < 0) { break; }
-                            value = value * 16 + part; index = index + 1; digits = digits + 1;
-                        }
-                    }
-                }
+                int64 index = token.start + 1;
+                int32 pending = 0; int32 remaining = 0; int32 error = 0;
+                value = (uint64)KrtLiteralNext(parser.lexer.source, token.start + token.length - 1,
+                    ref index, ref pending, ref remaining, ref error, true);
             } else {
                 if (token.length > 2 && source[token.start] == 48 && (source[token.start + 1] == 120 || source[token.start + 1] == 88)) { radix = 16; digit = 2; }
                 else if (token.length > 2 && source[token.start] == 48 && (source[token.start + 1] == 98 || source[token.start + 1] == 66)) { radix = 2; digit = 2; }
+                else if (token.length > 2 && source[token.start] == 48 && (source[token.start + 1] == 111 || source[token.start + 1] == 79)) { radix = 8; digit = 2; }
                 while (digit < token.length) {
                     int64 digit_value = lexer_hex_digit(source[token.start + digit]);
                     uint64 lower_limb = (value & (uint64)4294967295) * (uint64)radix + (uint64)digit_value;
@@ -1326,8 +1528,11 @@ KrtAstNode KrtParserParsePrimary(KrtParser parser) {
                 }
             }
         }
-        node.value = (int64)value; node.native_high = (int64)high; node.native_wide = high != 0;
-        node.native_unsigned = high == 0 ? value > (uint64)9223372036854775807 : high > (uint64)9223372036854775807;
+        // Positive literals select int32, int64, int128, then uint128.
+        // A zero high word still needs int128 once the signed low word overflows.
+        node.value = (int64)value; node.native_high = (int64)high;
+        node.native_wide = high != 0 || value > (uint64)9223372036854775807;
+        node.native_unsigned = high > (uint64)9223372036854775807;
     }
     if (kind == KrtAstKind.Floating) {
         node.native_float = 8;
@@ -1382,12 +1587,18 @@ KrtAstNode KrtParserParsePostfix(KrtParser parser, KrtAstNode node) {
                 unsafe(using krt.mem;){byte* raw=(byte*)parser.lexer.source;root_name=node.kind==KrtAstKind.Identifier&&node.length==6&&raw[node.start]==103&&raw[node.start+1]==108&&raw[node.start+2]==111&&raw[node.start+3]==98&&raw[node.start+4]==97&&raw[node.start+5]==108;}
                 if(!root_name){KrtParserRecordError(parser);return node;}
                 KrtLexerNext(parser.lexer,parser.token);
-                if(parser.token.kind!=KrtTokenKind.Identifier){KrtParserRecordError(parser);return node;}
+                if(!KrtTokenCanName(parser.token.kind)){KrtParserRecordError(parser);return node;}
                 node.length=parser.token.start+parser.token.length-node.start;KrtLexerNext(parser.lexer,parser.token);continue;
+            }
+            if (KrtParserTupleIndexToken(parser)) {
+                KrtAstNode item = KrtAstMake(KrtAstKind.Member,node.start,parser.token.start + parser.token.length - node.start);
+                item.left = node; item.name_start = parser.token.start + 1;
+                item.name_length = parser.token.length - 1; item.child_count = 1;
+                KrtLexerNext(parser.lexer,parser.token); node = item; continue;
             }
             if (KrtParserTokenText(parser, 46)) {
                 KrtLexerNext(parser.lexer, parser.token);
-                if (parser.token.category != KrtTokenCategory.Identifier) { KrtParserRecordError(parser); return node; }
+                if (parser.token.category != KrtTokenCategory.Identifier && parser.token.category != KrtTokenCategory.Integer) { KrtParserRecordError(parser); return node; }
                 KrtAstNode member = KrtAstMake(KrtAstKind.Member, node.start, parser.token.start + parser.token.length - node.start);
                 member.left = node; member.name_start = parser.token.start; member.name_length = parser.token.length; member.child_count = 1;
                 KrtLexerNext(parser.lexer, parser.token);
@@ -1542,12 +1753,12 @@ KrtAstNode KrtParserParseBinary(KrtParser parser, int32 minimum) {
         if (KrtParserIsWord(parser, "is")) { operation = 115; }
         else if (KrtParserIsWord(parser, "as")) { operation = 116; }
         KrtLexerNext(parser.lexer, parser.token);
-        if(operation==115){
+        if(operation==115 || operation==116){
             KrtAstNode checked_type=KrtParserParseType(parser);
             if(checked_type==null){return left;}
             KrtAstNode check=KrtAstMake(KrtAstKind.TypeTest,left.start,parser.token.start-left.start);
-            check.left=left;check.syntax_type=checked_type;check.type_start=checked_type.type_start;check.type_length=checked_type.type_length;check.child_count=1;
-            if(parser.token.kind==KrtTokenKind.Identifier){check.name_start=parser.token.start;check.name_length=parser.token.length;KrtLexerNext(parser.lexer,parser.token);}
+            check.op=operation;check.left=left;check.syntax_type=checked_type;check.type_start=checked_type.type_start;check.type_length=checked_type.type_length;check.child_count=1;
+            if(operation==115 && KrtTokenCanName(parser.token.kind)){check.name_start=parser.token.start;check.name_length=parser.token.length;KrtLexerNext(parser.lexer,parser.token);}
             check.length=parser.token.start-check.start;left=check;continue;
         }
         KrtAstNode right = KrtParserParseBinary(parser, operation == 113 ? precedence : precedence + 1);
@@ -1574,7 +1785,7 @@ KrtAstNode KrtParserParseExpression(KrtParser parser, int32 minimum) {
 // ** is one lexical token. In type suffixes and unary indirection the parser
 // consumes its stars separately, just as it consumes nested generic closers.
 void KrtParserSplitStars(KrtParser parser) {
-    if (parser.token.kind != KrtTokenKind.Power) { return; }
+    if (parser.token.kind != KrtTokenKind.Power && parser.token.kind != KrtTokenKind.MulAssign) { return; }
     parser.token.kind = KrtTokenKind.Multiply; parser.token.category = KrtTokenCategory.Punctuation;
     parser.token.length = 1; parser.lexer.position = parser.token.start + 1;
     parser.lexer.line = parser.token.line; parser.lexer.column = parser.token.column + 1;
@@ -1626,6 +1837,7 @@ KrtAstNode KrtParserParseBlock(KrtParser parser) {
     if (!KrtParserTokenText(parser, 123)) { KrtParserRecordError(parser); return KrtAstMake(KrtAstKind.Invalid, start, 0); }
     KrtLexerNext(parser.lexer, parser.token);
     KrtAstNode block = KrtAstMake(KrtAstKind.Block, start, 0);
+    KrtParserValueName previous_values=parser.value_names;
     KrtUsingScope previous_using=parser.current_using_scope;
     parser.current_using_scope=KrtParserUsingScope(previous_using,null,start);block.native_using_scope=parser.current_using_scope;
     KrtAstNode tail = null;int32 block_initial_errors=parser.errors;
@@ -1633,10 +1845,12 @@ KrtAstNode KrtParserParseBlock(KrtParser parser) {
         if(parser.errors>block_initial_errors&&KrtParserFunctionDeclarationAhead(parser)){KrtParserRecordExpected(parser,KrtTokenKind.RightBrace,"expected closing block brace before declaration");break;}
         int64 statement_start = parser.token.start;
         int32 previous_errors = parser.errors;
+        KrtParserValueName statement_values=parser.value_names;
         KrtAstNode statement = KrtParserParseStatement(parser);
         bool no_progress=parser.token.start==statement_start&&parser.token.kind!=KrtTokenKind.Eof;
         if (no_progress) { KrtParserRecordError(parser); }
         if (parser.errors != previous_errors || no_progress || statement.kind==KrtAstKind.Invalid) {
+            parser.value_names=statement_values;
             KrtParserSynchronize(parser, statement_start, false);
             statement = KrtParserMalformed(statement, statement_start, parser.token.start);
         }
@@ -1649,6 +1863,7 @@ KrtAstNode KrtParserParseBlock(KrtParser parser) {
     else { KrtLexerNext(parser.lexer, parser.token); }
     block.length = parser.token.start - start;
     KrtParserMarkUsingScope(block.left,parser.current_using_scope);parser.current_using_scope=previous_using;
+    parser.value_names=previous_values;
     return block;
 }
 
@@ -1662,23 +1877,26 @@ int64 KrtParserTypeSpanLength(KrtParser parser, int64 start, int64 length) {
 
 KrtAstNode KrtParserParseFunction(KrtParser parser) {
     bool external = false; bool abstract_method = false; bool virtual_method = false;int32 modifiers=0;
+    KrtAstNode foreign_spec = null;
     while (KrtParserIsWord(parser, "public") || KrtParserIsWord(parser, "private") ||
            KrtParserIsWord(parser, "protected") || KrtParserIsWord(parser, "internal") || KrtParserIsWord(parser, "static") ||
            KrtParserIsWord(parser, "virtual") || KrtParserIsWord(parser, "override") ||
            KrtParserIsWord(parser, "abstract") || KrtParserIsWord(parser, "async") ||
            KrtParserIsWord(parser, "extern")) {
         modifiers=KrtParserAddModifierFlag(modifiers,KrtParserModifierFlag(parser));
-        if (KrtParserIsWord(parser, "extern")) { external = true; }
+        if (KrtParserIsWord(parser, "extern")) {
+            external = true; foreign_spec = KrtParserParseForeignSpec(parser); continue;
+        }
         if (KrtParserIsWord(parser, "abstract")) { abstract_method = true; }
         if (KrtParserIsWord(parser, "virtual") || KrtParserIsWord(parser, "override")) { virtual_method = true; }
         KrtLexerNext(parser.lexer, parser.token);
     }
     bool keyword_function = KrtParserFunctionKeyword(parser);
     int64 function_start = parser.token.start;
-    int64 return_type_length = parser.token.length;
+    int64 keyword_length = parser.token.length;
     KrtToken type_token = parser.token;
     if (keyword_function) { KrtLexerNext(parser.lexer, parser.token); }
-    if (parser.token.category != KrtTokenCategory.Identifier) {
+    if (parser.token.category != KrtTokenCategory.Identifier && parser.token.kind != KrtTokenKind.LeftParen) {
         KrtParserRecordError(parser); return KrtAstMake(KrtAstKind.Invalid, type_token.start, type_token.length);
     }
     KrtAstNode return_type = null;
@@ -1697,64 +1915,16 @@ KrtAstNode KrtParserParseFunction(KrtParser parser) {
     unit.type_length = keyword_function ? 0 : KrtParserTypeSpanLength(parser, function_start, name_start - function_start);
     unit.name_start = name_start;
     unit.name_length = name_length; unit.native_generic_parameters = generic_parameters; unit.native_abstract = abstract_method; unit.native_virtual = virtual_method || abstract_method;
+    KrtParserApplyForeignSpec(unit,foreign_spec);
+    if (keyword_function) { unit.syntax_keyword_length = (byte)keyword_length; }
     return KrtParserParseFunctionTail(parser, unit, external);
 }
 
 // Parse parameters after the opening parenthesis for functions and constructors.
 KrtAstNode KrtParserParseFunctionTail(KrtParser parser, KrtAstNode unit, bool external) {
-    int32 previous_errors = parser.errors;
-    if (!KrtParserTokenText(parser, 41)) {
-        unit.parameter_starts = new int64[128];
-        unit.parameter_lengths = new int64[128];
-        unit.parameter_refs = new bool[128];
-        unit.parameter_type_starts = new int64[128];
-        unit.parameter_type_lengths = new int64[128];
-        unit.owns_parameter_starts = true; unit.owns_parameter_lengths = true;
-        unit.owns_parameter_type_starts = true; unit.owns_parameter_type_lengths = true; unit.owns_parameter_refs = true;
-        bool overflow_reported=false;
-        while (true) {
-            bool by_reference = false;
-            if (KrtParserIsWord(parser, "ref")) { by_reference = true; KrtLexerNext(parser.lexer, parser.token); }
-            bool parameter_fits=unit.parameter_count<128;
-            if(!parameter_fits&&!overflow_reported){KrtParserRecordExpected(parser,KrtTokenKind.RightParen,"function exceeds 128 parameters");overflow_reported=true;}
-            if (parser.token.category != KrtTokenCategory.Identifier) { KrtParserRecordError(parser); return unit; }
-            int64 parameter_type_start = parser.token.start;
-            if (!KrtParserSkipNativeType(parser)) { return unit; }
-            if (parser.token.category != KrtTokenCategory.Identifier) { KrtParserRecordError(parser); return unit; }
-            if(parameter_fits){
-                KrtParserAppendParameterType(unit, parser.last_type);
-                unit.parameter_type_starts[unit.parameter_count] = parameter_type_start;
-                unit.parameter_type_lengths[unit.parameter_count] = KrtParserTypeSpanLength(parser, parameter_type_start, parser.token.start - parameter_type_start);
-                unit.parameter_starts[unit.parameter_count] = parser.token.start;
-                unit.parameter_lengths[unit.parameter_count] = parser.token.length;
-                unit.parameter_refs[unit.parameter_count] = by_reference;
-                if (unit.parameter_count == 0) { unit.value = parser.token.start; unit.local_slot = parser.token.length; }
-                unit.parameter_count = unit.parameter_count + 1;
-            }
-            KrtLexerNext(parser.lexer, parser.token);
-            if (!KrtParserTokenText(parser, 44)) { break; }
-            KrtLexerNext(parser.lexer, parser.token);
-        }
-    }
-    if (!KrtParserTokenText(parser, 41)) { KrtParserRecordError(parser); return unit; }
-    KrtLexerNext(parser.lexer, parser.token);
-    unit.native_constraints = KrtParserConstraints(parser, unit.native_generic_parameters);
-    if (parser.errors != previous_errors) { return unit; }
-    if (!KrtParserBaseConstructor(parser, unit)) { return unit; }
-    if (!external && KrtParserTokenText(parser, 59)) {
-        unit.op = 223;
-        KrtLexerNext(parser.lexer, parser.token);
-        unit.left = KrtAstMake(KrtAstKind.Block, parser.token.start, 0);
-    } else if (unit.native_abstract) { KrtParserRecordError(parser); return unit; }
-    else if (external && KrtParserTokenText(parser, 59)) {
-        unit.op = 221;
-        KrtLexerNext(parser.lexer, parser.token);
-        unit.left = KrtAstMake(KrtAstKind.Block, parser.token.start, 0);
-    } else {
-        unit.left = KrtParserParseBlock(parser);
-    }
-    unit.length = parser.token.start - unit.start;
-    return unit;
+    KrtParserValueName previous_values=parser.value_names;
+    KrtAstNode result=KrtParserParseFunctionTailBody(parser,unit,external);
+    parser.value_names=previous_values;return result;
 }
 
 KrtAstNode KrtParserParseTypeDeclaration(KrtParser parser) {
@@ -1764,6 +1934,7 @@ KrtAstNode KrtParserParseTypeDeclaration(KrtParser parser) {
     bool abstract_type = false;int32 type_modifiers=0;
     while (KrtParserIsWord(parser, "public") || KrtParserIsWord(parser, "private") || KrtParserIsWord(parser, "protected") || KrtParserIsWord(parser, "internal") ||
            KrtParserIsWord(parser, "static") || KrtParserIsWord(parser, "abstract") || KrtParserIsWord(parser, "partial")) { type_modifiers=KrtParserAddModifierFlag(type_modifiers,KrtParserModifierFlag(parser));if (KrtParserIsWord(parser, "abstract")) { abstract_type = true; } KrtLexerNext(parser.lexer, parser.token); }
+    if (KrtParserIsWord(parser,"delegate")) { return KrtParserParseDelegate(parser,start,type_modifiers); }
     if (!KrtParserIsWord(parser, "class") && !KrtParserIsWord(parser, "struct") && !KrtParserIsWord(parser, "interface") && !KrtParserIsWord(parser, "enum")) { return null; }
     int32 kind_code = 4;
     if (KrtParserIsWord(parser, "class")) { kind_code = 1; }
@@ -1783,17 +1954,43 @@ KrtAstNode KrtParserParseTypeDeclaration(KrtParser parser) {
     result.op = generic_type ? 1 : 0; result.native_generic_parameters = generic_parameters;
     result.native_abstract = abstract_type || kind_code == 3;
     result.value = kind_code; result.name_start = name_start; result.name_length = name_length; result.left = base_type;
+    KrtUsingScope previous_type_using = parser.current_using_scope;
+    parser.current_using_scope = KrtParserUsingScope(previous_type_using,null,start);
+    parser.current_using_scope.type_owner = result; result.native_using_scope = parser.current_using_scope;
+    KrtAstNode nested_tail = null;
     KrtAstNode tail = null;
     int64 enum_value = 0;
     KrtLexerNext(parser.lexer, parser.token);
     while (!KrtParserTokenText(parser, 125) && parser.token.kind != KrtTokenKind.Eof) {
         int64 member_recovery_start = parser.token.start; int32 member_errors = parser.errors;
-        bool is_static = false; bool is_constant = false; bool virtual_member = false; bool override_member = false; bool abstract_member = kind_code == 3; int64 external_start = -1; int32 member_modifiers=0;
+        if (kind_code != 4 && KrtParserIsWord(parser,"using")) {
+            KrtAstNode directive = KrtParserParseUsingStatement(parser);
+            directive.native_scope = parser.native_scope; directive.native_context = result;
+            KrtAstNode previous_syntax = parser.syntax_scope; parser.syntax_scope = result;
+            KrtParserAppendSyntax(parser,directive); parser.syntax_scope = previous_syntax;
+            if (parser.errors != member_errors) { KrtParserSynchronize(parser,member_recovery_start,true); }
+            if (parser.token.start == member_recovery_start && parser.token.kind != KrtTokenKind.Eof) { KrtLexerNext(parser.lexer,parser.token); }
+            continue;
+        }
+        if (kind_code != 4 && KrtParserTypeDeclarationAhead(parser)) {
+            KrtAstNode nested_type = KrtParserParseTypeDeclaration(parser);
+            if (nested_type == null || nested_type.kind != KrtAstKind.TypeDeclaration) {
+                nested_type = KrtParserMalformed(nested_type,member_recovery_start,parser.token.start);
+            }
+            nested_type.native_owner = result; nested_type.native_context = result;
+            if (nested_tail == null) { result.syntax_nested_types = nested_type; }
+            else { nested_tail.syntax_nested_next = nested_type; } nested_tail = nested_type;
+            if (parser.errors != member_errors) { KrtParserSynchronize(parser,member_recovery_start,true); }
+            if (parser.token.start == member_recovery_start && parser.token.kind != KrtTokenKind.Eof) { KrtLexerNext(parser.lexer,parser.token); }
+            continue;
+        }
+        bool is_static = false; bool is_constant = false; bool virtual_member = false; bool override_member = false; bool abstract_member = false; int64 external_start = -1; int32 member_modifiers=0;
+        KrtAstNode foreign_spec = null;
         while (KrtParserIsWord(parser, "public") || KrtParserIsWord(parser, "private") || KrtParserIsWord(parser, "protected") || KrtParserIsWord(parser, "internal") ||
                KrtParserIsWord(parser, "static") || KrtParserIsWord(parser, "readonly") || KrtParserIsWord(parser, "const") ||
-               KrtParserIsWord(parser, "virtual") || KrtParserIsWord(parser, "override") || KrtParserIsWord(parser, "abstract") || KrtParserIsWord(parser, "extern")) {
+               KrtParserIsWord(parser, "virtual") || KrtParserIsWord(parser, "override") || KrtParserIsWord(parser, "abstract") || KrtParserIsWord(parser, "extern") || KrtParserIsWord(parser,"async")) {
             member_modifiers=KrtParserAddModifierFlag(member_modifiers,KrtParserModifierFlag(parser));
-            if (KrtParserIsWord(parser, "extern")) { external_start = parser.token.start; }
+            if (KrtParserIsWord(parser, "extern")) { external_start = parser.token.start; foreign_spec = KrtParserParseForeignSpec(parser); continue; }
             if (KrtParserIsWord(parser, "virtual") || KrtParserIsWord(parser, "override") || KrtParserIsWord(parser, "abstract")) { virtual_member = true; }
             if (KrtParserIsWord(parser, "override")) { override_member = true; }
             if (KrtParserIsWord(parser, "abstract")) { abstract_member = true; }
@@ -1801,27 +1998,47 @@ KrtAstNode KrtParserParseTypeDeclaration(KrtParser parser) {
             if (KrtParserIsWord(parser, "const")) { is_constant = true; is_static = true; }
             KrtLexerNext(parser.lexer, parser.token);
         }
-        if (parser.token.category != KrtTokenCategory.Identifier) { KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "expected type member"); KrtParserSynchronize(parser, member_recovery_start, true); continue; }
+        if ((parser.token.category != KrtTokenCategory.Identifier && parser.token.kind != KrtTokenKind.LeftParen) || (kind_code == 4 && !KrtTokenCanName(parser.token.kind))) {
+            KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "expected type member");
+            if (kind_code == 4) {
+                KrtParserEnumSynchronize(parser, member_recovery_start);
+                if (KrtParserTokenText(parser, 44)) { KrtLexerNext(parser.lexer, parser.token); continue; }
+                break;
+            }
+            KrtParserSynchronize(parser, member_recovery_start, true); continue;
+        }
         int64 field_start = parser.token.start;
         int64 field_length = parser.token.length;
         KrtAstNode member_type = null;
         if (kind_code == 4) {
+            bool valid_member = KrtParserEnumPrevious(parser, result.body, field_start, field_length) == null;
+            if (!valid_member) { KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "duplicate enum member"); }
             KrtLexerNext(parser.lexer, parser.token);
-            KrtAstNode member = KrtAstMake(KrtAstKind.Integer, field_start, field_length);
-            member.syntax_modifiers=member_modifiers;member.native_owner=result;
-            member.name_start = field_start; member.name_length = field_length;
+            int64 value = enum_value;
             if (KrtParserTokenText(parser, 61)) {
                 KrtLexerNext(parser.lexer, parser.token);
                 KrtAstNode constant = KrtParserParseExpression(parser, 1);
-                if (constant.kind == KrtAstKind.Integer) { enum_value = constant.value; }
-                else if (constant.kind == KrtAstKind.Unary && constant.op == 45 && constant.left.kind == KrtAstKind.Integer) { enum_value = -constant.left.value; }
-                else { KrtParserRecordError(parser); }
+                if (!KrtParserEnumConstant(parser, constant, result.body, ref value)) {
+                    KrtParserRecordExpected(parser, KrtTokenKind.Number, "expected checked int32 enum constant expression");
+                    valid_member = false;
+                }
+                if (KrtParserEnumDisposableConstant(constant)) { KrtParserEnumReleaseConstant(constant); }
             }
-            member.value = enum_value; enum_value = enum_value + 1;
-            if (result.body == null) { result.body = member; } else { tail.next = member; }
-            tail = member; result.child_count = result.child_count + 1;
+            if (!KrtConstantInt32Range(value)) {
+                KrtParserRecordExpected(parser, KrtTokenKind.Number, "enum member exceeds int32 range");
+                valid_member = false;
+            }
+            if (parser.errors != member_errors) { valid_member = false; }
+            if (valid_member) {
+                KrtAstNode member = KrtAstMake(KrtAstKind.Integer, field_start, field_length);
+                member.syntax_modifiers = member_modifiers; member.native_owner = result;
+                member.name_start = field_start; member.name_length = field_length; member.value = value;
+                enum_value = value + 1;
+                if (result.body == null) { result.body = member; } else { tail.next = member; }
+                tail = member; result.child_count = result.child_count + 1;
+            } else { KrtParserEnumSynchronize(parser, member_recovery_start); }
             if (!KrtParserTokenText(parser, 44)) { break; }
-            KrtLexerNext(parser.lexer, parser.token);
+            KrtLexerNext(parser.lexer, parser.token); continue;
         } else {
             bool keyword_member=KrtParserFunctionKeyword(parser);
             if(keyword_member){KrtLexerNext(parser.lexer,parser.token);}else{member_type=KrtParserParseType(parser);}
@@ -1830,10 +2047,18 @@ KrtAstNode KrtParserParseTypeDeclaration(KrtParser parser) {
             int64 member_length = parser.token.length;
             int64 field_type_length = member_start - field_start;
             KrtAstNode member_generic_parameters = null;
+            KrtAstNode explicit_interface = null;
             bool constructor = KrtParserTokenText(parser, 40);
-            if (parser.token.kind == KrtTokenKind.Identifier) {
-                KrtLexerNext(parser.lexer, parser.token);
-                member_generic_parameters = KrtParserTypeParameters(parser);
+            if (KrtTokenCanName(parser.token.kind)) {
+                explicit_interface = KrtParserExplicitInterfaceMember(parser);
+                if (explicit_interface != null) {
+                    KrtAstNode method_name = explicit_interface.alternate;
+                    member_length = method_name.name_start + method_name.name_length - member_start;
+                    member_generic_parameters = method_name.left == null ? null : method_name.left.left;
+                } else {
+                    KrtLexerNext(parser.lexer, parser.token);
+                    member_generic_parameters = KrtParserTypeParameters(parser);
+                }
             }
             else if (!constructor) { KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "expected member name"); KrtParserSynchronize(parser, member_recovery_start, true); continue; }
             if (KrtParserTokenText(parser, 40)) {
@@ -1844,36 +2069,41 @@ KrtAstNode KrtParserParseTypeDeclaration(KrtParser parser) {
                     method.name_start = field_start; method.name_length = field_length; method.op = 220;
                     KrtLexerNext(parser.lexer, parser.token);
                     method = KrtParserParseFunctionTail(parser, method, external_start>=0);
+                    KrtParserApplyForeignSpec(method,foreign_spec);
                     method.native_external_constructor=external_start>=0;
                 } else {
                     method = KrtAstMake(KrtAstKind.Function, field_start, 0);
                     method.syntax_type = member_type; method.type_start = field_start; method.type_length = keyword_member?0:member_type.type_length;
                     method.name_start = member_start; method.name_length = member_length;
                     method.native_generic_parameters = member_generic_parameters;
+                    method.syntax_explicit_interface = explicit_interface;
                     method.native_abstract = abstract_member; method.native_virtual = virtual_member;
                     KrtLexerNext(parser.lexer, parser.token);
                     method = KrtParserParseFunctionTail(parser, method, external_start >= 0);
+                    KrtParserApplyForeignSpec(method,foreign_spec);
                 }
                 if (method.kind != KrtAstKind.Function) { KrtParserRecordError(parser); KrtParserSynchronize(parser, member_recovery_start, true); continue; }
                 if (method.type_length == 0 && KrtParserSameSourceName(parser, method.name_start, method.name_length, result.name_start, result.name_length)) {
                     if (is_static) { KrtParserRecordError(parser); KrtParserSynchronize(parser, member_recovery_start, true); continue; }
                     if(!method.native_external_constructor){method.op = 220;}
+                } else if (keyword_member) {
+                    method.syntax_keyword_length = (byte)field_length;
                 }
-                method.syntax_modifiers=member_modifiers;method.native_owner = result; method.native_static = is_static; method.native_virtual = virtual_member || abstract_member; method.native_override = override_member; method.native_abstract = abstract_member;
+                if (kind_code == 3 && method.op == 223) { abstract_member = true; }
+                // Mark this before binding callers, including callers that
+                // precede the derived class and see only the base signature.
+                if (parser.compat_rekrtc && keyword_member && kind_code == 1 && !is_static &&
+                    method.op != 220 && !method.native_external_constructor && explicit_interface == null &&
+                    (member_modifiers & 2) == 0) { virtual_member = true; }
+                method.syntax_modifiers=member_modifiers;method.native_owner = result; method.native_static = is_static; method.native_virtual = virtual_member || abstract_member || kind_code == 3; method.native_override = override_member; method.native_abstract = abstract_member;
                 if (!is_static) {
-                    if (method.parameter_count >= 128) {
-                        KrtParserRecordExpected(parser,KrtTokenKind.RightParen,"instance method exceeds 128 parameters including receiver");
+                    if (!KrtAstReserveParameters(method,method.parameter_count+1)) {
+                        KrtParserRecordExpected(parser,KrtTokenKind.RightParen,"parameter storage exceeds the IR index budget");
                         KrtParserSynchronize(parser, member_recovery_start, true);
                         method=KrtParserMalformed(method,field_start,parser.token.start);method.native_owner=result;
                         if(result.declarations==null){result.declarations=method;}
                         else{KrtAstNode invalid_tail=result.declarations;while(invalid_tail.next!=null){invalid_tail=invalid_tail.next;}invalid_tail.next=method;}
                         continue;
-                    }
-                    if (method.parameter_starts == null) {
-                        method.parameter_starts = new int64[128]; method.parameter_lengths = new int64[128];
-                        method.parameter_type_starts = new int64[128]; method.parameter_type_lengths = new int64[128]; method.parameter_refs = new bool[128];
-                        method.owns_parameter_starts = true; method.owns_parameter_lengths = true;
-                        method.owns_parameter_type_starts = true; method.owns_parameter_type_lengths = true; method.owns_parameter_refs = true;
                     }
                     int32 parameter = method.parameter_count;
                     while (parameter > 0) {
@@ -1925,6 +2155,7 @@ KrtAstNode KrtParserParseTypeDeclaration(KrtParser parser) {
     if (KrtParserTokenText(parser, 59)) { KrtLexerNext(parser.lexer, parser.token); }
     result.length = parser.token.start - start;
     if (parser.errors == declaration_errors) { KrtParserInitializeConstructors(result); }
+    KrtParserSetMemberContexts(result); parser.current_using_scope = previous_type_using;
     return result;
 }
 
@@ -1933,7 +2164,7 @@ KrtAstNode KrtParserParseGlobalConstant(KrtParser parser) {
     int64 type_start = parser.token.start;
     if (parser.token.category != KrtTokenCategory.Identifier) { KrtParserRecordError(parser); return null; }
     KrtAstNode constant_type = KrtParserParseType(parser);
-    if (constant_type == null || parser.token.kind != KrtTokenKind.Identifier) { KrtParserRecordError(parser); return null; }
+    if (constant_type == null || !KrtTokenCanName(parser.token.kind)) { KrtParserRecordError(parser); return null; }
     KrtAstNode constant = KrtAstMake(KrtAstKind.Variable, type_start, 0);
     constant.syntax_modifiers=32;constant.syntax_type = constant_type;
     constant.type_start = type_start; constant.type_length = KrtParserTypeSpanLength(parser, type_start, parser.token.start - type_start);
@@ -1952,7 +2183,13 @@ KrtAstNode KrtParserParseCompilationUnit(KrtParser parser) {
     parser.native_scope = unit.native_scope;
     parser.current_using_scope = KrtParserUsingScope(null, unit.native_scope, 0); parser.syntax_scope=unit;
     unit.native_using_scope = parser.current_using_scope;
+    KrtParserDeclarationTails declaration_tails = new KrtParserDeclarationTails();
+    unit.parser_declaration_tails = declaration_tails;
     KrtParserParseDeclarations(parser, unit, false);
+    // Methods are flattened next; subsequent semantic passes may remove or
+    // replace list nodes. Those passes retain the original append semantics.
+    unit.parser_declaration_tails = null;
+    if (declaration_tails != null) { delete declaration_tails; }
     KrtAstNode tail = unit.left;
     while (tail != null && tail.next != null) { tail = tail.next; }
     KrtAstNode type = unit.declarations;
@@ -1964,14 +2201,60 @@ KrtAstNode KrtParserParseCompilationUnit(KrtParser parser) {
         }
         type = type.next;
     }
-    if (parser.token.kind != KrtTokenKind.Eof || unit.child_count > 16384) { KrtParserRecordError(parser); }
+    if (parser.token.kind != KrtTokenKind.Eof) { KrtParserRecordError(parser); }
     unit.length = parser.token.start - unit.start; return unit;
 }
 
 KrtAstNode KrtParserParseStatement(KrtParser parser) {
+    if (KrtParserIsWord(parser,"await")) {
+        KrtParser iteration_probe = KrtParserFork(parser); bool resource=false; bool asynchronous_iteration=false;
+        int64 asynchronous_start = parser.token.start;
+        try {
+            KrtLexerNext(iteration_probe.lexer,iteration_probe.token);
+            resource=KrtParserIsWord(iteration_probe,"using");
+            if(!resource&&KrtParserIsWord(iteration_probe,"foreach")){
+                KrtParserCommit(parser,iteration_probe);asynchronous_iteration=true;
+            }
+        } finally { KrtParserReleaseFork(iteration_probe); }
+        if (resource) { return KrtParserParseResourceUsing(parser,true); }
+        if (asynchronous_iteration) {
+            KrtAstNode iteration = KrtParserParseStatement(parser); iteration.syntax_modifiers = iteration.syntax_modifiers | 512;
+            iteration.length = iteration.start+iteration.length-asynchronous_start; iteration.start = asynchronous_start; return iteration;
+        }
+    }
     if(KrtParserTypeDeclarationAhead(parser)){return KrtParserParseTypeDeclaration(parser);}
-    if(KrtParserFunctionDeclarationAhead(parser)){return KrtParserParseFunction(parser);}
-    if(KrtParserIsWord(parser,"using")){return KrtParserParseUsingStatement(parser);}
+    if(KrtParserFunctionDeclarationAhead(parser)){
+        KrtAstNode expression=KrtParserStatementExpressionAhead(parser);
+        if(expression==null){return KrtParserParseFunction(parser);}
+        KrtParser declaration_probe=KrtParserFork(parser);
+        KrtAstNode declaration=null; bool declaration_valid=false;
+        try {
+            declaration=KrtParserParseFunction(declaration_probe);
+            declaration_valid=declaration_probe.errors==0&&declaration.kind==KrtAstKind.Function&&declaration.op==223;
+            if(declaration_valid){
+                // Both full readings are syntactically valid. No local name or
+                // function is published until binding chooses the real identity.
+                KrtParserCommit(parser,declaration_probe);
+                declaration.syntax_ambiguous_expression=expression;
+            }
+        } finally { KrtParserReleaseFork(declaration_probe); }
+        if(declaration_valid){return declaration;}
+        // Literal, member and other expression arguments need not be valid
+        // named parameter declarations. Keep the successful complete reading.
+        int64 start=parser.token.start;
+        expression=KrtParserParseExpression(parser,1);
+        KrtParserExpect(parser,KrtTokenKind.Semicolon);
+        KrtAstNode statement=KrtAstMake(KrtAstKind.Expression,start,parser.token.start-start);
+        statement.left=expression;statement.child_count=1;return statement;
+    }
+    if(KrtParserIsWord(parser,"using")){
+        KrtParser resource_probe = KrtParserFork(parser); bool resource=false;
+        try {
+            KrtLexerNext(resource_probe.lexer,resource_probe.token);resource=KrtParserTokenText(resource_probe,40);
+        } finally { KrtParserReleaseFork(resource_probe); }
+        if (resource) { return KrtParserParseResourceUsing(parser,false); }
+        return KrtParserParseUsingStatement(parser);
+    }
     if(KrtParserTokenText(parser,123)){return KrtParserParseBlock(parser);}
     if(KrtParserTokenText(parser,59)){int64 empty_start=parser.token.start;KrtLexerNext(parser.lexer,parser.token);return KrtAstMake(KrtAstKind.Block,empty_start,1);}
     if (KrtParserIsWord(parser, "break") || KrtParserIsWord(parser, "continue")) {
@@ -2054,12 +2337,31 @@ KrtAstNode KrtParserParseStatement(KrtParser parser) {
         KrtLexerNext(parser.lexer, parser.token);
         if (!KrtParserTokenText(parser, 40)) { KrtParserRecordError(parser); return KrtAstMake(KrtAstKind.Invalid, start, 0); }
         KrtLexerNext(parser.lexer, parser.token);
+        KrtAstNode variable = null;
+        if (is_fixed) {
+            KrtParser declaration_probe = KrtParserFork(parser);
+            try {
+                KrtAstNode pointer_type = KrtParserParseType(declaration_probe);
+                if (pointer_type != null && declaration_probe.errors == 0 && KrtTokenCanName(declaration_probe.token.kind)) {
+                    int64 variable_start = declaration_probe.token.start; int64 variable_length = declaration_probe.token.length;
+                    KrtLexerNext(declaration_probe.lexer,declaration_probe.token);
+                    if (KrtParserTokenText(declaration_probe,61)) {
+                        KrtParserCommit(parser,declaration_probe); KrtLexerNext(parser.lexer,parser.token);
+                        variable = KrtAstMake(KrtAstKind.Variable,pointer_type.start,variable_start+variable_length-pointer_type.start);
+                        variable.syntax_type = pointer_type; variable.type_start = pointer_type.type_start; variable.type_length = pointer_type.type_length;
+                        variable.name_start = variable_start; variable.name_length = variable_length;
+                    }
+                }
+            } finally { KrtParserReleaseFork(declaration_probe); }
+        }
         KrtAstNode value = KrtParserParseExpression(parser, 1);
         if (!KrtParserTokenText(parser, 41)) { KrtParserRecordError(parser); }
         else { KrtLexerNext(parser.lexer, parser.token); }
-        KrtAstNode body = KrtParserParseBlock(parser);
+        KrtParserValueName previous_values=parser.value_names;
+        if(variable!=null){KrtParserAddValueName(parser,variable.name_start,variable.name_length);}
+        KrtAstNode body = KrtParserParseBlock(parser);parser.value_names=previous_values;
         KrtAstNode result = KrtAstMake(is_fixed ? KrtAstKind.Fixed : KrtAstKind.Lock, start, parser.token.start - start);
-        result.left = value; result.right = body; result.child_count = 2; return result;
+        result.left = value; result.right = body; result.declarations = variable; result.child_count = variable == null ? 2 : 3; return result;
     }
     if (KrtParserIsWord(parser, "try")) {
         int64 start = parser.token.start;
@@ -2085,7 +2387,9 @@ KrtAstNode KrtParserParseStatement(KrtParser parser) {
                 if (!KrtParserTokenText(parser, 41)) { KrtParserRecordError(parser); return body; }
                 KrtLexerNext(parser.lexer, parser.token);
             }
-            KrtAstNode catch_body = KrtParserParseBlock(parser);
+            KrtParserValueName previous_values=parser.value_names;
+            if(variable!=null){KrtParserAddValueName(parser,variable.name_start,variable.name_length);}
+            KrtAstNode catch_body = KrtParserParseBlock(parser);parser.value_names=previous_values;
             KrtAstNode clause = KrtAstMake(KrtAstKind.Catch, catch_start, parser.token.start - catch_start);
             clause.left = variable; clause.right = catch_body; clause.child_count = variable == null ? 1 : 2;
             if (catches == null) { catches = clause; } else { tail.next = clause; } tail = clause;
@@ -2106,7 +2410,8 @@ KrtAstNode KrtParserParseStatement(KrtParser parser) {
         KrtAstNode condition = KrtParserParseExpression(parser, 1);
         if (!KrtParserTokenText(parser, 41)) { KrtParserRecordError(parser); return KrtAstMake(KrtAstKind.Invalid, start, 0); }
         KrtLexerNext(parser.lexer, parser.token);
-        KrtAstNode branch = KrtParserParseBody(parser);
+        KrtParserValueName previous_values=parser.value_names;KrtParserAddTruePatternNames(parser,condition);
+        KrtAstNode branch = KrtParserParseBody(parser);parser.value_names=previous_values;
         KrtAstNode result = KrtAstMake(KrtAstKind.If, start, parser.token.start - start);
         result.left = condition; result.right = branch; result.child_count = 2;
         if (KrtParserIsWord(parser, "else")) {
@@ -2126,7 +2431,8 @@ KrtAstNode KrtParserParseStatement(KrtParser parser) {
         KrtAstNode condition = KrtParserParseExpression(parser, 1);
         if (!KrtParserTokenText(parser, 41)) { KrtParserRecordError(parser); return KrtAstMake(KrtAstKind.Invalid, start, 0); }
         KrtLexerNext(parser.lexer, parser.token);
-        KrtAstNode body = KrtParserParseBody(parser);
+        KrtParserValueName previous_values=parser.value_names;KrtParserAddTruePatternNames(parser,condition);
+        KrtAstNode body = KrtParserParseBody(parser);parser.value_names=previous_values;
         KrtAstNode result = KrtAstMake(KrtAstKind.While, start, parser.token.start - start);
         result.left = condition; result.right = body; result.child_count = 2;
         return result;
@@ -2154,6 +2460,7 @@ KrtAstNode KrtParserParseStatement(KrtParser parser) {
         if (!KrtParserTokenText(parser, 40)) { KrtParserRecordError(parser); return KrtAstMake(KrtAstKind.Invalid, start, 0); }
         KrtLexerNext(parser.lexer, parser.token);
         KrtAstNode initializer = null;
+        KrtParserValueName previous_values=parser.value_names;
         if (!KrtParserTokenText(parser, 59)) { initializer = KrtParserParseStatement(parser); }
         else { KrtLexerNext(parser.lexer, parser.token); }
         KrtAstNode condition = null;
@@ -2165,6 +2472,7 @@ KrtAstNode KrtParserParseStatement(KrtParser parser) {
         if (!KrtParserTokenText(parser, 41)) { KrtParserRecordError(parser); }
         else { KrtLexerNext(parser.lexer, parser.token); }
         KrtAstNode body = KrtParserParseBody(parser);
+        parser.value_names=previous_values;
         KrtAstNode result = KrtAstMake(KrtAstKind.For, start, parser.token.start - start);
         result.left = initializer; result.right = condition; result.alternate = increment; result.body = body; result.child_count = 4;
         return result;
@@ -2219,7 +2527,9 @@ KrtAstNode KrtParserParseStatement(KrtParser parser) {
         KrtAstNode collection = KrtParserParseExpression(parser, 1);
         if (!KrtParserTokenText(parser, 41)) { KrtParserRecordError(parser); }
         else { KrtLexerNext(parser.lexer, parser.token); }
-        KrtAstNode body = KrtParserParseBody(parser);
+        KrtParserValueName previous_values=parser.value_names;
+        KrtParserAddValueName(parser,name_start,name_length);
+        KrtAstNode body = KrtParserParseBody(parser);parser.value_names=previous_values;
         KrtAstNode variable = KrtAstMake(KrtAstKind.Variable, type_start, name_start + name_length - type_start);
         variable.syntax_type = iteration_type;
         variable.native_readonly = variable_readonly; variable.syntax_modifiers = variable_readonly ? 4096 : 0;
@@ -2228,21 +2538,29 @@ KrtAstNode KrtParserParseStatement(KrtParser parser) {
         result.left = variable; result.right = collection; result.body = body; result.child_count = 3;
         return result;
     }
-    KrtAstNode local_type = KrtParserLocalTypeAhead(parser);
+    KrtAstNode ambiguous_expression = null;
+    bool local_type = KrtParserLocalTypeAhead(parser,ref ambiguous_expression);
     bool local_const = KrtParserIsWord(parser, "const");
-    if (local_const) { KrtLexerNext(parser.lexer, parser.token); }
-    if (KrtParserIsWord(parser, "var") || KrtParserIsWord(parser, "let") || (KrtParserIsBuiltinType(parser) && !KrtParserBuiltinCastAhead(parser)) || (KrtParserIsWord(parser, "fn") && !KrtParserLambdaBodyAhead(parser)) || local_type != null || local_const) {
+    bool local_readonly_modifier = KrtParserIsWord(parser, "readonly");
+    if (local_const || local_readonly_modifier) { KrtLexerNext(parser.lexer, parser.token); }
+    if (KrtParserIsWord(parser, "var") || KrtParserIsWord(parser, "let") || (KrtParserIsBuiltinType(parser) && !KrtParserBuiltinCastAhead(parser)) || (KrtParserIsWord(parser, "fn") && !KrtParserLambdaBodyAhead(parser)) || local_type || local_const || local_readonly_modifier) {
         int64 start = parser.token.start;
-        bool inferred=KrtParserIsWord(parser,"var")||KrtParserIsWord(parser,"let");bool local_readonly=local_const||KrtParserIsWord(parser,"let");
+        bool inferred=KrtParserIsWord(parser,"var")||KrtParserIsWord(parser,"let");bool local_readonly=local_const||local_readonly_modifier||KrtParserIsWord(parser,"let");
         KrtAstNode declaration_type=null;
         if(inferred){
             int64 inferred_length=parser.token.length;KrtLexerNext(parser.lexer,parser.token);
-            KrtParser explicit_probe=KrtParserFork(parser);KrtAstNode explicit_type=KrtParserParseType(explicit_probe);
-            if(explicit_type!=null&&explicit_probe.errors==0&&explicit_probe.token.kind==KrtTokenKind.Identifier){declaration_type=explicit_type;KrtParserCommit(parser,explicit_probe);}
-            else{declaration_type=KrtAstMake(KrtAstKind.Type,start,inferred_length);declaration_type.type_start=start;declaration_type.type_length=inferred_length;declaration_type.name_start=start;declaration_type.name_length=inferred_length;}
+            KrtParser explicit_probe=KrtParserFork(parser);
+            try {
+                KrtAstNode explicit_type=KrtParserParseType(explicit_probe);
+                if(explicit_type!=null&&explicit_probe.errors==0&&KrtTokenCanName(explicit_probe.token.kind)){declaration_type=explicit_type;KrtParserCommit(parser,explicit_probe);}
+                else{declaration_type=KrtAstMake(KrtAstKind.Type,start,inferred_length);declaration_type.type_start=start;declaration_type.type_length=inferred_length;declaration_type.name_start=start;declaration_type.name_length=inferred_length;}
+            } finally { KrtParserReleaseFork(explicit_probe); }
         }else{declaration_type=KrtParserParseType(parser);}
-        if(declaration_type==null||parser.token.kind!=KrtTokenKind.Identifier){KrtParserRecordExpected(parser,KrtTokenKind.Identifier,"expected variable name");return KrtAstMake(KrtAstKind.Invalid,start,0);}
+        if(declaration_type==null||!KrtTokenCanName(parser.token.kind)){KrtParserRecordExpected(parser,KrtTokenKind.Identifier,"expected variable name");return KrtAstMake(KrtAstKind.Invalid,start,0);}
         int64 name_start=parser.token.start;int64 name_length=parser.token.length;KrtLexerNext(parser.lexer,parser.token);
+        // An unresolved alternative must not publish the apparent declaration
+        // name: the binder may select a value expression instead.
+        if(ambiguous_expression==null){KrtParserAddValueName(parser,name_start,name_length);}
         if(inferred&&KrtParserTokenText(parser,58)){KrtLexerNext(parser.lexer,parser.token);declaration_type=KrtParserParseType(parser);if(declaration_type==null){return KrtAstMake(KrtAstKind.Invalid,start,0);}}
         KrtAstNode array_size=null;
         if(KrtParserTokenText(parser,91)){
@@ -2258,7 +2576,8 @@ KrtAstNode KrtParserParseStatement(KrtParser parser) {
         if (!KrtParserTokenText(parser, 59)) { KrtParserRecordError(parser); }
         else { KrtLexerNext(parser.lexer, parser.token); }
         KrtAstNode declaration = KrtAstMake(KrtAstKind.Variable, start, parser.token.start - start);
-        declaration.syntax_type = declaration_type;declaration.syntax_array_size=array_size;declaration.native_readonly=local_readonly;declaration.syntax_modifiers=local_const?32:(local_readonly?4096:0);
+        declaration.syntax_type = declaration_type;declaration.syntax_array_size=array_size;declaration.native_readonly=local_readonly;declaration.syntax_modifiers=local_const?32:(local_readonly_modifier?16:(local_readonly?4096:0));
+        declaration.syntax_ambiguous_expression=ambiguous_expression;
         declaration.type_start = declaration_type.type_start;
         declaration.type_length = declaration_type.type_length;
         declaration.name_start = name_start;
@@ -2349,10 +2668,7 @@ void KrtParserInitializeConstructors(KrtAstNode declaration) {
         method = KrtAstMake(KrtAstKind.Function, declaration.start, declaration.length);
         method.name_start = declaration.name_start; method.name_length = declaration.name_length;
         method.native_owner = declaration; method.op = 220; method.parameter_count = 1;
-        method.parameter_starts = new int64[128]; method.parameter_lengths = new int64[128];
-        method.parameter_type_starts = new int64[128]; method.parameter_type_lengths = new int64[128]; method.parameter_refs = new bool[128];
-        method.owns_parameter_starts = true; method.owns_parameter_lengths = true;
-        method.owns_parameter_type_starts = true; method.owns_parameter_type_lengths = true; method.owns_parameter_refs = true;
+        if(!KrtAstReserveParameters(method,1)){return;}
         method.parameter_starts[0] = declaration.name_start;
         method.parameter_type_starts[0] = declaration.name_start; method.parameter_type_lengths[0] = declaration.name_length;
         method.left = KrtAstMake(KrtAstKind.Block, declaration.start, declaration.length);
@@ -2385,22 +2701,26 @@ void KrtParserInitializeConstructors(KrtAstNode declaration) {
 KrtAstNode KrtParserParseBody(KrtParser parser) {
     if(KrtParserTokenText(parser,123)){return KrtParserParseBlock(parser);}
     int64 start=parser.token.start;KrtAstNode block=KrtAstMake(KrtAstKind.Block,start,0);
+    KrtParserValueName previous_values=parser.value_names;
     KrtUsingScope previous_using=parser.current_using_scope;
     parser.current_using_scope=KrtParserUsingScope(previous_using,null,start);block.native_using_scope=parser.current_using_scope;
     if(KrtParserTokenText(parser,59)){KrtLexerNext(parser.lexer,parser.token);}
     else{block.left=KrtParserParseStatement(parser);block.child_count=1;}
-    block.length=parser.token.start-start;KrtParserMarkUsingScope(block.left,parser.current_using_scope);parser.current_using_scope=previous_using;return block;
+    block.length=parser.token.start-start;KrtParserMarkUsingScope(block.left,parser.current_using_scope);parser.current_using_scope=previous_using;parser.value_names=previous_values;return block;
 }
 
 KrtAstNode KrtParserParseCaseBody(KrtParser parser,int64 start){
     KrtAstNode body=KrtAstMake(KrtAstKind.Block,start,0);KrtAstNode tail=null;
+    KrtParserValueName previous_values=parser.value_names;
     KrtUsingScope previous=parser.current_using_scope;
     parser.current_using_scope=KrtParserUsingScope(previous,null,start);body.native_using_scope=parser.current_using_scope;
     while(!KrtParserTokenText(parser,125)&&!KrtParserIsWord(parser,"case")&&!KrtParserIsWord(parser,"default")&&parser.token.kind!=KrtTokenKind.Eof){
         int64 statement_start=parser.token.start;int32 initial_errors=parser.errors;
+        KrtParserValueName statement_values=parser.value_names;
         KrtAstNode statement=KrtParserParseStatement(parser);
         bool no_progress=parser.token.start==statement_start;
         if(parser.errors!=initial_errors||no_progress||statement==null||statement.kind==KrtAstKind.Invalid){
+            parser.value_names=statement_values;
             if(no_progress&&parser.errors==initial_errors){KrtParserRecordError(parser);}
             KrtParserSynchronize(parser,statement_start,false);
             if(parser.token.start==statement_start&&!KrtParserTokenText(parser,125)&&!KrtParserIsWord(parser,"case")&&!KrtParserIsWord(parser,"default")&&parser.token.kind!=KrtTokenKind.Eof){KrtLexerNext(parser.lexer,parser.token);}
@@ -2408,5 +2728,474 @@ KrtAstNode KrtParserParseCaseBody(KrtParser parser,int64 start){
         }
         if(body.left==null){body.left=statement;}else{tail.next=statement;}tail=statement;body.child_count=body.child_count+1;
     }
-    body.length=parser.token.start-start;KrtParserMarkUsingScope(body,parser.current_using_scope);parser.current_using_scope=previous;return body;
+    body.length=parser.token.start-start;KrtParserMarkUsingScope(body,parser.current_using_scope);parser.current_using_scope=previous;parser.value_names=previous_values;return body;
+}
+
+// Synchronize on grammar boundaries and retain malformed syntax as Invalid AST.
+bool KrtParserStatementGrammarBoundary(KrtParser parser) {
+    KrtAstNode alternative = null;
+    return KrtParserIsWord(parser, "return") || KrtParserIsWord(parser, "if") || KrtParserIsWord(parser, "while") ||
+        KrtParserIsWord(parser, "do") || KrtParserIsWord(parser, "for") || KrtParserIsWord(parser, "foreach") ||
+        KrtParserIsWord(parser, "switch") || KrtParserIsWord(parser, "try") || KrtParserIsWord(parser, "throw") ||
+        KrtParserIsWord(parser, "break") || KrtParserIsWord(parser, "continue") || KrtParserIsWord(parser, "unsafe") ||
+        KrtParserIsWord(parser, "delete") || KrtParserIsWord(parser, "yield") || KrtParserIsWord(parser, "lock") ||
+        KrtParserIsWord(parser, "fixed") || KrtParserIsWord(parser, "const") || KrtParserIsWord(parser,"case") || KrtParserIsWord(parser,"default") || KrtParserTypeDeclarationAhead(parser) ||
+        KrtParserFunctionDeclarationAhead(parser) || KrtParserLocalTypeAhead(parser,ref alternative);
+}
+
+// Keep the complete base type spelling, including namespaces and type arguments.
+// Qualified member declarations are parsed on an independent lookahead. The
+// final component is the method name; the preceding components are the exact
+// interface type. Ordinary field/method parsing keeps its existing cursor.
+KrtAstNode KrtParserExplicitInterfaceMember(KrtParser parser) {
+    KrtParser probe = KrtParserFork(parser);
+    try {
+        KrtAstNode path = KrtParserParseType(probe);
+        if (path == null || probe.errors != 0 || path.right == null ||
+            path.syntax_suffixes != null || !KrtParserTokenText(probe,40)) { return null; }
+        KrtAstNode last = path.right; KrtAstNode previous = null;
+        while (last.next != null) { previous = last; last = last.next; }
+        KrtAstNode parameter = last.left == null ? null : last.left.left;
+        while (parameter != null) {
+            if (parameter.op != 0 || parameter.left != null || parameter.right != null || parameter.syntax_suffixes != null) { return null; }
+            parameter = parameter.next;
+        }
+        KrtParser tokens = KrtParserFork(parser); int64 separator = -1;
+        try {
+            while (tokens.token.start < last.name_start && tokens.token.kind != KrtTokenKind.Eof) {
+                if (KrtParserTokenText(tokens,46)) { separator = tokens.token.start; }
+                KrtLexerNext(tokens.lexer,tokens.token);
+            }
+        } finally { KrtParserReleaseFork(tokens); }
+        if (separator < path.start) { return null; }
+        if (previous == null) { path.right = null; } else { previous.next = null; }
+        path.length = separator - path.start; path.type_length = path.length;
+        path.alternate = last;
+        KrtParserCommit(parser,probe); return path;
+    } finally { KrtParserReleaseFork(probe); }
+}
+
+// A complete expression statement is the only alternate reading of a local
+// declaration. Modifiers, explicit function keywords and builtin type tokens
+// remain declarations, including their original syntax diagnostics.
+KrtAstNode KrtParserStatementExpressionAhead(KrtParser parser){
+    if(KrtParserModifierFlag(parser)!=0||KrtParserFunctionKeyword(parser)||KrtParserIsBuiltinType(parser)){return null;}
+    KrtParser probe=KrtParserFork(parser);
+    try {
+        KrtAstNode expression=KrtParserParseExpression(probe,1);
+        if(expression==null||expression.kind==KrtAstKind.Invalid||probe.errors!=0||!KrtParserTokenText(probe,59)){return null;}
+        return expression;
+    } finally { KrtParserReleaseFork(probe); }
+}
+
+// Each compilation unit owns its parse-only append state. Nested namespaces
+// use the same semantic unit; independent parsers never share these tails.
+class KrtParserDeclarationTails {
+    public KrtAstNode types;
+    public KrtAstNode functions;
+    public KrtAstNode globals;
+}
+
+int64 KrtNameScopeDepth(KrtAstNode scope) {
+    int64 depth=0;
+    while(scope!=null&&scope.name_length!=0){depth++;scope=scope.left;}
+    return depth;
+}
+
+void KrtNameCopyScopeSpans(KrtAstNode scope,int64 spans,int64 depth) {
+    unsafe(using krt.mem;){
+        int64* pairs=(int64*)spans;
+        while(scope!=null&&scope.name_length!=0){
+            depth--;
+            pairs[depth*2]=scope.name_start;
+            pairs[depth*2+1]=scope.name_length;
+            scope=scope.left;
+        }
+    }
+}
+
+// source, spans, count, component, offset, active, emitted
+void KrtNameReadInit(int64 state,int64 source,int64 spans,int64 count) {
+    unsafe(using krt.mem;){
+        int64* cursor=(int64*)state;
+        cursor[0]=source;cursor[1]=spans;cursor[2]=count;
+        int64 index=3;while(index<7){cursor[index]=0;index++;}
+    }
+}
+
+int64 KrtNameReadNext(int64 state) {
+    unsafe(using krt.mem;){
+        int64* cursor=(int64*)state;
+        int64* pairs=(int64*)cursor[1];
+        byte* text=(byte*)cursor[0];
+        while(true){
+            if(cursor[5]==0){
+                if(cursor[3]>=cursor[2]){return -1;}
+                cursor[5]=1;cursor[4]=0;
+                if(cursor[6]!=0){return 46;}
+            }
+            int64 start=pairs[cursor[3]*2];
+            int64 length=pairs[cursor[3]*2+1];
+            int64 offset=KrtNameSkipTrivia(cursor[0],start,length,cursor[4]);
+            if(offset<length){
+                cursor[4]=offset+1;cursor[6]=1;
+                return text[start+offset];
+            }
+            cursor[5]=0;cursor[3]++;
+        }
+    }
+}
+
+bool KrtNamePathsEqual(
+    KrtAstNode left_scope,int64 left_start,int64 left_length,bool left_suffix,
+    KrtAstNode right_scope,int64 right_start,int64 right_length,bool right_suffix,
+    int64 source
+) {
+    int64 left_depth=KrtNameScopeDepth(left_scope);
+    int64 right_depth=KrtNameScopeDepth(right_scope);
+    int64 left_count=left_depth+(left_suffix?1:0);
+    int64 right_count=right_depth+(right_suffix?1:0);
+    unsafe(using krt.mem;){
+        int64* left_spans=stackalloc int64[left_count*2+1];
+        int64* right_spans=stackalloc int64[right_count*2+1];
+        KrtNameCopyScopeSpans(left_scope,(int64)left_spans,left_depth);
+        KrtNameCopyScopeSpans(right_scope,(int64)right_spans,right_depth);
+        if(left_suffix){
+            left_spans[left_depth*2]=left_start;
+            left_spans[left_depth*2+1]=left_length;
+        }
+        if(right_suffix){
+            right_spans[right_depth*2]=right_start;
+            right_spans[right_depth*2+1]=right_length;
+        }
+        int64* first=stackalloc int64[7];
+        int64* second=stackalloc int64[7];
+        KrtNameReadInit((int64)first,source,(int64)left_spans,left_count);
+        KrtNameReadInit((int64)second,source,(int64)right_spans,right_count);
+        while(true){
+            int64 a=KrtNameReadNext((int64)first);
+            int64 b=KrtNameReadNext((int64)second);
+            if(a!=b){return false;}
+            if(a<0){return true;}
+        }
+    }
+}
+
+KrtAstNode KrtParserParseLambdaBody(KrtParser parser) {
+    int64 start = parser.token.start;
+    KrtLexerNext(parser.lexer, parser.token);
+    if (!KrtParserExpect(parser, KrtTokenKind.LeftParen)) { return KrtAstMake(KrtAstKind.Invalid, start, 0); }
+    KrtAstNode lambda = KrtAstMake(KrtAstKind.Lambda, start, 0);
+    bool overflow_reported = false;
+    while (!KrtParserTokenText(parser, 41) && parser.token.kind != KrtTokenKind.Eof) {
+        bool parameter_fits = KrtAstReserveParameters(lambda,lambda.parameter_count+1);
+        if (!parameter_fits && !overflow_reported) {
+            KrtParserRecordExpected(parser, KrtTokenKind.RightParen, "parameter storage exceeds the IR index budget"); overflow_reported = true;
+        }
+        bool by_reference = false; bool parameter_readonly = false;
+        while (KrtParserIsWord(parser, "ref") || KrtParserIsWord(parser, "readonly")) {
+            if (KrtParserIsWord(parser, "ref")) {
+                if (by_reference) { KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "repeated ref modifier"); }
+                by_reference = true;
+            } else {
+                if (parameter_readonly) { KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "repeated readonly modifier"); }
+                parameter_readonly = true;
+            }
+            KrtLexerNext(parser.lexer, parser.token);
+        }
+        int64 parameter_type_start = parser.token.start;
+        KrtParser probe = KrtParserFork(parser);
+        KrtAstNode parameter_type=null; bool explicit_type=false;
+        try {
+            parameter_type = KrtParserParseType(probe);
+            explicit_type = parameter_type != null && probe.errors == 0 && KrtTokenCanName(probe.token.kind);
+            if (explicit_type) { KrtParserCommit(parser, probe); }
+        } finally { KrtParserReleaseFork(probe); }
+        if (!explicit_type) {
+            if (!KrtTokenCanName(parser.token.kind) && parser.token.kind != KrtTokenKind.Underscore) {
+                KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "expected lambda parameter name"); return lambda;
+            }
+            // Every parameter owns a type slot. A zero length requests contextual
+            // inference without shifting later explicit types to the wrong index.
+            parameter_type = KrtAstMake(KrtAstKind.Type, parameter_type_start, 0);
+            parameter_type.type_start = parameter_type_start;
+        }
+        if (!KrtTokenCanName(parser.token.kind) && parser.token.kind != KrtTokenKind.Underscore) {
+            KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "expected lambda parameter name"); return lambda;
+        }
+        if (parameter_fits) {
+            int32 index = lambda.parameter_count;
+            parameter_type.syntax_modifiers = parameter_readonly ? 16 : 0;
+            parameter_type.native_readonly = parameter_readonly;
+            KrtParserAppendParameterType(lambda, parameter_type);
+            lambda.parameter_type_starts[index] = parameter_type_start;
+            lambda.parameter_type_lengths[index] = explicit_type ? parameter_type.type_length : 0;
+            lambda.parameter_starts[index] = parser.token.start; lambda.parameter_lengths[index] = parser.token.length;
+            lambda.parameter_refs[index] = by_reference; lambda.parameter_count = index + 1;
+            if(KrtTokenCanName(parser.token.kind)){KrtParserAddValueName(parser,parser.token.start,parser.token.length);}
+        }
+        KrtLexerNext(parser.lexer, parser.token);
+        if (!KrtParserTokenText(parser, 44)) { break; }
+        KrtLexerNext(parser.lexer, parser.token);
+        if (KrtParserTokenText(parser, 41)) {
+            // Recover the missing parameter while retaining the closing signature
+            // and body. The enclosing statement still retains an Invalid wrapper.
+            KrtParserRecordExpected(parser, KrtTokenKind.Identifier, "expected lambda parameter after comma"); break;
+        }
+    }
+    if (!KrtParserExpect(parser, KrtTokenKind.RightParen)) { return lambda; }
+    if (parser.token.kind == KrtTokenKind.Arrow) {
+        KrtLexerNext(parser.lexer, parser.token);
+        lambda.syntax_type = KrtParserParseType(parser);
+        if (lambda.syntax_type == null) {
+            if (!KrtParserTokenText2(parser, 61, 62) && !KrtParserTokenText(parser, 123)) { return lambda; }
+        } else {
+            lambda.type_start = lambda.syntax_type.type_start; lambda.type_length = lambda.syntax_type.type_length;
+        }
+    }
+    bool expression_arrow = KrtParserTokenText2(parser, 61, 62);
+    if (expression_arrow) { KrtLexerNext(parser.lexer, parser.token); }
+    else if (!KrtParserTokenText(parser, 123)) {
+        KrtParserRecordExpected(parser, KrtTokenKind.Lambda, "expected lambda arrow or block body");
+        // An expression can supply a body after a missing arrow. A statement or
+        // containing-expression delimiter belongs to the caller and stays unread.
+        if (parser.token.kind == KrtTokenKind.Eof || KrtParserTokenText(parser, 59) ||
+            KrtParserTokenText(parser, 44) || KrtParserTokenText(parser, 41) ||
+            KrtParserTokenText(parser, 93) || KrtParserTokenText(parser, 125) ||
+            KrtParserStatementGrammarBoundary(parser)) { return lambda; }
+    }
+    lambda.left = KrtParserTokenText(parser, 123) ? KrtParserParseBlock(parser) : KrtParserParseExpression(parser, 1);
+    lambda.length = lambda.left.start + lambda.left.length - start; lambda.child_count = 1;
+    return lambda.left.kind == KrtAstKind.Block ? KrtParserParsePostfix(parser, lambda) : lambda;
+}
+
+KrtAstNode KrtParserParseFunctionTailBody(KrtParser parser, KrtAstNode unit, bool external) {
+    int32 previous_errors = parser.errors;
+    if (!KrtParserTokenText(parser, 41)) {
+        bool overflow_reported=false;
+        while (true) {
+            if (KrtParserTokenText(parser,46)) {
+                int64 ellipsis_start = parser.token.start; int32 dots = 0;
+                while (dots < 3 && KrtParserTokenText(parser,46) && parser.token.start == ellipsis_start+dots) { dots++; KrtLexerNext(parser.lexer,parser.token); }
+                if (dots != 3 || !external || !unit.syntax_foreign_c || unit.parameter_count == 0 || !KrtParserTokenText(parser,41)) {
+                    KrtParserRecordExpected(parser,KrtTokenKind.RightParen,"ellipsis requires fixed parameters followed by an extern C prototype terminator"); return unit;
+                }
+                unit.syntax_foreign_variadic = true; break;
+            }
+            bool by_reference = false;
+            if (KrtParserIsWord(parser, "ref")) { by_reference = true; KrtLexerNext(parser.lexer, parser.token); }
+            bool parameter_fits=KrtAstReserveParameters(unit,unit.parameter_count+1);
+            if(!parameter_fits&&!overflow_reported){KrtParserRecordExpected(parser,KrtTokenKind.RightParen,"parameter storage exceeds the IR index budget");overflow_reported=true;}
+            if (parser.token.category != KrtTokenCategory.Identifier && parser.token.kind != KrtTokenKind.LeftParen) { KrtParserRecordError(parser); return unit; }
+            int64 parameter_type_start = parser.token.start;
+            if (!KrtParserSkipNativeType(parser)) { return unit; }
+            if (parser.token.category != KrtTokenCategory.Identifier) { KrtParserRecordError(parser); return unit; }
+            if(parameter_fits){
+                KrtParserAppendParameterType(unit, parser.last_type);
+                unit.parameter_type_starts[unit.parameter_count] = parameter_type_start;
+                unit.parameter_type_lengths[unit.parameter_count] = KrtParserTypeSpanLength(parser, parameter_type_start, parser.token.start - parameter_type_start);
+                unit.parameter_starts[unit.parameter_count] = parser.token.start;
+                unit.parameter_lengths[unit.parameter_count] = parser.token.length;
+                unit.parameter_refs[unit.parameter_count] = by_reference;
+                if (unit.parameter_count == 0) { unit.value = parser.token.start; unit.local_slot = parser.token.length; }
+                unit.parameter_count = unit.parameter_count + 1;
+                KrtParserAddValueName(parser,parser.token.start,parser.token.length);
+            }
+            KrtLexerNext(parser.lexer, parser.token);
+            if (!KrtParserTokenText(parser, 44)) { break; }
+            KrtLexerNext(parser.lexer, parser.token);
+        }
+    }
+    if (!KrtParserTokenText(parser, 41)) { KrtParserRecordError(parser); return unit; }
+    KrtLexerNext(parser.lexer, parser.token);
+    unit.native_constraints = KrtParserConstraints(parser, unit.native_generic_parameters);
+    if (parser.errors != previous_errors) { return unit; }
+    if (unit.syntax_foreign_variadic && !KrtParserTokenText(parser,59)) { KrtParserRecordExpected(parser,KrtTokenKind.Semicolon,"C variadic definitions require a native va_list implementation"); return unit; }
+    if (!KrtParserBaseConstructor(parser, unit)) { return unit; }
+    if (!external && KrtParserTokenText(parser, 59)) {
+        unit.op = 223;
+        KrtLexerNext(parser.lexer, parser.token);
+        unit.left = KrtAstMake(KrtAstKind.Block, parser.token.start, 0);
+    } else if (unit.native_abstract) { KrtParserRecordError(parser); return unit; }
+    else if (external && KrtParserTokenText(parser, 59)) {
+        unit.op = 221;
+        KrtLexerNext(parser.lexer, parser.token);
+        unit.left = KrtAstMake(KrtAstKind.Block, parser.token.start, 0);
+    } else {
+        unit.left = KrtParserParseBlock(parser);
+    }
+    unit.length = parser.token.start - unit.start;
+    return unit;
+}
+
+// Checked int32 constant operations: publish the result only on success.
+// Unary minus also accepts the raw positive 2147483648 literal for INT32_MIN.
+bool KrtConstantInt32Range(int64 value) {
+    return value >= -2147483648 && value <= 2147483647;
+}
+
+bool KrtConstantInt32ApplyUnary(int32 operation, int64 operand, ref int64 result) {
+    if (operand < -2147483648 || operand > 2147483648) { return false; }
+    int64 value = 0;
+    if (operation == 43) { value = operand; }
+    else if (operation == 45) { value = -operand; }
+    else if (operation == 126) { value = ~operand; }
+    else { return false; }
+    if (!KrtConstantInt32Range(value)) { return false; }
+    result = value; return true;
+}
+
+bool KrtConstantInt32ApplyBinary(int32 operation, int64 left, int64 right, ref int64 result) {
+    if (!KrtConstantInt32Range(left) || !KrtConstantInt32Range(right)) { return false; }
+    // int32 operands, including the checked shift count, cannot overflow int64.
+    int64 value = 0;
+    if (operation == 43) { value = left + right; }
+    else if (operation == 45) { value = left - right; }
+    else if (operation == 42) { value = left * right; }
+    else if (operation == 47) { if (right == 0) { return false; } value = left / right; }
+    else if (operation == 37) { if (right == 0) { return false; } value = left % right; }
+    else if (operation == 38) { value = left & right; }
+    else if (operation == 124) { value = left | right; }
+    else if (operation == 94) { value = left ^ right; }
+    else if (operation == 106) {
+        if (right < 0 || right > 31) { return false; }
+        value = left * ((int64)1 << right);
+    } else if (operation == 107) {
+        if (right < 0 || right > 31) { return false; }
+        value = left >> right;
+    } else { return false; }
+    if (!KrtConstantInt32Range(value)) { return false; }
+    result = value; return true;
+}
+
+KrtAstNode KrtParserEnumPrevious(KrtParser parser, KrtAstNode members, int64 start, int64 length) {
+    KrtAstNode member = members;
+    while (member != null) {
+        if (KrtParserSameSourceName(parser, start, length, member.name_start, member.name_length)) { return member; }
+        member = member.next;
+    }
+    return null;
+}
+
+// Resolve bare names from preceding members only, using the ordinary expression
+// parser's AST and precedence. Character, cast, call and runtime nodes are not
+// integer enum constant expressions, matching the seed compiler's contract.
+bool KrtParserEnumConstant(KrtParser parser, KrtAstNode expression, KrtAstNode members, ref int64 result) {
+    if (expression == null) { return false; }
+    if (expression.kind == KrtAstKind.Integer && !expression.native_character &&
+        !expression.native_wide && !expression.native_unsigned && expression.value >= 0) {
+        result = expression.value; return true;
+    }
+    if (expression.kind == KrtAstKind.Identifier) {
+        KrtAstNode previous = KrtParserEnumPrevious(parser, members, expression.start, expression.length);
+        if (previous == null) { return false; }
+        result = previous.value; return true;
+    }
+    int64 left = 0; int64 right = 0;
+    if (expression.kind == KrtAstKind.Unary) {
+        if (!KrtParserEnumConstant(parser, expression.left, members, ref left)) { return false; }
+        return KrtConstantInt32ApplyUnary(expression.op, left, ref result);
+    }
+    if (expression.kind != KrtAstKind.Binary ||
+        !KrtParserEnumConstant(parser, expression.left, members, ref left) ||
+        !KrtParserEnumConstant(parser, expression.right, members, ref right)) { return false; }
+    return KrtConstantInt32ApplyBinary(expression.op, left, right, ref result);
+}
+
+// Only fresh parser scalar trees have unique syntax children and no owned
+// parameter/type storage. Complex rejected syntax remains tracked by the GC.
+bool KrtParserEnumDisposableConstant(KrtAstNode expression) {
+    if (expression == null) { return true; }
+    if (expression.next != null) { return false; }
+    if (expression.kind == KrtAstKind.Integer || expression.kind == KrtAstKind.Identifier) { return true; }
+    if (expression.kind == KrtAstKind.Unary) { return KrtParserEnumDisposableConstant(expression.left); }
+    return expression.kind == KrtAstKind.Binary && KrtParserEnumDisposableConstant(expression.left) &&
+           KrtParserEnumDisposableConstant(expression.right);
+}
+
+void KrtParserEnumReleaseConstant(KrtAstNode expression) {
+    if (expression == null) { return; }
+    if (expression.kind == KrtAstKind.Unary || expression.kind == KrtAstKind.Binary) {
+        KrtParserEnumReleaseConstant(expression.left);
+        if (expression.kind == KrtAstKind.Binary) { KrtParserEnumReleaseConstant(expression.right); }
+    }
+    delete expression;
+}
+
+// Preserve enum comma/closing-brace boundaries and subsequent declarations.
+void KrtParserEnumSynchronize(KrtParser parser, int64 failed_start) {
+    int32 braces = 0; int32 parens = 0; int32 brackets = 0;
+    while (parser.token.kind != KrtTokenKind.Eof) {
+        if (braces == 0 && KrtParserTokenText(parser, 125)) { return; }
+        if (braces == 0 && parens == 0 && brackets == 0) {
+            if (KrtParserTokenText(parser, 44)) { return; }
+            if (parser.token.start > failed_start && KrtParserDeclarationBoundary(parser)) { return; }
+        }
+        if (KrtParserTokenText(parser, 123)) { braces++; }
+        else if (KrtParserTokenText(parser, 125) && braces > 0) { braces--; }
+        else if (KrtParserTokenText(parser, 40)) { parens++; }
+        else if (KrtParserTokenText(parser, 41) && parens > 0) { parens--; }
+        else if (KrtParserTokenText(parser, 91)) { brackets++; }
+        else if (KrtParserTokenText(parser, 93) && brackets > 0) { brackets--; }
+        KrtLexerNext(parser.lexer, parser.token);
+    }
+}
+
+// Persistent lexical facts borrow source spans. A fork can read the same head;
+// publishing prepends a fresh node, and scope exit restores the previous head.
+class KrtParserValueName {
+    public int64 start;
+    public int64 length;
+    public KrtParserValueName previous;
+}
+
+// Private parsers own their diagnostic nodes, whose text remains borrowed.
+void KrtParserReleaseDiagnostics(KrtParser parser) {
+    if (parser == null) { return; }
+    KrtParserDiagnostic diagnostic = parser.diagnostics;
+    while (diagnostic != null) {
+        KrtParserDiagnostic next = diagnostic.next; delete diagnostic; diagnostic = next;
+    }
+    parser.diagnostics = null; parser.diagnostic_tail = null;
+}
+
+void KrtParserReleaseFork(KrtParser probe) {
+    if (probe == null) { return; }
+    KrtParser owner = probe.owner;
+    if (owner == null) { return; }
+    probe.owner = null; probe.last_type = null; probe.syntax_scope = null;
+    probe.native_scope = null; probe.value_names = null; probe.current_using_scope = null;
+    probe.next_free = owner.spare; owner.spare = probe;
+}
+
+void KrtParserReleaseLookahead(KrtParser parser) {
+    KrtParser probe = parser.spare; parser.spare = null;
+    while (probe != null) {
+        KrtParser next = probe.next_free;
+        delete probe.lexer; delete probe.token; delete probe; probe = next;
+    }
+}
+
+void KrtParserAddValueName(KrtParser parser,int64 start,int64 length) {
+    if(length<=0){return;}
+    KrtParserValueName name=new KrtParserValueName();name.start=start;name.length=length;
+    name.previous=parser.value_names;parser.value_names=name;
+}
+
+bool KrtParserVisibleValueName(KrtParser parser,int64 start,int64 length) {
+    KrtParserValueName name=parser.value_names;
+    while(name!=null){
+        if(KrtParserSameSourceName(parser,start,length,name.start,name.length)){return true;}
+        name=name.previous;
+    }
+    return false;
+}
+
+// Match the true-branch pattern scope used by the ordinary typed binder.
+void KrtParserAddTruePatternNames(KrtParser parser,KrtAstNode expression) {
+    if(expression==null){return;}
+    if(expression.kind==KrtAstKind.TypeTest){KrtParserAddValueName(parser,expression.name_start,expression.name_length);}
+    else if(expression.kind==KrtAstKind.Binary&&expression.op==104){
+        KrtParserAddTruePatternNames(parser,expression.left);KrtParserAddTruePatternNames(parser,expression.right);
+    }
 }

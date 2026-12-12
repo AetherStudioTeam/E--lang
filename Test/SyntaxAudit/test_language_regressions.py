@@ -221,7 +221,8 @@ class LanguageRegressions(unittest.TestCase):
                 self.assertEqual(result.returncode,0,output)
                 self.assertNotIn('AddressSanitizer',output,output)
                 self.assertNotIn('runtime error:',output,output)
-                result=subprocess.run([str(Path(directory)/'Program.exe')],capture_output=True,timeout=5,preexec_fn=no_core)
+                binary = Path(directory) / ('Program' if (Path(directory) / 'Program').exists() else 'Program.exe')
+                result=subprocess.run([str(binary)],capture_output=True,timeout=5,preexec_fn=no_core)
                 self.assertEqual(result.returncode,0,result.stderr)
 
     def test_generic_nested_and_small_wide_argument(self):

@@ -1,0 +1,38 @@
+// Resource initialization precedes the guard. Every successful acquisition
+// disposes through ordinary try/finally, including a suspended async cleanup.
+bool KrtNativeBindResourceUsing(KrtAstNode statement,KrtNativeBinding binding) {
+    if (statement.left == null || statement.body == null) { return KrtNativeAsyncError(binding,statement); }
+    KrtAstNode variable = statement.declarations;
+    if (variable != null) {
+        variable.native_scope = binding.unit.native_scope; variable.native_context = binding.unit.native_context;
+        variable.native_using_scope = binding.using_scope;
+        if (!KrtNativeAnnotateType(variable,binding.module,binding.source,variable.type_start,variable.type_length)) { return false; }
+        if (!KrtNativeBindContextExpression(statement.left,variable,binding)) { return false; }
+        if (KrtNativeIsInferredType(variable,binding.source)) { KrtNativeCopyType(variable,statement.left); }
+        if (!KrtNativeCompatibleValue(variable,statement.left) || !KrtNativeCheckValueAccess(variable,binding) ||
+            !KrtNativeBindAggregateFrame(variable,binding)) { return KrtNativeAsyncError(binding,variable); }
+        variable.left = statement.left; variable.local_slot = binding.slots; binding.slots = binding.slots+1;
+        variable.native_stack_borrow = statement.left.native_stack_borrow;
+    } else {
+        if (!KrtNativeBindExpression(statement.left,binding)) { return false; }
+        variable = KrtNativeIteratorLocal(statement.left,binding,false); if (variable == null) { return false; }
+    }
+    if (!KrtNativeIteratorNominal(variable)) { return KrtNativeAsyncError(binding,statement); }
+    bool asynchronous = (statement.syntax_modifiers & 512) != 0;
+    KrtAstNode dispose = KrtNativeAsyncCall(KrtNativeIteratorRead(variable),asynchronous ? "DisposeAsync" : "Dispose",statement,binding,true);
+    if (dispose == null) { return false; }
+    if (asynchronous) { dispose = KrtNativeAsyncIteratorAwait(dispose,statement,binding); }
+    if (dispose == null || !KrtNativeVoidValue(dispose)) { return KrtNativeAsyncError(binding,statement); }
+    KrtNativeName saved = binding.names; binding.depth = binding.depth+1;
+    variable.native_lexical_function = binding.unit; variable.native_lexical_block = statement.body;
+    bool valid = (statement.declarations == null || KrtNativeAddName(binding,variable,variable.local_slot,false)) &&
+        KrtNativeBindBlock(statement.body,binding);
+    binding.names = saved; binding.depth = binding.depth-1; if (!valid) { return false; }
+    KrtAstNode release = KrtAstMake(KrtAstKind.Expression,statement.start,0); release.left = dispose;
+    KrtAstNode cleanup = KrtNativeIteratorPresent(variable,KrtNativeIteratorBlock(release,statement),statement);
+    KrtAstNode guarded = KrtAstMake(KrtAstKind.Try,statement.start,statement.length);
+    guarded.left = statement.body; guarded.alternate = cleanup;
+    guarded.local_slot = binding.slots; guarded.native_size = binding.slots+6; binding.slots = binding.slots+12;
+    variable.next = guarded; statement.native_target = KrtNativeIteratorBlock(variable,statement); statement.native_target.child_count = 2;
+    return true;
+}

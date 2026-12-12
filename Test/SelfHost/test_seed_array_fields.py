@@ -22,6 +22,23 @@ class SeedArrayFieldTests(unittest.TestCase):
                     executed = subprocess.run([str(program)], capture_output=True, text=True, timeout=10)
                     self.assertEqual(executed.returncode, 0, executed.stdout + executed.stderr)
 
+    def test_static_arrays_keep_initializers_strides_and_length_across_calls(self):
+        self.compile_run("""
+static byte[] packed=[40,1,3];
+static int16[] halves=new int16[42];
+static int32 words[3];
+static int64[] counters;
+void Update(int32 i){packed[i]++;counters[i]+=words[0];}
+int32 main(){
+    if(halves.Length!=42||packed.Length!=3||words.Length!=3){return 1;}
+    counters=new int64[3];counters[1]=2;
+    words[0]=packed[0];halves[41]=1025;Update(1);
+    if(counters[1]!=42||packed[1]!=2||packed[2]!=3||halves[41]!=1025){return 2;}
+    delete packed;delete halves;delete words;delete counters;
+    return 0;
+}
+""")
+
     def test_packed_member_arrays_and_scalar_member_arguments(self):
         self.compile_run("""
 class Buffer {

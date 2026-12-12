@@ -1,0 +1,135 @@
+using System.Sys;
+using System.Console;
+using System.Threading.Tasks;
+using System.Threading.EventLoop;
+using System.Threading.AsyncSocket;
+
+struct AsyncSocketAddress {public uint16 family;public uint16 port;public uint32 address;public byte zero[8];}
+public struct AsyncHttpResponse {public int32 status;public string body;}
+public struct AsyncHttpOptions {public int32 timeout;public int32 max_header;}
+struct AsyncHttpWire {public byte[] bytes;public int32 length;}
+class AsyncHttpClient {public Task<int32> task;public AsyncHttpClient next;}
+
+/** Cooperative HTTP/1.x example. Response bodies and the handler are borrowed
+ * until Run returns. Request paths are borrowed only for the handler call. */
+public static class AsyncHttpServer {
+    private static AsyncHttpResponse Reply(int32 status){
+        AsyncHttpResponse response=default(AsyncHttpResponse);response.status=status;
+        if(status==200){response.body="Hello, Kairote!\n";}
+        else if(status==404){response.body="Not Found\n";}
+        else if(status==405){response.body="Method Not Allowed\n";}
+        else if(status==408){response.body="Request Timeout\n";}
+        else if(status==431){response.body="Request Header Too Large\n";}
+        else if(status==500){response.body="Internal Server Error\n";}
+        else{response.status=400;response.body="Bad Request\n";}return response;
+    }
+    private static AsyncHttpResponse DefaultHandler(string path){return Reply(path=="/"?200:404);}
+    private static string Reason(int32 status){
+        if(status==200){return "OK";}if(status==404){return "Not Found";}if(status==405){return "Method Not Allowed";}
+        if(status==408){return "Request Timeout";}if(status==431){return "Request Header Fields Too Large";}
+        if(status==500){return "Internal Server Error";}if(status==400){return "Bad Request";}return "Response";
+    }
+    private static int32 Append(byte[] target,int32 position,string text){
+        unsafe(using krt.mem;){byte* source=(byte*)Sys.InternalStringPtr(text);int32 index=0;
+            while(source!=null&&source[index]!=0){target[position++]=source[index++];}}return position;
+    }
+    private static int32 Decimal(byte[] target,int32 position,int64 value){
+        int64 divisor=1;while(value/divisor>=10){divisor*=10;}
+        do{target[position++]=(byte)(48+value/divisor);value%=divisor;divisor/=10;}while(divisor!=0);return position;
+    }
+    private static AsyncHttpWire Encode(AsyncHttpResponse response){
+        if(response.status<200||response.status>599){response=Reply(500);}
+        int64 body_length=Sys.InternalStringLength(response.body);if(body_length>1048576){response=Reply(500);body_length=Sys.InternalStringLength(response.body);}
+        AsyncHttpWire wire=default(AsyncHttpWire);wire.bytes=new byte[(int32)body_length+256];int32 length=0;
+        length=Append(wire.bytes,length,"HTTP/1.1 ");length=Decimal(wire.bytes,length,response.status);
+        length=Append(wire.bytes,length," ");length=Append(wire.bytes,length,Reason(response.status));
+        length=Append(wire.bytes,length,"\r\nContent-Type: text/plain; charset=utf-8\r\n");
+        if(response.status!=204&&response.status!=304){length=Append(wire.bytes,length,"Content-Length: ");
+            length=Decimal(wire.bytes,length,body_length);length=Append(wire.bytes,length,"\r\n");}
+        if(response.status==405){length=Append(wire.bytes,length,"Allow: GET\r\n");}
+        length=Append(wire.bytes,length,"Connection: close\r\n\r\n");
+        if(response.status!=204&&response.status!=304){length=Append(wire.bytes,length,response.body);}
+        wire.length=length;return wire;
+    }
+    private static AsyncHttpResponse Route(byte[] request,int32 length,fn(string)->AsyncHttpResponse handler){
+        int32 line_end=0;while(line_end+1<length&&!(request[line_end]==13&&request[line_end+1]==10)){line_end++;}
+        if(line_end<14){return Reply(400);}
+        if(request[0]!=71||request[1]!=69||request[2]!=84||request[3]!=32){return Reply(405);}
+        int32 path_end=4;while(path_end<line_end&&request[path_end]!=32){path_end++;}
+        if(path_end==4||request[4]!=47||line_end-path_end-1!=8){return Reply(400);}
+        int32 version=path_end+1;
+        if(request[version]!=72||request[version+1]!=84||request[version+2]!=84||request[version+3]!=80||
+           request[version+4]!=47||request[version+5]!=49||request[version+6]!=46||
+           (request[version+7]!=48&&request[version+7]!=49)){return Reply(400);}
+        request[path_end]=0;
+        unsafe(using krt.mem;){fixed(byte* pointer=request){return handler((string)(pointer+4));}}
+    }
+    private static async Task Drain(int64 client,int32 timeout){
+        // Half-close delivers a response EOF immediately. Continue draining
+        // until the peer closes or the bounded deadline prevents an idle peer
+        // from retaining a worker forever; unread TCP data must not reset a
+        // completed response when the descriptor is finally closed.
+        Sys.Syscall(48,client,1,0,0,0,0);byte[] discarded=new byte[4096];int32 bytes=0;
+        int64 deadline=AsyncSocket.MonotonicMilliseconds()+timeout;
+        try{while(bytes<65536){int64 remaining=deadline-AsyncSocket.MonotonicMilliseconds();if(remaining<0){remaining=0;}
+            var input=AsyncSocket.Read(client,discarded,0,4096,(int32)remaining);int64 count=0;
+            try{count=await input;}catch(int64 error){return;}finally{input.Dispose();delete input;}
+            if(count==0){return;}bytes+=(int32)count;}}
+        finally{delete discarded;}
+    }
+    private static async Task<int32> Handle(int64 client,AsyncHttpOptions options,fn(string)->AsyncHttpResponse handler){
+        byte[] request=new byte[options.max_header+1];AsyncHttpWire wire=default(AsyncHttpWire);
+        int32 length=0;bool complete=false;int64 deadline=AsyncSocket.MonotonicMilliseconds()+options.timeout;
+        AsyncHttpResponse response=default(AsyncHttpResponse);
+        try{
+            try{
+                while(!complete&&length<options.max_header){
+                    int64 remaining=deadline-AsyncSocket.MonotonicMilliseconds();if(remaining<0){remaining=0;}
+                    var input=AsyncSocket.Read(client,request,length,options.max_header-length,(int32)remaining);
+                    int64 count=0;try{count=await input;}finally{input.Dispose();delete input;}
+                    if(count<=0){return 0;}int32 scan=length>3?length-3:0;length+=(int32)count;
+                    while(scan+3<length){if(request[scan]==13&&request[scan+1]==10&&request[scan+2]==13&&request[scan+3]==10){complete=true;break;}scan++;}
+                }
+                response=complete?Route(request,length,handler):Reply(431);
+            }catch(int64 error){if(error!=-110){return 0;}response=Reply(408);}
+            catch{response=Reply(500);}
+            wire=Encode(response);var output=AsyncSocket.Write(client,wire.bytes,0,wire.length,options.timeout);
+            try{await output;}catch(int64 error){}finally{output.Dispose();delete output;}
+            var drain=Drain(client,options.timeout);try{await drain;}finally{drain.Dispose();}return 0;
+        }finally{delete wire.bytes;delete request;Sys.Syscall(3,client,0,0,0,0,0);}
+    }
+    private static int64 Listen(int32 port){
+        int64 listener=Sys.Syscall(41,2,526337,0,0,0,0);if(listener<0){throw listener;}
+        unsafe(using krt.mem;){AsyncSocketAddress address=default(AsyncSocketAddress);address.family=2;address.address=16777343;
+            address.port=(uint16)(((port&255)<<8)|((port>>8)&255));int32 reuse=1;
+            if(Sys.Syscall(54,listener,1,2,(int64)&reuse,4,0)!=0||Sys.Syscall(49,listener,(int64)&address,16,0,0,0)!=0||
+               Sys.Syscall(50,listener,64,0,0,0,0)!=0){Sys.Syscall(3,listener,0,0,0,0,0);throw (int64)-22;}
+            int32 size=16;if(Sys.Syscall(51,listener,(int64)&address,(int64)&size,0,0,0)!=0){Sys.Syscall(3,listener,0,0,0,0,0);throw (int64)-22;}
+            int32 bound=((int32)address.port>>8)|(((int32)address.port&255)<<8);Console.Write("PORT=");Console.WriteLine(bound);}
+        return listener;
+    }
+    private static int32 Reap(ref AsyncHttpClient head){
+        int32 status=0;AsyncHttpClient current=head;AsyncHttpClient previous=null;
+        while(current!=null){AsyncHttpClient next=current.next;
+            if(current.task.IsCompleted()){try{if(current.task.GetResult()!=0){status=1;}}catch{status=1;}
+                current.task.Dispose();if(previous==null){head=next;}else{previous.next=next;}delete current;}
+            else{previous=current;}current=next;}return status;
+    }
+    public static int32 Run(int32 port,int32 limit){return Run(port,limit,5000,&DefaultHandler);}
+    public static int32 Run(int32 port,int32 limit,int32 timeout,fn(string)->AsyncHttpResponse handler){
+        if(port<0||port>65535||limit<0||timeout<1||handler==null){return 1;}
+        AsyncHttpOptions options=default(AsyncHttpOptions);options.timeout=timeout;options.max_header=4096;
+        int64 listener=Listen(port);EventLoop loop=new EventLoop();AsyncHttpClient head=null;int32 accepted=0;int32 status=0;
+        try{
+            while(limit==0||accepted<limit){var accept=AsyncSocket.Accept(listener);
+                int64 client=0;try{loop.Schedule(accept);loop.WaitUntil(accept,10);loop.Tick();client=accept.GetResult();}
+                finally{accept.Dispose();delete accept;}
+                AsyncHttpClient entry=new AsyncHttpClient();entry.task=Handle(client,options,handler);entry.next=head;head=entry;
+                loop.Schedule(entry.task);accepted++;loop.Tick();status|=Reap(ref head);}
+            loop.Run(10);status|=Reap(ref head);return status;
+        }finally{
+            loop.Dispose();delete loop;Sys.Syscall(3,listener,0,0,0,0,0);
+            while(head!=null){AsyncHttpClient next=head.next;head.task.Dispose();delete head;head=next;}
+        }
+    }
+}

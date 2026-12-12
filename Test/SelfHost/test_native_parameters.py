@@ -52,12 +52,17 @@ class NativeParameterTests(NativeCompilerFixture):
                      f'int64 result=Calculate({arguments});'
                      f'return result==8256 && live==37 && (marker>>80)==1 ? 0 : 1;}}')
 
-    def test_excess_arity_is_diagnosed_without_publishing(self):
-        for source in (self.source(129),self.source(128,method=True),self.source(129,indirect=True)):
+    def test_dynamic_arity_exceeds_the_legacy_128_parameter_boundary(self):
+        for source in (self.source(129),self.source(255,method=True),self.source(257,indirect=True)):
             with self.subTest(source=source[:60]):
-                code = self.work / 'excess.krt'
+                self.execute(source)
+
+    def test_malformed_large_signature_preserves_previous_artifact(self):
+        for source in (self.source(257),self.source(256,method=True),self.source(257,indirect=True)):
+            with self.subTest(source=source[:60]):
+                code = self.work / 'malformed.krt'
                 output = self.work / 'existing.kro'
-                code.write_text(source)
+                code.write_text(source.replace('int64 a100','int64',1))
                 output.write_bytes(b'previous object')
                 result = subprocess.run([str(COMPILER),str(code),'-c','-o',str(output)],cwd=self.work,env=self.env,
                                         capture_output=True,text=True,timeout=30)

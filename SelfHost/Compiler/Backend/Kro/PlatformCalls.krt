@@ -1,0 +1,130 @@
+// Platform calls use Kairote's internal ABI. Their helper bodies contain the
+// actual Linux syscall or Win64 import; instruction emitters share this bridge.
+bool KrtKroPlatformStackAllocate(KrtKroObject output,ref int32 pc,int32 bytes){
+    if(bytes<0){return false;}if(bytes==0){return true;}
+    if(KrtDriverPlatformTarget==1){
+        int32 pages=bytes/4096;int32 remainder=bytes%4096;
+        if(pages>0){
+            // R11 is scratch in both the Kairote and Win64 calling conventions.
+            // Preserve argument registers, XMM arguments and the R10 closure.
+            if(!KrtKroNativeCode(output,ref pc,0xbb41,2)||!KrtKroNativeU32(output,ref pc,pages)){return false;}
+            int32 loop=pc;
+            if(!KrtKroNativeCode(output,ref pc,0xec8148,3)||!KrtKroNativeU32(output,ref pc,4096)||
+               !KrtKroNativeCode(output,ref pc,0x002404f6,4)||!KrtKroNativeCode(output,ref pc,0xcbff41,3)||
+               !KrtKroNativeCode(output,ref pc,0x850f,2)||!KrtKroNativeU32(output,ref pc,loop-pc-4)){return false;}
+        }
+        if(remainder==0){return true;}
+        return KrtKroNativeCode(output,ref pc,0xec8148,3)&&KrtKroNativeU32(output,ref pc,remainder)&&KrtKroNativeCode(output,ref pc,0x002404f6,4);
+    }
+    return KrtKroNativeCode(output,ref pc,0xec8148,3)&&KrtKroNativeU32(output,ref pc,bytes);
+}
+
+bool KrtKroPlatformDynamicStackAllocate(KrtKroObject output,ref int32 pc){
+    // RAX is the already aligned size. RSI retains the source operand stack;
+    // only R11 and flags change, leaving the subsequent memmove unchanged.
+    if(KrtDriverPlatformTarget!=1){return KrtKroNativeCode(output,ref pc,0xc42948,3);}
+    if(!KrtKroNativeCode(output,ref pc,0xc38949,3)||!KrtKroNativeCode(output,ref pc,0xfb8149,3)||
+       !KrtKroNativeU32(output,ref pc,4096)||!KrtKroNativeCode(output,ref pc,0x820f,2)){return false;}
+    int32 tail_patch=pc;if(!KrtKroNativeU32(output,ref pc,0)){return false;}
+    int32 loop=pc;
+    if(!KrtKroNativeCode(output,ref pc,0xec8148,3)||!KrtKroNativeU32(output,ref pc,4096)||
+       !KrtKroNativeCode(output,ref pc,0x002404f6,4)||!KrtKroNativeCode(output,ref pc,0xeb8149,3)||
+       !KrtKroNativeU32(output,ref pc,4096)||!KrtKroNativeCode(output,ref pc,0xfb8149,3)||
+       !KrtKroNativeU32(output,ref pc,4096)||!KrtKroNativeCode(output,ref pc,0x830f,2)||
+       !KrtKroNativeU32(output,ref pc,loop-pc-4)||!KrtKroEmitTextU32(output,tail_patch,pc-tail_patch-4)){return false;}
+    return KrtKroNativeCode(output,ref pc,0xdc294c,3)&&KrtKroNativeCode(output,ref pc,0x002404f6,4);
+}
+
+bool KrtKroPlatformCall(KrtKroObject output,ref int32 pc,string helper){
+    if(output.native_platform_module==null){return false;}
+    int32 target=KrtManagedRuntimeFindFunction(output.native_platform_module,helper);if(target<0){return false;}
+    int32 count=output.native_platform_patch_count;
+    if(output.native_platform_patch_offsets==null||count>=output.native_platform_patch_capacity){
+        int32 capacity=output.native_platform_patch_offsets==null?16:output.native_platform_patch_capacity;
+        if(capacity>1073741823){return false;}capacity*=2;
+        int32[] offsets=new int32[capacity];int32[] targets=new int32[capacity];int32 index=0;
+        while(index<count){offsets[index]=output.native_platform_patch_offsets[index];targets[index]=output.native_platform_patch_targets[index];index++;}
+        if(output.native_platform_patch_offsets!=null){delete output.native_platform_patch_offsets;delete output.native_platform_patch_targets;}
+        output.native_platform_patch_offsets=offsets;output.native_platform_patch_targets=targets;output.native_platform_patch_capacity=capacity;
+    }
+    if(!KrtKroNativeByte(output,ref pc,232)){return false;}
+    output.native_platform_patch_offsets[count]=pc;output.native_platform_patch_targets[count]=target;output.native_platform_patch_count=count+1;
+    return KrtKroNativeU32(output,ref pc,0);
+}
+
+bool KrtKroPlatformPatch(KrtKroObject output){
+    int32 index=0;
+    while(index<output.native_platform_patch_count){int32 target=output.native_platform_patch_targets[index];int32 offset=output.native_platform_patch_offsets[index];
+        if(target<0||target>=output.native_platform_module.function_count||!KrtKroEmitTextU32(output,offset,output.native_platform_module.function_offsets[target]-offset-4)){return false;}index++;
+    }return true;
+}
+
+bool KrtKroPlatformExit(KrtKroObject output,ref int32 pc){
+    // rdi contains the status. A compact legacy IR module without an injected
+    // runtime retains a raw exit encoding; Win64 requires a real helper.
+    if(KrtDriverPlatformTarget==0){return KrtKroNativeByte(output,ref pc,184)&&KrtKroNativeU32(output,ref pc,60)&&KrtKroNativeCode(output,ref pc,0x0b0f050f,4);}
+    if(KrtDriverPlatformTarget==2){return KrtKroNativeByte(output,ref pc,184)&&KrtKroNativeU32(output,ref pc,0)&&KrtKroNativeByte(output,ref pc,205)&&KrtKroNativeByte(output,ref pc,128)&&KrtKroNativeCode(output,ref pc,0x0b0f,2);}
+    return KrtKroNativeCode(output,ref pc,0xf0e48348,4)&&KrtKroPlatformCall(output,ref pc,"__KrtPlatformExit")&&KrtKroNativeCode(output,ref pc,0x0b0f,2);
+}
+
+bool KrtKroPlatformGuardThread(KrtKroObject output,ref int32 pc){
+    if(KrtDriverPlatformTarget==0){return KrtKroNativeByte(output,ref pc,184)&&KrtKroNativeU32(output,ref pc,186)&&KrtKroNativeCode(output,ref pc,0x050f,2);}
+    if(KrtDriverPlatformTarget==2){return KrtKroNativeByte(output,ref pc,184)&&KrtKroNativeU32(output,ref pc,71)&&KrtKroNativeByte(output,ref pc,205)&&KrtKroNativeByte(output,ref pc,128);}
+    // The guard address and live callable environment survive the helper.
+    if(!KrtKroNativeCode(output,ref pc,0x51525657,4)||!KrtKroNativeCode(output,ref pc,0x52415141,4)||!KrtKroNativeCode(output,ref pc,0x5341,2)||
+       !KrtKroNativeCode(output,ref pc,0xe38949,3)||!KrtKroNativeCode(output,ref pc,0xf0e48348,4)||!KrtKroNativeCode(output,ref pc,0x10ec8348,4)||
+       !KrtKroNativeCode(output,ref pc,0x08245c894c,5)||!KrtKroPlatformCall(output,ref pc,"__KrtPlatformThreadId")||!KrtKroNativeCode(output,ref pc,0x0824648b48,5)||
+       !KrtKroNativeCode(output,ref pc,0x5b41,2)||!KrtKroNativeCode(output,ref pc,0x59415a41,4)||!KrtKroNativeCode(output,ref pc,0x5f5e5a59,4)){return false;}
+    return true;
+}
+
+bool KrtKroCaptureEntryArguments(KrtNativeModule module,KrtKroObject output,ref int32 pc){
+    if(KrtDriverPlatformTarget==0){
+        return module.parameter_counts[module.entry]==0||KrtKroNativeCode(output,ref pc,0xe68949,3);
+    }
+    if(KrtDriverPlatformTarget!=2){return true;}
+    // Preserve MiniOS's original command and environment pointers across the
+    // runtime capture and global initializers. Two pushes keep stack alignment.
+    if(module.minios_raw_entry&&(!KrtKroNativeCode(output,ref pc,0x5756,2)||
+        !KrtKroNativeCode(output,ref pc,0xe68949,3))){return false;}
+    // ELF entry is 16-byte aligned; a call needs the ordinary return-address shape.
+    if(!KrtKroNativeCode(output,ref pc,0x08ec8348,4)){return false;}
+    if(!KrtKroPlatformCall(output,ref pc,"__KrtMiniOSCaptureArguments")){return false;}
+    return KrtKroNativeCode(output,ref pc,0x08c48348,4);
+}
+
+bool KrtKroEntryArguments(KrtNativeModule module,KrtKroObject output,ref int32 pc){
+    int32 count=module.parameter_counts[module.entry];if(count==0){return true;}
+    if(count!=2){return false;}
+    if(KrtDriverPlatformTarget==0){return KrtForeignMemory(output,ref pc,false,7,14,0)&&KrtForeignAddress(output,ref pc,6,14,8);}
+    if(module.minios_raw_entry){return KrtForeignMemory(output,ref pc,false,7,14,0)&&KrtForeignMemory(output,ref pc,false,6,14,8);}
+    if(!KrtKroPlatformCall(output,ref pc,"__KrtPlatformArguments")||!KrtKroNativeCode(output,ref pc,0xc08548,3)||!KrtKroNativeCode(output,ref pc,0x850f,2)){return false;}
+    int32 present=pc;
+    if(!KrtKroNativeU32(output,ref pc,0)||!KrtKroNativeByte(output,ref pc,191)||!KrtKroNativeU32(output,ref pc,127)||!KrtKroPlatformExit(output,ref pc)||
+       !KrtKroEmitTextU32(output,present,pc-present-4)){return false;}
+    return KrtForeignMemory(output,ref pc,false,7,0,0)&&KrtForeignMemory(output,ref pc,false,6,0,8);
+}
+
+bool KrtNativeEntrySignature(KrtNativeModule module){
+    module.minios_raw_entry=false;
+    if(module.library_mode||module.entry<0){return true;}
+    if(module.parameter_counts!=null&&module.parameter_counts[module.entry]==0){return true;}
+    if(module.function_ast==null){return module.parameter_counts!=null&&module.parameter_counts[module.entry]==2;}
+    KrtAstNode declaration=module.function_ast;int32 index=0;
+    while(declaration!=null&&index<module.entry){declaration=declaration.next;index++;}
+    if(declaration==null){return false;}if(declaration.parameter_count==0){return true;}
+    bool valid=declaration.parameter_count==2&&!declaration.syntax_foreign_c;
+    if(valid){KrtAstNode count=KrtAstMake(KrtAstKind.Type,declaration.start,0);KrtAstNode values=KrtAstMake(KrtAstKind.Type,declaration.start,0);
+        valid=KrtNativeSignatureType(count,declaration,0,module.ast,module.source)&&KrtNativeSignatureType(values,declaration,1,module.ast,module.source)&&
+            !declaration.parameter_refs[0]&&!declaration.parameter_refs[1];
+        if(valid&&KrtDriverPlatformTarget==2&&KrtNativePlainIntegerValue(count)&&KrtNativePlainIntegerValue(values)&&
+           count.native_bits==64&&values.native_bits==64&&!count.native_unsigned&&!values.native_unsigned){
+            module.minios_raw_entry=true;
+            return true;
+        }
+        valid=valid&&!count.native_boolean&&!count.native_character&&!KrtNativePointerValue(count)&&
+            count.native_float==0&&!KrtNativeInlineValue(count)&&(count.native_width==4||count.native_width==8)&&
+            ((values.native_pointer_depth==1&&(values.native_string||values.native_element_string||(values.native_element_type!=null&&values.native_element_type.native_string)))||(values.native_pointer_depth==2&&KrtNativeTypeBaseWidth(values)==1));
+    }
+    if(!valid){KrtDiagnostic("E_ENTRY_SIGNATURE",17,declaration.start);module.error_start=declaration.start;}return valid;
+}

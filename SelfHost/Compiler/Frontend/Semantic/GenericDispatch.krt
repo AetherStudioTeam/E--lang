@@ -1,0 +1,45 @@
+// Method type arguments describe an open dispatch slot, independent of the
+// defining module's immutable object descriptor. Consumers specialize every
+// reachable concrete implementation from its imported generic definition.
+// Ordinary descriptor tables therefore do not change when a new caller asks
+// for a previously unused method instantiation.
+bool KrtNativeGenericDispatchInstance(KrtAstNode instance) {
+    return instance.native_generic_origin != null && instance.native_virtual &&
+        instance.native_generic_origin.native_generic_parameters != null &&
+        instance.native_owner != null;
+}
+
+bool KrtNativePrepareGenericDispatch(KrtAstNode module, int64 source) {
+    KrtAstNode instance = module.left;
+    while (instance != null) {
+        if (KrtNativeGenericDispatchInstance(instance)) {
+            KrtAstNode declaration = instance.native_generic_origin;
+            KrtAstNode slot = declaration.native_dispatch_slot != null ? declaration.native_dispatch_slot : declaration;
+            instance.native_dispatch_slot = slot;
+            KrtAstNode first = null; KrtAstNode tail = null; KrtAstNode actual = module.declarations;
+            while (actual != null) {
+                bool eligible = !KrtNativeIsTemplate(actual) && !actual.native_abstract &&
+                    (actual.value == 1 || actual.value == 2) &&
+                    (declaration.native_owner.value == 3 ? KrtNativeImplements(actual,declaration.native_owner) :
+                        KrtNativeDerivesFrom(actual,declaration.native_owner));
+                if (eligible) {
+                    KrtAstNode implementation = declaration.native_owner.value == 3 ?
+                        KrtNativeFindInterfaceImplementation(actual,declaration,module,source) :
+                        KrtNativeFindVirtualImplementation(actual,slot);
+                    if (implementation == null || implementation.native_abstract || implementation.native_generic_parameters == null ||
+                        !KrtNativeCheckConstraints(implementation,instance.native_type_arguments,module,source)) { return false; }
+                    KrtAstNode specialized = KrtNativeInstantiateFunction(implementation,instance.native_type_arguments,module);
+                    if (specialized == null) { return false; }
+                    KrtAstNode entry = KrtAstMake(KrtAstKind.Type,actual.start,0);
+                    entry.native_type = actual; entry.native_target = specialized;
+                    entry.native_offset = implementation.native_owner.value == 2 ? 16 : 0;
+                    if (first == null) { first = entry; } else { tail.next = entry; } tail = entry;
+                }
+                actual = actual.next;
+            }
+            instance.native_generic_dispatch = first;
+        }
+        instance = instance.next;
+    }
+    return true;
+}

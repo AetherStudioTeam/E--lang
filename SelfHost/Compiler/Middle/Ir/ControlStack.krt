@@ -1,0 +1,79 @@
+// Cleanup can be lowered while the exiting source loop still occupies its
+// control slot. Counting source loop/switch nodes therefore gives a safe bound
+// for both ordinary lowering and the extra loops in pending finally bodies.
+// The syntax worklist is explicit so deeply nested sources do not recurse here.
+class KrtNativeControlWork {
+    public KrtAstNode[] nodes;
+    public int32 count;
+    public int32 capacity;
+}
+
+// The bound belongs to this allocation, including cleanup lowered inside an
+// existing loop. It does not depend on a producer's array property syntax or
+// on mutable state shared by independently lowered helper functions.
+class KrtNativeControlSlots {
+    public int32[] values;
+    public int32 capacity;
+}
+
+KrtNativeControlSlots KrtNativeControlNew(int32 capacity) {
+    if (capacity <= 0) { return null; }
+    KrtNativeControlSlots slots = new KrtNativeControlSlots();
+    if (slots == null) { return null; }
+    slots.values = new int32[capacity];
+    if (slots.values == null) { delete slots; return null; }
+    slots.capacity = capacity; return slots;
+}
+
+void KrtNativeControlFree(KrtNativeControlSlots slots) {
+    if (slots != null) { delete slots.values; delete slots; }
+}
+
+bool KrtNativeControlPush(KrtAstNode node,KrtNativeControlWork work) {
+    if (node == null) { return true; }
+    if (work == null || work.nodes == null || work.capacity <= 0) { return false; }
+    if (work.count >= work.capacity) {
+        if (work.capacity >= 2147483647) { return false; }
+        int32 capacity = work.capacity > 1073741823 ? 2147483647 : work.capacity*2;
+        KrtAstNode[] expanded = new KrtAstNode[capacity]; if (expanded == null) { return false; }
+        int32 index = 0; while (index < work.count) { expanded[index] = work.nodes[index]; index++; }
+        delete work.nodes; work.nodes = expanded; work.capacity = capacity;
+    }
+    work.nodes[work.count] = node; work.count = work.count + 1; return true;
+}
+
+int32 KrtNativeControlCapacity(KrtAstNode syntax) {
+    KrtNativeControlWork work = new KrtNativeControlWork(); if (work == null) { return 0; }
+    work.nodes = new KrtAstNode[32]; work.capacity = 32;
+    if (work.nodes == null) { delete work; return 0; }
+    if (!KrtNativeControlPush(syntax,work)) { delete work.nodes; delete work; return 0; }
+    int32 capacity = 1; bool overflow = false;
+    while (work.count > 0 && !overflow) {
+        work.count = work.count - 1; KrtAstNode node = work.nodes[work.count]; work.nodes[work.count] = null;
+        if (node.kind == KrtAstKind.While || node.kind == KrtAstKind.DoWhile ||
+            node.kind == KrtAstKind.For || node.kind == KrtAstKind.Foreach || node.kind == KrtAstKind.Switch) {
+            if (capacity == 2147483647) { overflow = true; continue; }
+            capacity = capacity+1;
+        }
+        if (!KrtNativeControlPush(node.left,work) || !KrtNativeControlPush(node.right,work) ||
+            !KrtNativeControlPush(node.body,work) || !KrtNativeControlPush(node.next,work)) { overflow = true; }
+        // Bound fixed/lock nodes also point at a synthesized try whose body
+        // aliases the original syntax. Resource declaration lists can similarly
+        // have generated guards appended. Follow each source body once.
+        if (node.kind != KrtAstKind.Fixed && node.kind != KrtAstKind.Lock &&
+            !KrtNativeControlPush(node.alternate,work)) { overflow = true; }
+        if ((node.kind == KrtAstKind.Program || node.kind == KrtAstKind.TypeDeclaration ||
+             node.kind == KrtAstKind.NamespaceDeclaration) &&
+            !KrtNativeControlPush(node.declarations,work)) { overflow = true; }
+    }
+    delete work.nodes; delete work;
+    if (overflow) {
+        KrtDiagnostic("E_CONTROL_CAPACITY",18,syntax == null ? 0 : syntax.start); return 0;
+    }
+    return capacity;
+}
+
+bool KrtNativeControlFits(KrtNativeControlSlots breaks,KrtNativeControlSlots continues,int32 depth) {
+    return breaks != null && continues != null && breaks.values != null && continues.values != null && depth >= 0 &&
+        breaks.capacity == continues.capacity && depth < breaks.capacity;
+}

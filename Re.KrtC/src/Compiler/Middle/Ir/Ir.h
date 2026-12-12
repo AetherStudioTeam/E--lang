@@ -356,6 +356,8 @@ typedef struct KrtIRModule {
 
 struct KrtIRBuilder {
     KrtIRModule* module;
+    KrtIRFunction* seed_allocate;
+    KrtIRFunction* seed_release;
     KrtIRFunction* current_function;
     KrtIRBasicBlock* current_block;
     int temp_counter;
@@ -365,6 +367,7 @@ struct KrtIRBuilder {
     KrtIRBasicBlock** loop_break_blocks;
     int loop_stack_size;
     int loop_stack_capacity;
+    struct KrtIrGuard* guard;
     char** class_name_stack;
     int class_stack_size;
     int class_stack_capacity;
@@ -375,6 +378,8 @@ struct KrtIRBuilder {
     int layout_count;
     int layout_capacity;
     void* semantic_analyzer;
+    /* Borrowed only during program IR generation, for main's entry block. */
+    ASTNode* initializer_program;
     /* Captures of the lambda whose body is being generated: name -> slot. */
     char** capture_names;
     int capture_count;

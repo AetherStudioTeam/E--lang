@@ -1,26 +1,12 @@
 #include "ArkLink/Arklink.h"
 #include "ArkLink/Loader.h"
 #include "ArkLink/LinkerNative.h"
+#include "ArkLink/SessionInternal.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdbool.h>
-
-struct ArkLinkSession {
-    ArkLinkTarget target;
-    ArkLinkOutputKind output_kind;
-    char* output_path;
-    char* entry_point;
-    ArkSubsystem subsystem;
-    uint64_t image_base;
-    uint64_t stack_size;
-    char** inputs;
-    size_t input_count;
-    ArkLinkLogger logger;
-    void* logger_user_data;
-    char error_buffer[1024];
-};
 
 /* Keep a running diagnostic instead of overwriting the previous failure. */
 static void session_record_error(ArkLinkSession* session, const char* fmt, ...) {
@@ -52,7 +38,7 @@ ArkLinkSession* arklink_session_create(void) {
     session->output_kind = ARK_LINK_OUTPUT_EXECUTABLE;
     session->subsystem = ARK_SUBSYSTEM_CONSOLE;
     session->image_base = 0x140000000;
-    session->stack_size = 0x100000;
+    session->stack_size = 0x4000000;
 
     return session;
 }
@@ -69,8 +55,33 @@ void arklink_session_destroy(ArkLinkSession* session) {
         free(session->inputs[i]);
     }
     free(session->inputs);
+    for (size_t i = 0; i < session->import_count; ++i) {
+        free(session->imports[i].module);
+        free(session->imports[i].symbol);
+    }
+    free(session->imports);
 
     free(session);
+}
+
+ArkLinkResult arklink_session_add_import(ArkLinkSession* session, const char* module, const char* symbol,
+                                        int is_function) {
+    if (!session || !module || !module[0] || !symbol || !symbol[0]) return ARK_LINK_ERR_INVALID_ARGUMENT;
+    for (size_t i = 0; i < session->import_count; ++i) {
+        ArkSessionImport* existing = &session->imports[i];
+        if (strcmp(existing->symbol, symbol) != 0) continue;
+        return strcmp(existing->module, module) == 0 && existing->is_function == !!is_function
+                   ? ARK_LINK_OK : ARK_LINK_ERR_INVALID_ARGUMENT;
+    }
+    if (session->import_count >= SIZE_MAX / sizeof(ArkSessionImport)) return ARK_LINK_ERR_MEMORY;
+    char* owned_module = strdup(module);
+    char* owned_symbol = strdup(symbol);
+    if (!owned_module || !owned_symbol) { free(owned_module); free(owned_symbol); return ARK_LINK_ERR_MEMORY; }
+    ArkSessionImport* entries = realloc(session->imports, (session->import_count + 1) * sizeof(*entries));
+    if (!entries) { free(owned_module); free(owned_symbol); return ARK_LINK_ERR_MEMORY; }
+    session->imports = entries;
+    entries[session->import_count++] = (ArkSessionImport){owned_module, owned_symbol, !!is_function};
+    return ARK_LINK_OK;
 }
 
 ArkLinkResult arklink_session_set_target(ArkLinkSession* session, ArkLinkTarget target) {

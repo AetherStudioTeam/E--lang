@@ -453,7 +453,7 @@ return value.first==7&&value.second==11&&result.first==17&&result.second==31?0:1
                 damaged.write_bytes(self.replace_manifest_payload(library, replaced))
                 self.reject_objects(damaged, consumer, level, 'E_ABI_MANIFEST')
 
-    def test_nested_named_reference_classes_and_interfaces_use_exact_abi3(self):
+    def test_nested_named_reference_classes_and_interfaces_use_exact_abi(self):
         reference = 'public class Reference{public int32 amount;public extern Reference(int32 value);}'
         cases = (
             (reference + 'public struct Value{public Reference item;public int32 tag;}',
@@ -477,9 +477,12 @@ return value.first==7&&value.second==11&&result.first==17&&result.second==31?0:1
                 with self.subTest(source=index, optimization=level):
                     library = self.object(f'named-nested-{index}-provider', provider, level)
                     client = self.object(f'named-nested-{index}-consumer', consumer, level)
-                    names = {name for name, _ in read_object(library)[1]}
-                    self.assertIn('_KRT_ABI3_MANIFEST', names)
-                    self.assertTrue(any(name.startswith('_KRT3$Echo$') for name in names))
+                    # Interface references keep ABI3. The changed class layout needs ABI4.
+                    version = 3 if extra else 4
+                    for obj in (library, client):
+                        names = {name for name, _ in read_object(obj)[1]}
+                        self.assertIn(f'_KRT_ABI{version}_MANIFEST', names)
+                        self.assertTrue(any(name.startswith(f'_KRT{version}$Echo$') for name in names))
                     self.execute_objects(library, client, level)
 
     def test_scalar_libraries_keep_the_existing_krt1_symbol_contract(self):

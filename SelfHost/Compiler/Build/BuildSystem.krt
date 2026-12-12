@@ -32,6 +32,11 @@ int64 KrtDriverRetainedObject(KrtDriverOptions options, KrtSourceBundle bundle) 
 int32 KrtDriverCompileBundle(KrtDriverOptions options, KrtSourceBundle bundle) {
     bool previous_quiet = KrtDriverQuiet; KrtDriverQuiet = options.quiet;
     KrtDriverOptimization = options.optimization;
+    KrtDriverSourceLimit = options.source_limit>0?options.source_limit:2147483646;
+    KrtDriverDiagnosticLimit = options.diagnostic_limit>0?options.diagnostic_limit:256;
+    KrtDriverPlatformTarget = options.platform; KrtDriverDebug = options.debug;
+    KrtDriverProjectContext=options.project_context;
+    KrtDriverProjectAuthority=options.project_authority;
     int32 previous_target = KrtDriverArtifactTarget; KrtDriverArtifactTarget = options.target;
     if (options.object_mode) { KrtDriverArtifactTarget = 1; }
     if (options.target >= 2 && (bundle == null || options.objects != null)) {
@@ -43,11 +48,11 @@ int32 KrtDriverCompileBundle(KrtDriverOptions options, KrtSourceBundle bundle) {
     if (retained != 0 && !KrtDriverOutputPathSafe(options,bundle,retained)) {
         KrtDriverQuiet = previous_quiet; KrtDriverArtifactTarget = previous_target; return 1;
     }
-    int64 temporary = KrtDriverTemporaryPath(__krt_target_minios() ? (int64)"/home" : (int64)"/tmp",(int64)"kairote-native-");
-    int64 created = KrtPlatformCall(83,temporary,448,0,0,0,0); int32 attempts = 0;
+    int64 temporary = KrtDriverTemporaryPath(KrtDriverTemporaryDirectory(),(int64)"kairote-native-");
+    int64 created = __KrtHostMkdir(temporary,448); int32 attempts = 0;
     while (created == -17 && attempts < 128) {
-        temporary = KrtDriverTemporaryPath(__krt_target_minios() ? (int64)"/home" : (int64)"/tmp",(int64)"kairote-native-");
-        created = KrtPlatformCall(83,temporary,448,0,0,0,0); attempts = attempts + 1;
+        temporary = KrtDriverTemporaryPath(KrtDriverTemporaryDirectory(),(int64)"kairote-native-");
+        created = __KrtHostMkdir(temporary,448); attempts = attempts + 1;
     }
     if (created != 0) { KrtDriverError("E_OUTPUT","unable to create temporary build directory"); KrtDriverQuiet = previous_quiet; KrtDriverArtifactTarget = previous_target; return 1; }
     int64 object_path = KrtDriverJoinPath(temporary,(int64)"module.kro");
@@ -56,11 +61,11 @@ int32 KrtDriverCompileBundle(KrtDriverOptions options, KrtSourceBundle bundle) {
         KrtDriverActiveBundle = bundle;
         if(!KrtModulesImport(bundle,options.objects)){ok=false;}
         if (!KrtSourcesValidate(bundle)) { ok = false; }
-        if (ok && (bundle.length < 0 || bundle.length > 16777216)) { KrtDriverError("E_SIZE","combined source must contain 0 to 16777216 bytes"); ok = false; }
+        if (ok && (bundle.length < 0 || bundle.length > KrtDriverSourceLimit)) { KrtDriverError("E_SOURCE_BUDGET","combined source exceeds the configured --source-limit budget"); ok = false; }
         if (ok) {
             KrtKroObject object = new KrtKroObject();
             KrtDriverLastModule = null;
-            ok = KrtCompileNativeSourceMode((string)bundle.data,(int32)bundle.length,object,options.object_mode);
+            ok = KrtCompileNativeSourceMode((string)bundle.data,(int32)bundle.length,object,options.object_mode||options.shared);
             if (ok && options.show_ir) { ok = KrtArtifactWriteIr(KrtDriverLastModule,1); }
             if (ok && (!options.check || (options.objects!=null&&options.target<2))) {
                 if (options.target == 2) { ok = KrtArtifactIr(KrtDriverLastModule,object_path); }
@@ -68,8 +73,6 @@ int32 KrtDriverCompileBundle(KrtDriverOptions options, KrtSourceBundle bundle) {
                 else { ok = KrtKroWriteObjectToPath(object,(string)object_path); }
                 if (!ok) { KrtDriverError("E_OUTPUT","unable to write compiler artifact"); }
             }
-            KrtCompileWorkspaceRelease(KrtDriverLastWorkspace); KrtDriverLastWorkspace = null;
-            KrtDriverLastModule = null;
         }
         KrtDriverActiveBundle = null;
         if (ok) { link_objects = KrtDriverAppend(link_objects,object_path); }
@@ -90,7 +93,8 @@ int32 KrtDriverCompileBundle(KrtDriverOptions options, KrtSourceBundle bundle) {
         if (executable&&ok) {
             artifact = KrtDriverJoinPath(temporary,(int64)"program");
             KrtDriverPath command = link_objects;
-            command = KrtDriverAppend(command,(int64)"--target"); command = KrtDriverAppend(command,(int64)"elf");
+            command = KrtDriverAppend(command,(int64)"--target"); command = KrtDriverAppend(command,options.platform==1?(int64)"pe":(options.platform==2?(int64)"minios":(int64)"elf"));
+            if(options.shared){command=KrtDriverAppend(command,(int64)"--shared");}
             command = KrtDriverAppend(command,(int64)"-o"); command = KrtDriverAppend(command,artifact);
             int32 linked = KrtDriverRun(options.linker,command);
             if (linked != 0 || !KrtDriverFileExists(artifact)) { KrtDriverError("E_LINK","native linker failed"); ok = false; }
@@ -104,11 +108,15 @@ int32 KrtDriverCompileBundle(KrtDriverOptions options, KrtSourceBundle bundle) {
 
 int32 KrtDriverCompile(KrtDriverOptions options) {
     bool previous_quiet = KrtDriverQuiet; KrtDriverQuiet = options.quiet;
+    KrtDriverSourceLimit = options.source_limit>0?options.source_limit:2147483646;
+    KrtDriverPlatformTarget=options.platform;
+    KrtDriverProjectContext=options.project_context;
+    KrtDriverProjectAuthority=options.project_authority;
     KrtDriverPath roots = null; KrtDriverPath input = options.sources;
     while (input != null) {
         int64 path = KrtDriverAbsolutePath(input.value);
         if (path == 0) { KrtDriverError("E_INPUT","unable to resolve input path"); KrtDriverQuiet = previous_quiet; return 1; }
-        if (KrtDriverEndsWith(path,".kro")) { options.objects = KrtDriverAppend(options.objects,path); }
+        if (KrtDriverEndsWith(path,".kro")||KrtDriverEndsWith(path,".o")||KrtDriverEndsWith(path,".obj")) { options.objects = KrtDriverAppend(options.objects,path); }
         else { roots = KrtDriverAppend(roots,path); }
         input = input.next;
     }
@@ -120,9 +128,10 @@ int32 KrtDriverCompile(KrtDriverOptions options) {
         else { first = options.objects.value; }
         int64 name = KrtDriverStem(first);
         if (options.object_mode) { name = KrtDriverConcat(name,(int64)".kro"); }
+        else if(options.shared){name=KrtDriverConcat(name,options.platform==1?(int64)".dll":(int64)".so");}
         else if (options.target == 2) { name = (int64)"output.ir"; }
         else if (options.target == 3) { name = (int64)"output.asm"; }
-        else if (options.kro_executable) { name = (int64)"output.exe"; }
+        else if (options.kro_executable||options.platform==1) { name = (int64)"output.exe"; }
         options.output = KrtDriverAbsolutePath(name);
     }
     KrtSourceBundle bundle = null;

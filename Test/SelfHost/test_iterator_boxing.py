@@ -70,7 +70,7 @@ try{foreach(var value in source){if(mode==3){break;}}return 3;}
 catch(int32 error){if(error!=mode*11||audit.disposed!=mode+2){return 4;}}}
 delete source;delete audit;return 0;}
 void Mark(string message,int32 length){syscall(1,1,(int64)message,length,0,0,0);}
-int32 Gate(){unsafe(using krt.mem;){byte token[1];int32 result=syscall(0,0,(int64)&token[0],1,0,0,0)==1?1:0;delete token;return result;}}
+int32 Gate(){unsafe(using krt.mem;){byte token[1];int32 result=syscall(0,0,(int64)&token[0],1,0,0,0)==1?1:0;return result;}}
 int32 main(){for(int32 warm=0;warm<16;warm++){int32 result=Check();if(result!=0){return result;}}
 Mark("READY\\n",6);if(Gate()!=1){return 201;}
 for(int32 i=0;i<25000;i++){int32 result=Check();if(result!=0){return result;}}

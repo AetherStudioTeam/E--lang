@@ -1,0 +1,89 @@
+// A symbolic affine value describes only the low `bits` bits. Widening a
+// previously narrowed value starts a new root; it cannot recover lost bits.
+// This distinction keeps explicit integer conversions observable.
+class KrtSsaAffineInfo {
+    public int32[] roots;
+    public int32[] bits;
+    public int64[] offsets;
+    public bool[] keys;
+}
+
+int32 KrtSsaCanonicalAlias(int32[] aliases,int32 value) {
+    int32 root=value;
+    while(aliases[root]!=root){root=aliases[root];}
+    while(aliases[value]!=value){int32 next=aliases[value];aliases[value]=root;value=next;}
+    return root;
+}
+
+void KrtSsaAliasTrivialPhis(KrtSsaModule ssa,int32[] aliases) {
+    bool changed=true;
+    while(changed){
+        changed=false;int32 value=0;
+        while(value<ssa.count){
+            if(ssa.ops[value]==101&&aliases[value]==value){
+                int32 candidate= -1;bool identical=true;int32 operand=0;
+                while(operand<ssa.operand_counts[value]){
+                    int32 incoming=KrtSsaCanonicalAlias(aliases,ssa.operands[ssa.operand_starts[value]+operand]);
+                    if(incoming!=value){if(candidate<0){candidate=incoming;}else if(candidate!=incoming){identical=false;break;}}
+                    operand++;
+                }
+                if(identical&&candidate>=0){aliases[value]=candidate;changed=true;}
+            }
+            value++;
+        }
+    }
+    int32 value=0;while(value<ssa.count){aliases[value]=KrtSsaCanonicalAlias(aliases,value);value++;}
+}
+
+KrtSsaAffineInfo KrtSsaAffineNew(int32 count) {
+    KrtSsaAffineInfo info=new KrtSsaAffineInfo();info.roots=new int32[count];info.bits=new int32[count];
+    info.offsets=new int64[count];info.keys=new bool[count];int32 value=0;
+    while(value<count){info.roots[value]=value;info.bits[value]=64;value++;}return info;
+}
+
+void KrtSsaAffineDescribe(KrtSsaModule ssa,int32 value,KrtSsaAffineInfo info) {
+    info.roots[value]=value;info.bits[value]=64;info.offsets[value]=0;info.keys[value]=false;
+    int32 op=ssa.ops[value];int32 start=ssa.operand_starts[value];
+    if(op==28&&ssa.operand_counts[value]==1){
+        int32 bits=KrtNativeTailPrecisionBits(ssa.args[value]);int32 incoming=ssa.operands[start];
+        if(bits>0&&KrtSsaPureScalar(ssa,incoming)){
+            if(info.bits[incoming]>=bits){info.roots[value]=info.roots[incoming];info.offsets[value]=info.offsets[incoming];}
+            else{info.roots[value]=incoming;}
+            info.bits[value]=bits;
+            if(bits<64){info.offsets[value]=info.offsets[value]&(((int64)1<<bits)-1);}
+            info.keys[value]=true;
+        }
+    }else if((op==4||op==5)&&ssa.operand_counts[value]==2){
+        int32 left=ssa.operands[start];int32 right=ssa.operands[start+1];
+        int32 incoming=left;int64 offset=0;bool affine=false;
+        if(ssa.ops[right]==1){offset=ssa.args[right];if(op==5){offset= -offset;}affine=true;}
+        else if(op==4&&ssa.ops[left]==1){incoming=right;offset=ssa.args[left];affine=true;}
+        if(affine&&KrtSsaPureScalar(ssa,incoming)){
+            info.roots[value]=info.roots[incoming];info.bits[value]=info.bits[incoming];
+            info.offsets[value]=info.offsets[incoming]+offset;
+            if(info.bits[value]<64){info.offsets[value]=info.offsets[value]&(((int64)1<<info.bits[value])-1);}
+        }
+    }
+}
+
+uint64 KrtSsaAffineExpressionHash(KrtSsaModule ssa,int32 value,KrtSsaAffineInfo info) {
+    if(!info.keys[value]){return KrtSsaPureExpressionHash(ssa,value);}
+    uint64 hash=14695981039346656037;
+    hash=(hash^(uint64)ssa.args[value])*1099511628211;
+    hash=(hash^(uint64)ssa.semantic_widths[value])*1099511628211;
+    hash=(hash^(uint64)info.roots[value])*1099511628211;
+    return (hash^(uint64)info.offsets[value])*1099511628211;
+}
+
+bool KrtSsaAffineExpressionEqual(KrtSsaModule ssa,int32 first,int32 second,KrtSsaAffineInfo info) {
+    if(info.keys[first]||info.keys[second]){
+        return info.keys[first]&&info.keys[second]&&ssa.args[first]==ssa.args[second]&&
+            ssa.semantic_types[first]==ssa.semantic_types[second]&&ssa.semantic_widths[first]==ssa.semantic_widths[second]&&
+            info.roots[first]==info.roots[second]&&info.offsets[first]==info.offsets[second];
+    }
+    return KrtSsaPureExpressionEqual(ssa,first,second);
+}
+
+void KrtSsaAffineDispose(KrtSsaAffineInfo info) {
+    delete info.roots;delete info.bits;delete info.offsets;delete info.keys;delete info;
+}

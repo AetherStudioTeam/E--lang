@@ -21,7 +21,7 @@ class LexerTests(unittest.TestCase):
                 self.assertEqual(subprocess.run([str(binary)], capture_output=True, timeout=10).returncode, 0, f"O{level}")
 
     def test_native_tokens(self):
-        self.run_parts(("SelfHost/Compiler/Frontend/Lexer/Lexer.krt", "Test/SelfHost/test_lexer.krt"))
+        self.run_parts(("SelfHost/Compiler/Frontend/Lexer/Lexer.krt", "SelfHost/Compiler/Frontend/Lexer/Literals.krt", "Test/SelfHost/test_lexer.krt"))
 
     def test_object_parameter_fields(self):
         self.run_parts(("Test/SelfHost/test_object_fields.krt",))

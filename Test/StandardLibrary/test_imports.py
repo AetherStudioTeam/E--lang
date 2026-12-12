@@ -1,4 +1,5 @@
 """Transitive library import worklists, cycle termination, and error propagation."""
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -41,11 +42,19 @@ class LibraryImports(LibraryTestCase):
 int32 main() { Console.WriteLine("must not use parent libs"); return 0; }
 ''')
 
-            result = subprocess.run(compiler_command(source, "-o", source_dir / "Program"), cwd=source_dir,
-                                    capture_output=True, text=True, timeout=30)
+            # The native compiler also searches its installation for a bundled
+            # standard library. Isolate it from this checkout for this test.
+            env = dict(os.environ, KAIROTE_ROOT=str(source_dir))
+            program = source_dir / "Program"
+            result = subprocess.run(compiler_command(source, "-o", program), cwd=source_dir,
+                                    env=env, capture_output=True, text=True, timeout=30)
             output = result.stdout + result.stderr
             self.assertGreater(result.returncode, 0, output)
-            self.assertIn(f"project libraries '{source_dir / 'libs'}'", output)
+            self.assertFalse(program.exists())
+            if "SELFHOST_COMPILER" in env:
+                self.assertIn("E_IMPORT: cannot find module 'System.Console'", output)
+            else:
+                self.assertIn(f"project libraries '{source_dir / 'libs'}'", output)
 
     def test_project_namespace_using_does_not_require_a_library_directory(self):
         with tempfile.TemporaryDirectory(prefix="kairote-project-namespace-") as directory:
@@ -79,13 +88,13 @@ int32 main() { return 0; }
             executed = subprocess.run([str(program)], capture_output=True, timeout=10)
             self.assertEqual(executed.returncode, 0, executed.stderr)
 
-    def test_multiple_sources_reject_unimplemented_non_executable_targets(self):
+    def test_multiple_source_ir_and_assembly_targets(self):
         with tempfile.TemporaryDirectory(prefix="kairote-multiple-source-target-") as directory:
             work = Path(directory)
             first = work / "first.krt"
             second = work / "second.krt"
             output = work / "requested-output"
-            first.write_text("int32 helper() { return 0; }\n")
+            first.write_text("int32 helper() { return 42; }\n")
             second.write_text("int32 main() { return helper(); }\n")
             output.write_text("previous output")
 
@@ -94,10 +103,29 @@ int32 main() { return 0; }
                     result = subprocess.run(
                         compiler_command("target", target, first, second, "-o", output), cwd=work,
                         capture_output=True, text=True, timeout=30)
-                    self.assertGreater(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertIn("Multiple source files support only executable, kro or arm64 targets",
-                                  result.stdout + result.stderr)
-                    self.assertEqual(output.read_text(), "previous output")
+                    if "SELFHOST_COMPILER" in os.environ:
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        artifact = output.read_text()
+                        if target == "ir":
+                            self.assertIn("Kairote typed SSA IR", artifact)
+                            self.assertIn("const 42", artifact)
+                            self.assertIn("call 0", artifact)
+                        else:
+                            self.assertIn('.global "_KRT1$helper$$i32"', artifact)
+                            self.assertIn('.global "main"', artifact)
+                        # A later failure must preserve the last published target.
+                        second.write_text("int32 main() { return missing(); }\n")
+                        failed = subprocess.run(
+                            compiler_command("target", target, first, second, "-o", output), cwd=work,
+                            capture_output=True, text=True, timeout=30)
+                        self.assertGreater(failed.returncode, 0, failed.stdout + failed.stderr)
+                        self.assertEqual(output.read_text(), artifact)
+                        second.write_text("int32 main() { return helper(); }\n")
+                    else:
+                        self.assertGreater(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn("Multiple source files support only executable, kro or arm64 targets",
+                                      result.stdout + result.stderr)
+                        self.assertEqual(output.read_text(), "previous output")
 
     def test_single_class_import_keeps_transitive_implementations(self):
         self.run_source('''
@@ -353,15 +381,26 @@ static uint128 retained_wide = (uint128)18446744073709551623;
                     self.assertNotIn("runtime error:", compiled.stderr)
                     object_data = (work / "obj/Data.kro").read_bytes()
                     self.assertGreaterEqual(len(object_data), 64)
-                    header = struct.unpack_from("<16I", object_data)
-                    self.assertEqual(header[0], 0x004F524B)
-                    data_start = 64 + header[4] + header[5]
+                    # The seed adds a BSS relocation count to the v2 header.
+                    # Validate the entire layout before interpreting symbol offsets.
+                    for words in (16, 17):
+                        header = struct.unpack_from(f"<{words}I", object_data)
+                        header_size = words * 4
+                        symbol_count, string_size, relocations, arch = header[-4:]
+                        if (header_size + sum(header[4:7]) + symbol_count * 32 +
+                                relocations * 16 + string_size == len(object_data)):
+                            break
+                    else:
+                        self.fail("Invalid KRO section lengths")
+                    self.assertEqual(header[:2], (0x004F524B, 2))
+                    self.assertEqual(relocations, sum(header[8:-5]))
+                    data_start = header_size + header[4] + header[5]
                     payload = object_data[data_start:data_start + header[6]]
                     symbol_start = data_start + header[6]
-                    string_start = symbol_start + header[12] * 32 + header[14] * 16
+                    string_start = symbol_start + symbol_count * 32 + relocations * 16
                     strings = object_data[string_start:]
                     symbols = {}
-                    for index in range(header[12]):
+                    for index in range(symbol_count):
                         record = struct.unpack_from("<8I", object_data, symbol_start + index * 32)
                         name = strings[record[0]:].split(b"\0", 1)[0].decode()
                         symbols[name] = record
@@ -370,7 +409,7 @@ static uint128 retained_wide = (uint128)18446744073709551623;
                         # aliases. The aliases share one return-only function;
                         # this object contains no executable entry or assignments.
                         self.assertEqual(header[4], 3)
-                        self.assertEqual(object_data[64:67], b"\x31\xc0\xc3")
+                        self.assertEqual(object_data[header_size:header_size + 3], b"\x31\xc0\xc3")
                         self.assertNotIn("main", symbols)
                         self.assertNotIn("_start", symbols)
                         self.assertNotIn("_KRT_MODULE_INIT_GUARD", symbols)

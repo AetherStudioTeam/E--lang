@@ -1,0 +1,46 @@
+bool KrtParserParseTupleType(KrtParser parser, KrtAstNode type) {
+    KrtLexerNext(parser.lexer,parser.token);
+    type.left = KrtParserParseType(parser);
+    if (type.left == null) { return false; }
+    type.child_count = 1;
+    KrtAstNode last = type.left;
+    do {
+        if (!KrtParserExpect(parser,KrtTokenKind.Comma)) { return false; }
+        last.next = KrtParserParseType(parser);
+        if (last.next == null) { return false; }
+        last = last.next; type.child_count = type.child_count + 1;
+    } while (parser.token.kind == KrtTokenKind.Comma);
+    return KrtParserExpect(parser,KrtTokenKind.RightParen);
+}
+
+KrtAstNode KrtParserParseTuple(KrtParser parser, int64 start, KrtAstNode first) {
+    KrtAstNode tuple = KrtAstMake(KrtAstKind.Tuple,start,0);
+    tuple.left = first; tuple.child_count = 1;
+    KrtAstNode last = first;
+    while (parser.token.kind == KrtTokenKind.Comma) {
+        KrtLexerNext(parser.lexer,parser.token);
+        last.next = KrtParserParseExpression(parser,1);
+        if (last.next == null) { return tuple; }
+        last = last.next; tuple.child_count = tuple.child_count + 1;
+    }
+    tuple.length = parser.token.start + parser.token.length - start;
+    if (!KrtParserExpect(parser,KrtTokenKind.RightParen)) { return tuple; }
+    return KrtParserParsePostfix(parser,tuple);
+}
+
+// The lexer also accepts floating-point literals like .25. Only a postfix
+// position can turn a dot followed exclusively by digits into a tuple index.
+bool KrtParserTupleIndexToken(KrtParser parser) {
+    if (parser.token.category != KrtTokenCategory.Floating || parser.token.length < 2) { return false; }
+    unsafe(using krt.mem;) {
+        byte* text = (byte*)parser.lexer.source;
+        if (text[parser.token.start] != 46) { return false; }
+        int64 index = 1;
+        while (index < parser.token.length) {
+            byte digit = text[parser.token.start + index];
+            if (digit < 48 || digit > 57) { return false; }
+            index = index + 1;
+        }
+    }
+    return true;
+}

@@ -25,17 +25,25 @@ CASES = {
     "switch_string": ('int32 main(){string n="b";switch(n){case "a":return 11;case "b":return 23;default:return 31;}}', 23, True),
     "binary_literal": ("int32 main(){return 0b10101;}", 21, True),
     "binary_invalid": ("int32 main(){return 0b102;}", None, True),
-    "octal_prefix": ("int32 main(){return 0o25;}", 21, False),
-    "struct_default_local": ("struct Pair{public int32 x;public int32 y;}int32 main(){Pair a;a.x=7;a.y=11;return a.x+a.y;}", 18, False),
-    "struct_copy_contents": ("struct Pair{public int32 x;public int32 y;}int32 main(){Pair a;a.x=7;a.y=11;Pair b=a;if(b.x!=7 || b.y!=11){return 1;}b.x=23;b.y=29;if(a.x!=7 || a.y!=11 || b.x!=23 || b.y!=29){return 2;}return 17;}", 17, False),
-    "struct_parameter_contents": ("struct Pair{public int32 x;}int32 change(Pair a){if(a.x!=7){return 1;}a.x=23;return a.x;}int32 main(){Pair a;a.x=7;int32 r=change(a);if(r!=23 || a.x!=7){return 2;}return 17;}", 17, False),
-    "struct_ref_contents": ("struct Pair{public int32 x;}int32 change(ref Pair a){if(a.x!=7){return 1;}a.x=23;return a.x;}int32 main(){Pair a;a.x=7;int32 r=change(ref a);if(r!=23 || a.x!=23){return 2;}return 17;}", 17, False),
-    "struct_return_contents": ("struct Pair{public int32 x;}Pair make(){Pair a;a.x=7;return a;}int32 main(){Pair a=make();if(a.x!=7){return 1;}Pair b=a;if(b.x!=7){return 2;}b.x=23;if(a.x!=7){return 3;}return 17;}", 17, False),
-    "lambda_call": ("int32 main(){var f=function(int32 x)=>x+5;return f(7);}", 12, False),
-    "lambda_capture": ("int32 main(){int32 n=5;var f=function(int32 x)=>x+n;return f(7);}", 12, False),
-    "private_field": ("class Box{private int32 x=7;}int32 main(){Box b=new Box();return b.x;}", None, False),
-    "private_method": ("class Box{private int32 F(){return 7;}}int32 main(){Box b=new Box();return b.F();}", None, False),
-    "nameof": ('int32 main(){string name=nameof(main);if(name!="main"){return 1;}return 17;}', 17, False),
+    "octal_upper": ("int32 main(){return 0O52;}", 42, True),
+    "octal_bad_digit": ("int32 main(){return 0o78;}", None, True),
+    "octal_missing_digits": ("int32 main(){return 0o;}", None, True),
+    "octal_overflow": ("int32 main(){return 0o4" + "0" * 42 + ";}", None, True),
+    "nameof_unknown": ("int32 main(){var x=nameof(missing);return 0;}", None, True),
+    "nameof_expression": ("int32 main(){var x=nameof(1+2);return 0;}", None, True),
+    "safe_downcast": ("class A{}class B:A{public int32 i=42;}int32 main(){A a=new B();B b=a as B;return b.i;}", 42, True),
+    "safe_failed": ("class A{}class B:A{}int32 main(){A a=new A();B b=a as B;return b==null?42:1;}", 42, True),
+    "octal_prefix": ("int32 main(){return 0o25;}", 21, True),
+    "struct_default_local": ("struct Pair{public int32 x;public int32 y;}int32 main(){Pair a;a.x=7;a.y=11;return a.x+a.y;}", 18, True),
+    "struct_copy_contents": ("struct Pair{public int32 x;public int32 y;}int32 main(){Pair a;a.x=7;a.y=11;Pair b=a;if(b.x!=7 || b.y!=11){return 1;}b.x=23;b.y=29;if(a.x!=7 || a.y!=11 || b.x!=23 || b.y!=29){return 2;}return 17;}", 17, True),
+    "struct_parameter_contents": ("struct Pair{public int32 x;}int32 change(Pair a){if(a.x!=7){return 1;}a.x=23;return a.x;}int32 main(){Pair a;a.x=7;int32 r=change(a);if(r!=23 || a.x!=7){return 2;}return 17;}", 17, True),
+    "struct_ref_contents": ("struct Pair{public int32 x;}int32 change(ref Pair a){if(a.x!=7){return 1;}a.x=23;return a.x;}int32 main(){Pair a;a.x=7;int32 r=change(ref a);if(r!=23 || a.x!=23){return 2;}return 17;}", 17, True),
+    "struct_return_contents": ("struct Pair{public int32 x;}Pair make(){Pair a;a.x=7;return a;}int32 main(){Pair a=make();if(a.x!=7){return 1;}Pair b=a;if(b.x!=7){return 2;}b.x=23;if(a.x!=7){return 3;}return 17;}", 17, True),
+    "lambda_call": ("int32 main(){var f=function(int32 x)=>x+5;return f(7);}", 12, True),
+    "lambda_capture": ("int32 main(){int32 n=5;var f=function(int32 x)=>x+n;return f(7);}", 12, True),
+    "private_field": ("class Box{private int32 x=7;}int32 main(){Box b=new Box();return b.x;}", None, True),
+    "private_method": ("class Box{private int32 F(){return 7;}}int32 main(){Box b=new Box();return b.F();}", None, True),
+    "nameof": ('int32 main(){string name=nameof(main);if(name!="main"){return 1;}return 17;}', 17, True),
     "sizeof_integer_storage": ("int32 main(){if(sizeof(int2)!=1 || sizeof(int16)!=2 || sizeof(int32)!=4 || sizeof(int64)!=8 || sizeof(int128)!=16){return 1;}return 17;}", 17, True),
     "sizeof_class": ("class Pair{public int32 x;public int32 y;}int32 main(){return sizeof(Pair);}", 8, True),
     "default_integer_assignment": ("int32 main(){int32 n=99;n=default(int32);return n+17;}", 17, True),
@@ -44,15 +52,22 @@ CASES = {
     "null_coalesce": ("class Box{public int32 n=17;}int32 main(){Box missing=null;Box b=missing??new Box();return b.n;}", 17, True),
     "null_coalesce_side_effects": ("class Box{public int32 n=17;}Box next(ref int32 n){n++;return new Box();}int32 main(){int32 n=0;Box b=new Box();Box c=b??next(ref n);return n+17;}", 17, True),
     "null_conditional": ("class Box{public int32 n=17;}int32 main(){Box b=null;int32 n=b?.n;return n+17;}", 17, True),
-    "lock_body": ("class Box{}int32 main(){Box b=new Box();int32 n=3;lock(b){n+=4;}return n;}", 7, False),
-    "lock_selector_side_effects": ("class Box{}Box next(ref int32 n){n++;return new Box();}int32 main(){int32 n=3;lock(next(ref n)){n+=4;}return n;}", 8, False),
-    "fixed_pointer": ("int32 main(){unsafe(using krt.mem;){byte[] b=new byte[1];fixed(byte* p=b){p[0]=7;}return b[0];}}", 7, False),
-    "yield_return_control": ("int32 main(){int32 n=3;yield return 7;n+=4;return n;}", 7, False),
-    "yield_break_control": ("int32 main(){int32 n=3;yield break;n+=4;return n;}", 0, False),
-    "await_value": ("int32 main(){int32 n=await 7;return n;}", 7, False),
-    "character_bell": (r"int32 main(){return '\a';}", 7, False),
-    "character_backspace": (r"int32 main(){return '\b';}", 8, False),
-    "character_formfeed": (r"int32 main(){return '\f';}", 12, False),
+    "lock_body": ("class Box{}int32 main(){Box b=new Box();int32 n=3;lock(b){n+=4;}return n;}", 7, True),
+    "lock_selector_side_effects": ("class Box{}Box next(ref int32 n){n++;return new Box();}int32 main(){int32 n=3;lock(next(ref n)){n+=4;}return n;}", 8, True),
+    "fixed_pointer": ("int32 main(){unsafe(using krt.mem;){byte[] b=new byte[1];fixed(byte* p=b){p[0]=7;}return b[0];}}", 7, True),
+    "yield_return_control": ("int32 main(){int32 n=3;yield return 7;n+=4;return n;}", None, True),
+    "yield_break_control": ("int32 main(){int32 n=3;yield break;n+=4;return n;}", None, True),
+    "await_value": ("int32 main(){int32 n=await 7;return n;}", None, True),
+    "generator_control": ("using System.Collections.Generic;"
+                          "IEnumerable<int32> Values(){yield return 19;yield return 23;yield break;}"
+                          "int32 main(){int32 n=0;foreach(int32 value in Values()){n+=value;}return n;}", 42, True),
+    "await_task": ("using System.Threading.Tasks;async Task<int32> Answer(){return 42;}"
+                   "int32 main(){var task=Answer();int32 n=await task;task.Dispose();return n;}", 42, True),
+    "length_method": ('int32 main(){string s="abc";byte[] a=new byte[39];return a.Length()+s.Length();}', 42, True),
+    "length_arguments": ("int32 main(){byte[] a=new byte[1];return a.Length(1);}", None, True),
+    "character_bell": (r"int32 main(){return '\a';}", 7, True),
+    "character_backspace": (r"int32 main(){return '\b';}", 8, True),
+    "character_formfeed": (r"int32 main(){return '\f';}", 12, True),
 }
 
 SOURCE_REFERENCES = {
@@ -108,6 +123,8 @@ class FrontendParityTests(unittest.TestCase):
             for label, compiler in (("seed", KRTC), ("native", cls.compiler)):
                 work = Path(cls.directory.name) / name / label
                 work.mkdir(parents=True)
+                if source.startswith("using "):
+                    (work / "libs").symlink_to(ROOT / "libs", target_is_directory=True)
                 path = work / "program.krt"
                 path.write_text(source)
                 binary = work / "program"

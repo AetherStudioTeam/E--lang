@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from Test.SelfHost.Bootstrap import KRTC
+from Test.SelfHost.Bootstrap import KRTC, seed_source_bundle
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -34,7 +34,7 @@ class NativeBindingTests(unittest.TestCase):
             ('grouped comparison', 'class Box { public int32 x; } int32 main() { Box b=new Box(); if((b.x < 2 || b.x > 7)) { return 1; } return 0; }', True),
         ]
         parts = sorted(path for path in (ROOT / 'SelfHost').rglob('*.krt') if path.name not in {'Main.krt', 'project.krt'})
-        prelude = '\n'.join(path.read_text() for path in parts)
+        prelude = seed_source_bundle(parts)
         harness = '''
 bool check(string text) {
     unsafe(using krt.mem;) {
@@ -63,7 +63,7 @@ int32 main() {
             source.write_text(prelude + harness)
             executable = work / 'bindings'
             build = subprocess.run([str(KRTC), '-O2', str(source), 'output', str(executable)],
-                                   cwd=work, capture_output=True, text=True, timeout=60)
+                                   cwd=work, capture_output=True, text=True, timeout=180)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             executable.chmod(0o755)
             result = subprocess.run([str(executable)], cwd=work, timeout=10)

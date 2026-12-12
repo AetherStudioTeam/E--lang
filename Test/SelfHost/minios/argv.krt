@@ -1,0 +1,10 @@
+int32 Initialize() { return 42; }
+static int32 answer = Initialize();
+
+int32 main(int32 argc, string* argv) {
+    if (argc != 4 || argv[1] != "space argument" || argv[2] != "" || argv[3] != "中文") {
+        return 1;
+    }
+    if (argv[4] != null) { return 2; }
+    return answer;
+}

@@ -1,0 +1,16 @@
+namespace System.Runtime.InteropServices;
+
+public static class NativeInterop {
+    /** Return a stable C entry address while retaining this callable's captures. */
+    public static int64 CreateCallback<F>(F callback){return __krt_ffi_create_callback(callback);}
+    /** Detach from C and finish active calls before releasing the address. */
+    public static void ReleaseCallback(int64 address){__krt_ffi_release_callback(address);}
+    /** Callback exceptions stay inside the C boundary and return zero. */
+    public static int64 GetCallbackError(int64 address){return __krt_ffi_callback_error(address);}
+    public static int64 GetCallbackErrorType(int64 address){return __krt_ffi_callback_error_type(address);}
+    public static void ClearCallbackError(int64 address){__krt_ffi_clear_callback_error(address);}
+    /** C exports catch exceptions; these slots belong to the current OS thread. */
+    public static int64 GetExportError(){return __krt_ffi_export_error();}
+    public static int64 GetExportErrorType(){return __krt_ffi_export_error_type();}
+    public static void ClearExportError(){__krt_ffi_clear_export_error();}
+}

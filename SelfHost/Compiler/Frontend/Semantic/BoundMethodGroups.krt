@@ -1,0 +1,156 @@
+// Bound method values use the ordinary closure ABI. A value snapshot owns the
+// receiver independently of the variable or expression used for conversion.
+bool KrtNativeBoundMethodGroupProbe(KrtAstNode target,KrtNativeBinding binding) {
+    if(target==null||target.kind!=KrtAstKind.Member||
+        KrtNativeFunctionCandidates(binding.module,binding.source,target.name_start,target.name_length)==null){return false;}
+    int32 saved_error=binding.module.native_error;int64 saved_start=binding.error_start;
+    KrtNativeClosureProbeState transaction=KrtNativeClosureProbeBegin(binding.module);
+    KrtNativeBinding probe=KrtNativeMakeBindingProbe(binding);
+    KrtAstNode receiver=KrtNativeCloneAst(target.left,binding.unit.native_context,false);
+    bool valid=KrtNativeBindExpression(receiver,probe)&&receiver.native_type!=null&&
+        !receiver.native_array&&receiver.native_pointer_depth==0&&
+        KrtNativeFieldOwner(receiver.native_type,binding.source,target.name_start,target.name_length)==null;
+    KrtNativeClosureProbeEnd(binding.module,transaction);
+    binding.module.native_error=saved_error;binding.error_start=saved_start;
+    return valid;
+}
+
+KrtAstNode KrtNativeBoundMethodSignature(KrtAstNode candidate,KrtNativeBinding binding) {
+    KrtAstNode full=KrtNativeFunctionAddressSignature(candidate,binding);
+    if(full==null||full.parameter_count==0||full.declarations==null){return null;}
+    KrtAstNode signature=KrtAstMake(KrtAstKind.Function,candidate.start,0);
+    signature.native_closure_shape=true;signature.native_type=full.native_type;
+    signature.native_readonly=full.native_readonly;signature.parameter_count=full.parameter_count-1;
+    signature.declarations=full.declarations.next;
+    return signature;
+}
+
+KrtAstNode KrtNativeSpecializeBoundMethodGroup(KrtAstNode candidate,KrtAstNode target,KrtAstNode shape,KrtNativeBinding binding) {
+    if(candidate.parameter_count!=shape.parameter_count+1){return null;}
+    KrtAstNode call=KrtAstMake(KrtAstKind.Call,target.start,target.length);
+    call.left=target;call.parameter_count=shape.parameter_count;call.native_closure_expected_type=shape.native_type;
+    KrtAstNode tail=null;KrtAstNode parameter=shape.declarations;int32 index=1;
+    while(parameter!=null){
+        KrtAstNode actual=KrtAstMake(KrtAstKind.Type,target.start,0);KrtNativeCopyType(actual,parameter);
+        if(parameter.native_ref){KrtAstNode reference=KrtAstMake(KrtAstKind.Unary,target.start,0);reference.op=200;
+            reference.left=actual;KrtNativeCopyType(reference,actual);actual=reference;}
+        actual.native_argument_index=index;
+        if(tail==null){call.right=actual;}else{tail.next=actual;}tail=actual;index++;parameter=parameter.next;
+    }
+    return KrtNativeSpecializeCall(candidate,call,1,binding);
+}
+
+KrtAstNode KrtNativeSelectBoundMethod(KrtAstNode target,KrtAstNode receiver,KrtAstNode shape,KrtNativeBinding binding) {
+    KrtAstNode owner=receiver.native_type;
+    int64 start=target.kind==KrtAstKind.Member?target.name_start:target.start;
+    int64 length=target.kind==KrtAstKind.Member?target.name_length:target.length;
+    KrtNativeFunctionEntry entry=KrtNativeFunctionCandidates(binding.module,binding.source,start,length);
+    KrtAstNode selected=null;int64 best=-1;int32 best_file=-1;bool best_generic=false;bool ambiguous=false;bool inaccessible=false;
+    while(entry!=null){
+        KrtAstNode original=entry.declaration;
+        if(original.native_generic_origin==null&&original.native_owner!=null&&!original.native_static&&
+            original.native_explicit_interface==null&&original.op!=220&&
+            (original.native_owner==owner||KrtNativeDerivesFrom(owner,original.native_owner))&&
+            !(owner.value==1&&original.native_owner.value==3)&&
+            !KrtNativeGraphMethodHidden(original,owner,binding)){
+            int64 priority=KrtNativeFunctionScopeScore(original,target,binding);
+            if(owner.native_class_bases==null){priority=priority-KrtNativeInheritanceDistance(owner,original.native_owner);}
+            bool generic=original.native_generic_parameters!=null;
+            KrtAstNode candidate=priority<0?null:KrtNativeSpecializeBoundMethodGroup(original,target,shape,binding);
+            KrtAstNode signature=candidate==null?null:KrtNativeBoundMethodSignature(candidate,binding);
+            if(signature!=null&&KrtNativeFunctionShapesEqual(shape,signature)){
+                if(!KrtNativeAccessAllowed(candidate,binding,owner,receiver.op==212)){inaccessible=true;}
+                else{
+                    int32 file_score=owner.native_class_bases==null?KrtNativeNameFilePriority(candidate,binding.unit.start):0;
+                    bool equivalent=selected!=null&&selected.native_owner.value==3&&candidate.native_owner.value==3&&
+                        KrtNativeMethodSignatureEqual(selected,candidate,binding.module,binding.source,true);
+                    if(selected!=null&&selected!=candidate&&priority==best&&file_score==best_file&&generic==best_generic&&!equivalent){ambiguous=true;}
+                    if(priority>best||(priority==best&&(file_score>best_file||(file_score==best_file&&best_generic&&!generic)))){
+                        selected=candidate;best=priority;best_file=file_score;best_generic=generic;ambiguous=false;
+                    }
+                }
+            }
+        }
+        entry=KrtNativeFunctionCandidateNext(entry,binding.module,binding.source);
+    }
+    if(ambiguous){KrtNativeBindingError(binding,target);return null;}
+    if(selected==null&&inaccessible){KrtNativeAccessError(binding,target);}
+    return selected;
+}
+
+bool KrtNativeBindMethodReceiverCapture(KrtAstNode node,KrtNativeBinding binding) {
+    KrtAstNode provider=node.native_variable;
+    if(provider==null){return KrtNativeBindingError(binding,node);}
+    if(provider.native_lexical_function!=binding.unit){provider=KrtNativeClosureCapture(binding,provider,node.start);}
+    if(provider==null){return false;}
+    KrtNativeCopyType(node,provider);node.native_variable=provider;node.local_slot=provider.local_slot;
+    node.native_ref=provider.native_ref;node.native_readonly=provider.native_readonly;node.native_frame_offset=provider.native_frame_offset;
+    node.op=247;return true;
+}
+
+bool KrtNativeBindSelectedMethodInvocation(KrtAstNode node,KrtNativeBinding binding) {
+    KrtAstNode selected=node.native_target;
+    if(selected==null||node.left==null||node.left.kind!=KrtAstKind.Member||
+        !KrtNativeBindExpression(node.left.left,binding)){return KrtNativeBindingError(binding,node);}
+    if(node.left.left.value==212){node.left.left.op=212;}
+    KrtAstNode invalid=KrtNativeMapArguments(node.right,selected,1,binding.source);
+    if(invalid!=null){return KrtNativeArgumentNameError(binding,invalid);}
+    KrtAstNode argument=node.right;
+    while(argument!=null){if(!KrtNativeBindCallArgument(argument,binding)){return false;}argument=argument.next;}
+    node.op=0;
+    return KrtNativeFinishSelectedCall(node,selected,binding,true,false,node.left.name_start,node.left.name_length);
+}
+
+KrtAstNode KrtNativeBoundMethodLambda(KrtAstNode target,KrtAstNode snapshot,KrtAstNode selected,KrtAstNode shape) {
+    KrtAstNode lambda=KrtAstMake(KrtAstKind.Lambda,target.start,target.length);
+    int32 count=shape.parameter_count;lambda.parameter_count=count;
+    lambda.parameter_starts=new int64[count];lambda.parameter_lengths=new int64[count];
+    lambda.parameter_type_starts=new int64[count];lambda.parameter_type_lengths=new int64[count];lambda.parameter_refs=new bool[count];
+    KrtAstNode receiver=KrtAstMake(KrtAstKind.Identifier,target.start,0);receiver.op=322;receiver.native_variable=snapshot;
+    KrtAstNode member=KrtAstMake(KrtAstKind.Member,target.start,target.length);member.left=receiver;
+    member.name_start=target.kind==KrtAstKind.Member?target.name_start:target.start;
+    member.name_length=target.kind==KrtAstKind.Member?target.name_length:target.length;
+    KrtAstNode call=KrtAstMake(KrtAstKind.Call,target.start,target.length);call.op=321;
+    call.left=member;call.native_target=selected;call.parameter_count=count;lambda.left=call;
+    KrtAstNode parameter=shape.declarations;KrtAstNode tail=null;int32 index=0;
+    while(index<count){
+        int64 start=selected.parameter_starts[index+1];int64 length=selected.parameter_lengths[index+1];
+        lambda.parameter_starts[index]=start;lambda.parameter_lengths[index]=length;lambda.parameter_refs[index]=parameter.native_ref;
+        KrtAstNode actual=KrtAstMake(KrtAstKind.Identifier,start,length);
+        if(parameter.native_ref){KrtAstNode reference=KrtAstMake(KrtAstKind.Unary,start,length);reference.op=200;reference.left=actual;actual=reference;}
+        if(tail==null){call.right=actual;}else{tail.next=actual;}tail=actual;
+        parameter=parameter.next;index++;
+    }
+    return lambda;
+}
+
+// 0 means ordinary static/unbound address lookup; +/-1 means an instance group
+// was recognized and conversion succeeded/failed respectively.
+int32 KrtNativeBindBoundMethodGroup(KrtAstNode node,KrtAstNode expected,KrtNativeBinding binding) {
+    KrtAstNode target=node.kind==KrtAstKind.Unary?node.left:node;
+    if(target==null){return 0;}
+    KrtAstNode receiver=null;
+    if(target.kind==KrtAstKind.Member){
+        if(KrtNativeExpressionTypeName(target.left,binding)!=null||KrtNativeNamespaceCallable(target,binding)){return 0;}
+        receiver=target.left;
+        if(!KrtNativeBindExpression(receiver,binding)){return -1;}
+    }else if(target.kind==KrtAstKind.Identifier&&KrtNativeHasInstanceContext(binding)){
+        receiver=KrtNativeThis(binding,target.start);if(receiver==null){return -1;}
+    }else{return 0;}
+    if(receiver.native_type==null||receiver.native_pointer_depth!=0||receiver.native_array){return target.kind==KrtAstKind.Member?-1:0;}
+    KrtAstNode shape=expected==null?null:expected.native_function_pointer;
+    if(shape==null||!KrtNativePrepareFunctionShape(shape,binding.module,binding.source)){return -1;}
+    KrtAstNode selected=KrtNativeSelectBoundMethod(target,receiver,shape,binding);
+    if(selected==null){return target.kind==KrtAstKind.Member||binding.error_start>=0?-1:0;}
+    if(receiver.native_stack_borrow){KrtNativeCaptureError(binding,target.start);return -1;}
+    // Preserve base's direct dispatch through the synthesized receiver while
+    // giving every struct receiver an owned, mutable value copy.
+    KrtAstNode snapshot=KrtNativeIteratorLocal(receiver,binding,false);if(snapshot==null){return -1;}
+    snapshot.native_ref=false;snapshot.native_readonly=false;
+    snapshot.native_lexical_function=binding.unit;snapshot.native_lexical_block=binding.lexical_block;
+    KrtAstNode lambda=KrtNativeBoundMethodLambda(target,snapshot,selected,shape);
+    if(receiver.op==212){lambda.left.left.left.value=212;}
+    if(!KrtNativeBindLambda(lambda,expected,binding)){return -1;}
+    node.kind=KrtAstKind.Call;node.op=320;node.left=snapshot;node.right=lambda;node.alternate=null;
+    KrtNativeCopyType(node,lambda);node.native_bound=true;return 1;
+}

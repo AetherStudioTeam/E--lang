@@ -1,0 +1,33 @@
+// Compare low words only after proving the complete SSA value fits the exact
+// signed/unsigned 32-bit range used by the comparison. Semantic annotations
+// alone do not establish truncation; IntegerNormalized checks actual producers
+// and every incoming phi value under a bounded proof budget.
+int64 KrtKroSsaComparison32Width(KrtSsaModule ssa,int32 value){
+    if(KrtDriverOptimization<=0||KrtDriverDebug||value<0||value>=ssa.count||ssa.ops[value]!=16||
+        ssa.operand_counts[value]!=2||ssa.handlers[ssa.block_functions[ssa.value_blocks[value]]]){return 0;}
+    int32 start=ssa.operand_starts[value];int32 left=ssa.operands[start];int32 right=ssa.operands[start+1];
+    if(ssa.ops[right]!=1||!KrtSsaPureScalar(ssa,right)){return 0;}
+    int64 width=ssa.extra[value]!=0?-4:4;int32 budget=64;
+    bool proved=KrtSsaIntegerConstantFits(ssa.args[right],width)&&KrtSsaIntegerNormalized(ssa,left,width,0,ref budget);
+    // Equality has no signed condition code. Either common complete-word
+    // range is sufficient; mixed sign/zero extensions still fail both proofs.
+    if(!proved&&(ssa.args[value]==61||ssa.args[value]==101)){
+        width=width==4?-4:4;budget=64;
+        proved=KrtSsaIntegerConstantFits(ssa.args[right],width)&&KrtSsaIntegerNormalized(ssa,left,width,0,ref budget);
+    }
+    return proved?width:0;
+}
+
+bool KrtKroSsaComparison32(KrtSsaModule ssa,KrtSsaAllocation allocation,KrtKroObject output,ref int32 pc,int32 value,ref bool emitted){
+    emitted=false;if(KrtKroSsaComparison32Width(ssa,value)==0){return true;}
+    int32 start=ssa.operand_starts[value];int32 left=ssa.operands[start];int32 right=ssa.operands[start+1];
+    int32 incoming=KrtKroSsaNarrowRegister(allocation,left);
+    emitted=true;
+    if(ssa.ops[left]==1||(KrtKroSsaSlice(allocation,left)&&incoming<0)){
+        incoming=0;if(!KrtKroSsaNarrowRead(ssa,allocation,output,ref pc,left,0)){return false;}
+    }
+    int32 immediate=(int32)ssa.args[right];bool small=immediate>=-128&&immediate<=127;
+    return KrtKroSsaNarrowPrefix(output,ref pc,0,incoming,false)&&KrtKroNativeByte(output,ref pc,small?131:129)&&
+        KrtKroSsaNarrowOperand(output,ref pc,7,incoming,allocation.spills[left])&&
+        (small?KrtKroNativeByte(output,ref pc,immediate):KrtKroNativeU32(output,ref pc,immediate));
+}

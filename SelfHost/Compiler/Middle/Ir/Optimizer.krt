@@ -2,11 +2,15 @@
 static int32 KrtDriverOptimization = 0;
 
 int64 KrtNativeFoldCast(int64 value, int64 width) {
+    // Standard scalar widths have the same normalization as typed casts.
+    if(width==4){return (int64)(int32)value;}
+    if(width==-4){return (int64)(uint32)value;}
+    if(width==1){return (int64)(byte)value;}
+    if(width==-1){return (int64)(int8)value;}
+    if(width==2){return (int64)(uint16)value;}
+    if(width==-2){return (int64)(int16)value;}
     int32 bits = 64; bool signed_value = false;
-    if (width == 1 || width == -1) { bits = 8; signed_value = width < 0; }
-    else if (width == 2 || width == -2) { bits = 16; signed_value = width < 0; }
-    else if (width == 4 || width == -4) { bits = 32; signed_value = width > 0; }
-    else if (width > 1000) { bits = (int32)(width - 1000); signed_value = true; }
+    if (width > 1000) { bits = (int32)(width - 1000); signed_value = true; }
     else if (width < -1000) { bits = (int32)(-width - 1000); }
     if (bits <= 0 || bits >= 64) { return value; }
     int64 mask = (int64)((uint64)1 << bits) - 1;
@@ -20,14 +24,21 @@ bool KrtNativeFoldBinary(int32 op, int64 left, int64 right, bool unsigned_value,
     else if (op == 5) { result = left - right; }
     else if (op == 6) { result = left * right; }
     else if (op == 7 || op == 8) {
-        if (right == 0 || (!unsigned_value && left == -9223372036854775808 && right == -1)) { return false; }
+        if (right == 0) { return false; }
+        if (!unsigned_value && left == -9223372036854775808 && right == -1) {
+            result = op == 7 ? left : 0; return true;
+        }
         if (unsigned_value) { if (op == 7) { result = (int64)((uint64)left / (uint64)right); } else { result = (int64)((uint64)left % (uint64)right); } }
         else { if (op == 7) { result = left / right; } else { result = left % right; } }
     } else if (op == 9) { result = left & right; }
     else if (op == 10) { result = left | right; }
     else if (op == 11) { result = left ^ right; }
-    else if (op == 12) { result = left << (right & 63); }
-    else if (op == 13) { if (unsigned_value) { result = (int64)((uint64)left >> (right & 63)); } else { result = left >> (right & 63); } }
+    else if (op == 12) { result = (uint64)right >= 64 ? 0 : left << right; }
+    else if (op == 13) {
+        if ((uint64)right >= 64) { result = !unsigned_value && left < 0 ? -1 : 0; }
+        else if (unsigned_value) { result = (int64)((uint64)left >> right); }
+        else { result = left >> right; }
+    }
     else if (op == 16) {
         bool comparison = false;
         if (relation == 61) { comparison = left == right; }
@@ -114,8 +125,8 @@ bool KrtNativeFoldConstants(KrtNativeModule module) {
     delete targets; return true;
 }
 
-bool KrtNativeTailSafe(KrtNativeModule module, int32 function_index) {
-    if (module.function_frame_bytes[function_index] > 0 || module.aggregate_return_sizes[function_index] > 0) { return false; }
+bool KrtNativeTailSafe(KrtNativeModule module, int32 function_index,bool foreign_boundary) {
+    if (foreign_boundary || module.function_frame_bytes[function_index] > 0 || module.aggregate_return_sizes[function_index] > 0) { return false; }
     int32 first = module.starts[function_index]; int32 last = module.count;
     if (function_index + 1 < module.function_count) { last = module.starts[function_index + 1]; }
     int32 index = first;
@@ -132,35 +143,44 @@ bool KrtNativeTailCalls(KrtNativeModule module) {
     KrtNativeOptimizationState state = KrtNativeOptimizationTargets(module); if (state == null) { return false; }
     bool[] targets = state.targets;
     int32[] old_ops = module.ops; int64[] old_args = module.args; int64[] old_extra = module.extra;
+    int64[] old_positions = module.instruction_positions;
     int32[] old_starts = module.starts; int32 old_count = module.count;
     int32[] mapping = new int32[old_count + 1];
     int32 capacity = old_count * 2 + 1024; if (capacity > 16777216) { capacity = 16777216; }
     int32[] ops = new int32[capacity]; int64[] args = new int64[capacity]; int64[] extra = new int64[capacity];
-    int32[] starts = new int32[16384]; int32 count = 0; int32 function_index = 0;
+    int64[] positions = new int64[capacity];
+    int32[] starts = new int32[module.function_capacity]; int32 count = 0; int32 function_index = 0;
+    KrtAstNode function_node = module.function_ast;
     while (function_index < module.function_count) {
         int32 first = old_starts[function_index]; int32 last = old_count;
         if (function_index + 1 < module.function_count) { last = old_starts[function_index + 1]; }
-        starts[function_index] = count; bool safe = KrtNativeTailSafe(module,function_index); int32 index = first;
+        starts[function_index] = count; bool safe = KrtNativeTailSafe(module,function_index,function_node!=null&&function_node.syntax_foreign_c); int32 index = first;
+        int32 return_width = KrtNativeTailResultWidth(function_node,module);
         while (index < last) {
             mapping[index] = count; int32 end = index + 1;
+            int64 position = old_positions != null ? old_positions[index] : -1;
             bool tail = safe && old_ops[index] == 19 && old_args[index] == function_index && old_extra[index] == module.parameter_counts[function_index];
             if (tail) {
-                while (end < last && (old_ops[end] == 0 || old_ops[end] == 28) && !targets[end]) { end = end + 1; }
+                while (end < last && !targets[end] && (old_ops[end] == 0 ||
+                    (old_ops[end] == 28 && (old_args[end] == 8 || old_args[end] == -8 ||
+                    KrtNativeTailCastPreservesPrecision(old_args[end],return_width))))) { end = end + 1; }
                 tail = end < last && old_ops[end] == 20 && old_extra[end] == 1 && !targets[end];
+                if(tail&&(int64)count+module.parameter_counts[function_index]+1+old_count-end-1>capacity){tail=false;}
             }
             if (tail) {
                 int32 parameter = module.parameter_counts[function_index];
-                if (count + parameter + 1 >= capacity) { return false; }
-                while (parameter > 0) { parameter = parameter - 1; ops[count] = 3; args[count] = parameter; extra[count] = 0; count = count + 1; }
-                ops[count] = 17; args[count] = first; extra[count] = 0; count = count + 1;
+                if (count + parameter + 1 > capacity) { return false; }
+                while (parameter > 0) { parameter = parameter - 1; ops[count] = 3; args[count] = parameter; extra[count] = 0; positions[count] = position; count = count + 1; }
+                ops[count] = 17; args[count] = first; extra[count] = 0; positions[count] = position; count = count + 1;
                 while (index < end) { index = index + 1; mapping[index] = count; }
                 index = end + 1;
             } else {
                 if (count >= capacity) { return false; }
-                ops[count] = old_ops[index]; args[count] = old_args[index]; extra[count] = old_extra[index]; count = count + 1; index = index + 1;
+                ops[count] = old_ops[index]; args[count] = old_args[index]; extra[count] = old_extra[index]; positions[count] = position; count = count + 1; index = index + 1;
             }
         }
         function_index = function_index + 1;
+        if (function_node != null) { function_node = function_node.next; }
     }
     mapping[old_count] = count; int32 index = 0;
     while (index < count) {
@@ -169,6 +189,7 @@ bool KrtNativeTailCalls(KrtNativeModule module) {
         index = index + 1;
     }
     module.ops = ops; module.args = args; module.extra = extra; module.starts = starts; module.count = count; module.capacity = capacity;
+    module.instruction_positions = positions; delete old_positions;
     delete targets; delete mapping; delete old_ops; delete old_args; delete old_extra; delete old_starts;
     return true;
 }
@@ -181,8 +202,8 @@ bool KrtNativeInitializerPrologue(KrtNativeModule module, int32 function_index) 
         module.extra[first] == 0 && module.ops[first + 1] == (int32)KrtNativeOp.Drop;
 }
 
-bool KrtNativeInlineCandidate(KrtNativeModule module, int32 callee) {
-    if (module.function_frame_bytes[callee] > 0 || module.aggregate_return_sizes[callee] > 0) { return false; }
+bool KrtNativeInlineCandidate(KrtNativeModule module, int32 callee,bool foreign_boundary) {
+    if (foreign_boundary || module.function_frame_bytes[callee] > 0 || module.aggregate_return_sizes[callee] > 0) { return false; }
     if (callee < 0 || callee >= module.function_count || callee == module.entry || callee == module.initializer_index) { return false; }
     int32 first = module.starts[callee]; int32 last = module.count;
     if (callee + 1 < module.function_count) { last = module.starts[callee + 1]; }
@@ -208,13 +229,18 @@ bool KrtNativeInlineCandidate(KrtNativeModule module, int32 callee) {
 
 bool KrtNativeInlineHelpers(KrtNativeModule module) {
     int32[] old_ops = module.ops; int64[] old_args = module.args; int64[] old_extra = module.extra;
+    int64[] old_positions = module.instruction_positions;
     int32[] old_starts = module.starts; int32 old_count = module.count;
     int32[] mapping = new int32[old_count + 1]; bool[] candidates = new bool[module.function_count];
-    int32 function_index = 0;
-    while (function_index < module.function_count) { candidates[function_index] = KrtNativeInlineCandidate(module,function_index); function_index = function_index + 1; }
+    int32 function_index = 0; KrtAstNode candidate_ast=module.function_ast;
+    while (function_index < module.function_count) {
+        candidates[function_index] = KrtNativeInlineCandidate(module,function_index,candidate_ast!=null&&candidate_ast.syntax_foreign_c);
+        function_index = function_index + 1;if(candidate_ast!=null){candidate_ast=candidate_ast.next;}
+    }
     int32 capacity = old_count * 4 + 1024; if (capacity > 16777216) { capacity = 16777216; }
     int32[] ops = new int32[capacity]; int64[] args = new int64[capacity]; int64[] extra = new int64[capacity];
-    bool[] original_target = new bool[capacity]; int32[] starts = new int32[16384]; int32 count = 0;
+    int64[] positions = new int64[capacity];
+    bool[] original_target = new bool[capacity]; int32[] starts = new int32[module.function_capacity]; int32 count = 0;
     // Every copy receives independent parameter and local slots. Arguments have
     // already been evaluated left-to-right and remain on the operand stack.
     function_index = 0;
@@ -239,7 +265,8 @@ bool KrtNativeInlineHelpers(KrtNativeModule module) {
             if (inline_call) {
                 int32 parameter = module.parameter_counts[callee];
                 while (parameter > 0) {
-                    parameter = parameter - 1; ops[count] = 3; args[count] = slot_base + parameter; extra[count] = 0; count = count + 1;
+                    parameter = parameter - 1; ops[count] = 3; args[count] = slot_base + parameter; extra[count] = 0;
+                    positions[count] = old_positions != null ? old_positions[index] : -1; count = count + 1;
                 }
                 int32 clone_start = count; int32 clone_length = callee_last - callee_first;
                 int32 clone_end = clone_start + clone_length; int32 source_index = callee_first;
@@ -257,13 +284,15 @@ bool KrtNativeInlineHelpers(KrtNativeModule module) {
                         arg = clone_start + (int32)arg - callee_first;
                         if (op == 18) { value = clone_start + (int32)value - callee_first; }
                     }
-                    ops[count] = op; args[count] = arg; extra[count] = value; count = count + 1;
+                    ops[count] = op; args[count] = arg; extra[count] = value;
+                    positions[count] = old_positions != null ? old_positions[source_index] : -1; count = count + 1;
                     source_index = source_index + 1;
                 }
                 module.local_counts[function_index] = slot_base + module.local_counts[callee];
             } else {
                 if (count >= capacity) { return false; }
                 ops[count] = old_ops[index]; args[count] = old_args[index]; extra[count] = old_extra[index]; original_target[count] = true;
+                positions[count] = old_positions != null ? old_positions[index] : -1;
                 count = count + 1;
             }
             index = index + 1;
@@ -279,6 +308,7 @@ bool KrtNativeInlineHelpers(KrtNativeModule module) {
         index = index + 1;
     }
     module.ops = ops; module.args = args; module.extra = extra; module.starts = starts; module.count = count; module.capacity = capacity;
+    module.instruction_positions = positions; delete old_positions;
     delete candidates; delete original_target; delete mapping; delete old_ops; delete old_args; delete old_extra; delete old_starts;
     return true;
 }
@@ -286,7 +316,9 @@ bool KrtNativeInlineHelpers(KrtNativeModule module) {
 bool KrtNativeOptimize(KrtNativeModule module, int32 level) {
     if (level < 0 || level > 3 || module == null) { return false; }
     if (level >= 1 && !KrtNativeFoldConstants(module)) { return false; }
+    if (level >= 3 && !KrtNativeExpandRecursiveCalls(module)) { return false; }
     if (level >= 2 && !KrtNativeTailCalls(module)) { return false; }
+    if (level >= 2 && !KrtNativeAccumulateTailCalls(module)) { return false; }
     if (level >= 3 && (!KrtNativeInlineHelpers(module) || !KrtNativeFoldConstants(module))) { return false; }
     return true;
 }
@@ -299,7 +331,7 @@ bool KrtSsaFoldConstants(KrtSsaModule ssa) {
         while (value < ssa.count) {
             int32 op = ssa.ops[value]; int32 count = ssa.operand_counts[value]; int32 start = ssa.operand_starts[value];
             bool folded = false; int64 result = 0;
-            if (op == 101 && count > 0) {
+            if (op == 101 && count > 0 && KrtSsaPureScalar(ssa,value)) {
                 int32 operand = 0; bool known = true; bool found = false;
                 while (operand < count) {
                     int32 incoming = ssa.operands[start + operand];
@@ -375,6 +407,63 @@ bool KrtSsaRemoveDeadValues(KrtSsaModule ssa) {
 bool KrtSsaOptimize(KrtSsaModule ssa, int32 level) {
     if (level < 0 || level > 3 || !KrtSsaValidate(ssa)) { return false; }
     if (level >= 1 && !KrtSsaFoldConstants(ssa)) { return false; }
+    if (level >= 2 && !KrtSsaEliminatePureCalls(ssa)) { return false; }
+    if (level >= 2 && !KrtSsaFoldClassFields(ssa)) { return false; }
+    if (level >= 2 && !KrtSsaEliminateMemoryExpressions(ssa)) { return false; }
+    if (level >= 2 && !KrtSsaEliminateNormalizedCasts(ssa)) { return false; }
+    if (level >= 2 && !KrtSsaEliminateBooleanNormalizations(ssa)) { return false; }
     if (level >= 2 && !KrtSsaRemoveDeadValues(ssa)) { return false; }
     return KrtSsaValidate(ssa);
+}
+
+// These producers write a complete scalar word containing exactly zero or
+// one. A bool annotation on a parameter, call, load or phi is not that proof:
+// its incoming word can still require logical normalization.
+bool KrtSsaCanonicalBoolean(KrtSsaModule ssa,int32 value) {
+    if(!KrtSsaPureScalar(ssa,value)){return false;}
+    int32 op=ssa.ops[value];int32 count=ssa.operand_counts[value];
+    return (op==1&&count==0&&(ssa.args[value]==0||ssa.args[value]==1))||
+        (op==16&&count==2)||(op==31&&count==1);
+}
+
+bool KrtSsaEliminateBooleanNormalizations(KrtSsaModule ssa) {
+    if(ssa==null||ssa.semantic_types==null||ssa.semantic_widths==null){return false;}
+    int32[] aliases=new int32[ssa.count];int32 value=0;
+    while(value<ssa.count){aliases[value]=value;value++;}
+    value=0;
+    while(value<ssa.count){
+        int32 start=ssa.operand_starts[value];int32 operand=0;
+        while(operand<ssa.operand_counts[value]){
+            ssa.operands[start+operand]=KrtSsaCanonicalAlias(aliases,ssa.operands[start+operand]);operand++;
+        }
+        if(ssa.ops[value]==31&&ssa.operand_counts[value]==1&&KrtSsaPureScalar(ssa,value)&&
+            !ssa.handlers[ssa.block_functions[ssa.value_blocks[value]]]){
+            int32 inner=ssa.operands[start];
+            if(ssa.ops[inner]==31&&ssa.operand_counts[inner]==1){
+                int32 source=KrtSsaCanonicalAlias(aliases,ssa.operands[ssa.operand_starts[inner]]);
+                if(source!=value&&source!=inner&&KrtSsaCanonicalBoolean(ssa,source)&&
+                    ssa.types[value]==ssa.types[source]&&ssa.widths[value]==ssa.widths[source]){
+                    // No evaluation or edge moves: the existing producer is
+                    // retained, including its dependencies and other users.
+                    aliases[value]=source;ssa.ops[value]=0;ssa.results[value]=false;
+                    ssa.operand_counts[value]=0;ssa.types[value]=0;ssa.widths[value]=0;
+                }
+            }
+        }
+        value++;
+    }
+    value=0;
+    while(value<ssa.count){
+        int32 start=ssa.operand_starts[value];int32 operand=0;
+        while(operand<ssa.operand_counts[value]){
+            ssa.operands[start+operand]=KrtSsaCanonicalAlias(aliases,ssa.operands[start+operand]);operand++;
+        }
+        ssa.uses[value]=0;value++;
+    }
+    value=0;
+    while(value<ssa.count){
+        int32 start=ssa.operand_starts[value];int32 operand=0;
+        while(operand<ssa.operand_counts[value]){ssa.uses[ssa.operands[start+operand]]++;operand++;}value++;
+    }
+    delete aliases;return true;
 }

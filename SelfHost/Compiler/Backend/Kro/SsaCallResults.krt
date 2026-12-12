@@ -1,0 +1,124 @@
+// A call's scalar result is already in RAX. Its sole same-block consumer may
+// use that register across intervening narrow operations which provably leave
+// RAX unchanged. This is a physical emission plan, not a new SSA value fact.
+// No edge, effect, unknown emitter or RAX scratch use is crossed.
+int32 KrtKroSsaNarrowTarget(KrtSsaModule ssa,KrtSsaAllocation allocation,int32 cast){
+    int32 target=KrtKroSsaCallTransferRegister(allocation,cast);
+    if(target>=0){return target;}
+    if(KrtKroSsaReturnProduced(ssa,cast)){return 0;}
+    int32 target_register=KrtKroSsaNarrowRegister(allocation,cast);return target_register>0?target_register:0;
+}
+
+bool KrtKroSsaRaxSafeArithmetic(KrtSsaModule ssa,KrtSsaAllocation allocation,int32 value,int32 held){
+    int32 cast=KrtKroSsaNarrowArithmeticCast(ssa,value);if(cast<0){return false;}
+    int32 target=KrtKroSsaNarrowTarget(ssa,allocation,cast);if(target==0){return false;}
+    if(target>=12){int32 operand=0;while(operand<ssa.operand_counts[value]){
+        int32 incoming_value=ssa.operands[ssa.operand_starts[value]+operand];
+        if(KrtKroSsaSlice(allocation,incoming_value)&&(allocation.packed_exclusive==null||!allocation.packed_exclusive[incoming_value])){return false;}operand++;
+    }}
+    if(ssa.ops[value]==5){
+        int32 start=ssa.operand_starts[value];int32 left=ssa.operands[start];int32 right=ssa.operands[start+1];
+        if(ssa.ops[right]!=1){
+            int32 incoming=right==held?0:KrtKroSsaNarrowRegister(allocation,right);
+            int32 original=left==held?0:KrtKroSsaNarrowRegister(allocation,left);
+            // The ordinary sub emitter saves an overlapping right operand in
+            // RAX before copying the left operand. That would destroy a hold.
+            if(incoming==target&&(ssa.ops[left]==1||original!=target)){return false;}
+        }
+    }
+    return true;
+}
+
+void KrtKroSsaCallResultPlan(KrtSsaModule ssa,KrtSsaAllocation allocation){
+    bool[] held_values=new bool[ssa.count];
+    if(KrtDriverOptimization<=0||KrtDriverDebug){allocation.rax_values=held_values;return;}
+    int32[] consumers=new int32[ssa.count];int32 value=0;
+    while(value<ssa.count){consumers[value]=-1;value++;}
+    value=0;
+    while(value<ssa.count){
+        if(ssa.ops[value]!=0){
+            int32 operand=0;
+            while(operand<ssa.operand_counts[value]){
+                int32 incoming=ssa.operands[ssa.operand_starts[value]+operand];
+                consumers[incoming]=consumers[incoming]==-1?value:-2;operand++;
+            }
+        }
+        value++;
+    }
+    value=0;
+    while(value<ssa.count){
+        if(ssa.ops[value]==19&&KrtSsaPureScalar(ssa,value)&&KrtSsaIntegerWidth(ssa.semantic_widths[value])){
+            int32 cast=KrtKroSsaResultCast(ssa,value);int32 held=cast>=0?cast:value;
+            int32 consumer=consumers[held];int32 block=ssa.value_blocks[held];
+            bool valid=ssa.uses[held]==1&&consumer>held&&ssa.value_blocks[consumer]==block&&
+                !ssa.handlers[ssa.block_functions[block]]&&KrtSsaPureScalar(ssa,held)&&
+                KrtSsaIntegerWidth(ssa.semantic_widths[held])&&
+                KrtKroSsaRaxSafeArithmetic(ssa,allocation,consumer,held);
+            int32 instruction=held+1;
+            while(valid&&instruction<consumer){
+                int32 op=ssa.ops[instruction];
+                if(op==0||op==1||(op==28&&KrtKroSsaCastProduced(ssa,instruction))){instruction++;continue;}
+                // A produced cast is skipped by the backend after its producer
+                // finishes in a non-RAX target. Every other operation declines.
+                if(!KrtKroSsaRaxSafeArithmetic(ssa,allocation,instruction,-1)){valid=false;}
+                instruction++;
+            }
+            if(valid){held_values[held]=true;}
+        }
+        value++;
+    }
+    delete consumers;allocation.rax_values=held_values;return;
+}
+
+// A sole adjacent scalar load consumes the complete address already in RAX.
+// Keep the address arithmetic and the memory read at their original positions;
+// only their allocated-home store/read pair disappears. No call, edge or other
+// emitted instruction is crossed, and existing held call results stay intact.
+int32 KrtKroSsaAddressLoadConsumer(KrtSsaModule ssa,KrtSsaAllocation allocation,int32 value){
+    if(KrtDriverOptimization<=0||KrtDriverDebug||ssa==null||allocation==null||
+        value<0||value>=ssa.count||(ssa.ops[value]!=21&&ssa.ops[value]!=82)||!ssa.results[value]||
+        ssa.uses[value]!=1||ssa.types[value]!=1||ssa.widths[value]!=64||
+        ssa.semantic_types[value]!=3||(ssa.semantic_widths[value]!=8&&ssa.semantic_widths[value]!=-8)||
+        KrtSsaWidePayload(ssa,value)||KrtSsaWideSnapshot(ssa,value)||KrtKroSsaPair(allocation,value)){return -1;}
+    int32 block=ssa.value_blocks[value];
+    if(block<0||block>=ssa.block_count){return -1;}
+    int32 function_index=ssa.block_functions[block];
+    if(function_index<0||function_index>=ssa.function_count||ssa.handlers[function_index]){return -1;}
+    // Match the real address emitter's operand and immediate domains.
+    if(ssa.ops[value]==82){
+        if(ssa.args[value]<0||ssa.args[value]>2147483647||ssa.extra[value]!=0||
+            ssa.operand_counts[value]!=2){return -1;}
+        int32 start=ssa.operand_starts[value];
+        int32 receiver=ssa.operands[start];int32 owner=ssa.operands[start+1];
+        // Earlier inputs have received their final address-hold decisions.
+        if(receiver<0||receiver>=value||owner<0||owner>=value||
+            !ssa.results[receiver]||!ssa.results[owner]||
+            ssa.types[receiver]!=1||ssa.widths[receiver]!=64||
+            ssa.types[owner]!=1||ssa.widths[owner]!=64||
+            KrtSsaWidePayload(ssa,receiver)||KrtSsaWideSnapshot(ssa,receiver)||
+            KrtSsaWidePayload(ssa,owner)||KrtSsaWideSnapshot(ssa,owner)||
+            (allocation.rax_values!=null&&
+             (allocation.rax_values[receiver]||allocation.rax_values[owner]))){return -1;}
+    }else if(ssa.args[value]!=0){
+        if(ssa.operand_counts[value]!=2||ssa.extra[value]<=0||ssa.extra[value]>2147483647){return -1;}
+    }else if(ssa.operand_counts[value]!=1||ssa.extra[value]<-16||ssa.extra[value]>2147483647){return -1;}
+    int32 last=ssa.block_ends[block];
+    if(last<=value||last>ssa.count){return -1;}
+    int32 consumer=value+1;while(consumer<last&&ssa.ops[consumer]==0){consumer++;}
+    if(consumer>=last||ssa.value_blocks[consumer]!=block||ssa.ops[consumer]!=22||
+        ssa.operand_counts[consumer]!=1||ssa.operands[ssa.operand_starts[consumer]]!=value||
+        !ssa.results[consumer]||ssa.types[consumer]!=1||ssa.widths[consumer]!=64||
+        KrtSsaWidePayload(ssa,consumer)||KrtSsaWideSnapshot(ssa,consumer)||KrtKroSsaPair(allocation,consumer)){return -1;}
+    int64 width=ssa.extra[consumer];
+    if(width!=1&&width!=-1&&width!=2&&width!=-2&&width!=4&&width!=-4&&width!=8&&width!=-8){return -1;}
+    return consumer;
+}
+
+void KrtKroSsaAddressResultPlan(KrtSsaModule ssa,KrtSsaAllocation allocation){
+    if(KrtDriverOptimization<=0||KrtDriverDebug||ssa==null||allocation==null||allocation.rax_values==null){return;}
+    int32 value=0;
+    while(value<ssa.count){
+        if(KrtKroSsaAddressLoadConsumer(ssa,allocation,value)>=0){allocation.rax_values[value]=true;}
+        value++;
+    }
+}

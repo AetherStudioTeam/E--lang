@@ -1,120 +1,97 @@
 # MiniOS native x86-64 target
 
-`--platform minios-x64` selects MiniOS; `linux-x64` retains Linux. A Linux-built compiler defaults to Linux; a
-MiniOS-built compiler defaults to MiniOS.
-The platform is independent of the artifact (`-c`, `target exe|ir|asm|kro`).
-MiniOS native code uses `int 0x80`, argument four in RCX, EXIT=0, MMAP=49 and
-MUNMAP=50. Lowercase `syscall()` remains target-native: user numbers are not
-silently rewritten. `__krt_target_minios()` is a compile-time native-target
-boolean; the VM retains its virtual Linux service model and reports false.
-C Stage0 recognizes this query as false on its existing platforms.
+Use `--platform minios-x64` to cross-compile from Linux. The build host still supplies file and
+process services. A compiler running inside MiniOS defaults to the MiniOS target and searches
+for `/bin/ArkLink`, falling back to `/bin/arklink`. The guest driver also accepts `--linker`.
 
-Compiler host services are centralized in `PlatformServices.krt`. Host identity
-is fixed when the compiler is built, not changed by `--platform`; a Linux
-cross-compiler continues to use Linux host files/processes. MiniOS uses real
-file/stat/directory/map/fork/exec/wait services. ArkLink launch uses SPAWN_ARGS=76
-and versioned ARG1 blocks (512 tokens / 65536 bytes), preserving empty, UTF-8 and
-space-containing argument strings. Native ELF entry takes command-block and
-environment pointers, **not** POSIX argc/argv. Incoming registers survive module
-initialization. Structured and legacy command lines are read without mutation.
+MiniOS ELF startup receives the command block and environment in registers. The runtime
+captures them before module initialization. Three entry signatures are available.
 
-`System.Sys.Syscall` retains its POSIX/Linux-shaped service numbering and
-translates the implemented subset on MiniOS. It maps PRIVATE/SHARED/FIXED/ANON
-flags explicitly; unsupported extensions return ENOSYS, not silent success.
-MiniOS does not support anonymous shared mappings and returns EINVAL. Compiler
-allocations use the native map/unmap boundary in both stack and SSA emitters.
+- `int32 main()` ignores both parameters.
+- `int32 main(int32 argc, string* argv)` receives a count and a null-terminated vector.
+  Packed ARG1 input retains empty tokens, spaces and UTF-8. The runtime tokenizes legacy
+  command lines on a private copy.
+- `int32 main(int64 arguments, int64 environment)` is specific to MiniOS. Both signed
+  64-bit values refer to the original blocks. Linux and Windows reject this signature.
+
+The compiler launches programs through `SPAWN_ARGS` (76) with up to 512 arguments and
+65536 bytes of string data. Lowercase `syscall()` takes MiniOS numbers directly. The
+backend emits `int 0x80` with argument four in RCX, including calls to EXIT (0), MMAP (49)
+and MUNMAP (50). `__krt_target_minios()` is a compile-time boolean.
+
+`System.Sys.Syscall` translates supported Linux service numbers and mapping flags.
+Unsupported extensions return ENOSYS. MiniOS rejects anonymous shared mappings with EINVAL.
+Both stack and SSA emitters allocate through the platform mapping services.
 
 ## Reproducible isolated build
 
-Build a current C Stage0 and host ArkLink from this branch; no historical/private
-seed is required. Necessary Stage0 fixes preserve class-reference null semantics
-and bool comparison results while retaining raw-pointer nullability and named
-type mismatch checks. Stale parser references to removed lexer cache fields are
-also removed. Original individual compiler modules are retained, not replaced
-with an old monolithic compiler.
+Run the commands from the repository root in Bash. Point `MINIOS` at the MiniOS source
+checkout. The host build, source snapshot, SDK, temporary files and QEMU images all live
+under a fresh directory in `build/`. Only the guest uses `/home/krt` in RAM. The
+`--guest-source-root` option makes the cross-compiler embed that identity with
+`--source-prefix-map`. Pass it to the guest test too. The test compares the original
+output bytes including source metadata.
 
-Use **new** artifact directories and a frozen source copy. The snapshot's absolute
-path matters: KRO ABI metadata intentionally records source paths. Host stage2
-and guest stage3/4 must see the same source bytes, order, options **and paths** for
-raw byte equality. No output metadata is stripped or normalized in the test.
-The example source root is directly below the user's home to satisfy RAMFS's
-31-byte component / 8-level depth limit; choose a new short name if it exists.
-
-```sh
-export V="$HOME/krt-minios-validation"       # new output root
-export SNAP="$HOME/krt-minios-src"          # new frozen source root
-export MINIOS="$HOME/minios-m"
-mkdir "$V" "$SNAP"
-cp -R SelfHost "$SNAP/SelfHost"
-cmake -S . -B "$V/host-build"
-cmake --build "$V/host-build" -j2
+```bash
+mkdir -p build
+V=$(mktemp -d "$PWD/build/minios-XXXXXX")
+export V MINIOS="${MINIOS:-$HOME/minios-m}"
+export SNAP="$V/snapshot" TMPDIR="$V/tmp" XDG_CACHE_HOME="$V/cache"
+mkdir -p "$SNAP/SelfHost" "$TMPDIR" "$XDG_CACHE_HOME"
+cp -R SelfHost/{Compiler,Bootstrap,Runtime,Main.krt} "$SNAP/SelfHost/"
+cmake -S . -B "$V/host-build" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$V/host-build" --target KrtC ArkLink -j2
+export KAIROTE_ROOT="$PWD" KRTC="$V/host-build/Re.KrtC/KrtC"
+export SELFHOST_COMPILER="$V/target/host-native" ARKLINK="$V/host-build/ArkLink/ArkLink"
 python3 Test/SelfHost/build_minios_target.py \
-  --seed "$V/host-build/Re.KrtC/KrtC" --linker "$V/host-build/ArkLink/ArkLink" \
-  --source-root "$SNAP" --work "$V/target"
+  --seed "$KRTC" --linker "$ARKLINK" --source-root "$SNAP" \
+  --guest-source-root /home/krt --work "$V/target"
 MINIOS_SDK_BUILD="$V/sdk" bash ArkLink/build_minios.sh "$V/guest/ArkLink"
-# Existing MiniOS configuration knob, independent BUILD: no default images written.
-# Self-bootstrap publishes ~9 MiB files and needs more than its default 8 MiB heap.
-make -C "$MINIOS" BUILD="$V/kernel" CXX='g++ -DMINIOS_KHEAP_MIB=128' "$V/kernel/minios.elf"
-export KAIROTE_ROOT="$PWD"
-export KRTC="$V/host-build/Re.KrtC/KrtC"
-export SELFHOST_COMPILER="$V/target/host-native"
-export ARKLINK="$V/host-build/ArkLink/ArkLink"
+make -C "$MINIOS" -j2 BUILD="$V/kernel" CXX='g++ -DMINIOS_KHEAP_MIB=128' "$V/kernel/minios.elf"
 python3 -m unittest -v Test.SelfHost.test_minios_target Test.SelfHost.test_minios_stage0
 ```
 
-The builder records seed/source/artifact hashes and exact commands. C Stage0's
-joined seed input is only a bootstrap input; Linux-native and MiniOS-native
-compilation use the unchanged individual source modules. **Build success alone
-is not a guest or self-bootstrap pass.** Run the actual no-disk guest gates:
+The builder records tool hashes, source hashes and exact commands. Only the C seed takes
+the concatenated input. Each native compiler consumes the original individual modules.
+Run all three guest checks in new work directories. The commands below use software
+emulation. Hosts with KVM can use `--accel kvm` instead.
 
-```sh
-# Common options for each fresh acceptance work directory (Bash array).
+```bash
 COMMON=(--kernel "$V/kernel/minios.elf" --mkinitrd "$MINIOS/tools/mkinitrd.py"
-  --arklink "$V/guest/ArkLink" --minios "$MINIOS" --sdk-build "$V/sdk")
+  --arklink "$V/guest/ArkLink" --minios "$MINIOS" --sdk-build "$V/sdk"
+  --memory 4G --accel tcg --timeout 1800)
 python3 Test/SelfHost/run_minios_acceptance.py "${COMMON[@]}" --mode smoke \
   --krtc "$V/target/krtc" --work "$V/smoke"
 python3 Test/SelfHost/run_minios_acceptance.py "${COMMON[@]}" --mode bootstrap \
-  --krtc "$V/target/krtc" --source-root "$SNAP" --stage2-kro "$V/target/minios.kro" \
-  --work "$V/bootstrap"
-"$SELFHOST_COMPILER" --platform minios-x64 --linker "$ARKLINK" \
+  --krtc "$V/target/krtc" --source-root "$SNAP" --guest-source-root /home/krt \
+  --stage2-kro "$V/target/minios.kro" --work "$V/bootstrap"
+"$SELFHOST_COMPILER" --platform minios-x64 --linker "$ARKLINK" -I libs \
   Test/SelfHost/minios/runtime.krt -o "$V/runtime"
 python3 Test/SelfHost/run_minios_acceptance.py "${COMMON[@]}" --mode runtime \
   --krtc "$V/runtime" --work "$V/runtime-test"
 ```
 
-The runner attaches **no disk drives**, uses a serial-only private VM, writes a
-PID/log/result manifest, checks immutable inputs, bounds runtime and reaps its
-own VM. KVM is default; use `--accel tcg --timeout 1800` if needed. It checks QEMU's
-debug-exit encoding as well as required serial markers, not just the shell exit.
-Bootstrap copies the packed sources to the identical absolute RAM paths before
-compiling. Full KRO **and ELF** bytes must match stage2→3 and stage3→4. Unknown
-name, type mismatch and syntax-error diagnostics must have the same nonzero exit
-and complete nonempty diagnostic bytes across all three generations.
-Smoke checks guest version, direct and compiler-launched linking, output 42,
-real file IO, argv boundaries and bad input. Runtime additionally verifies
-formatted string ownership, fork/exec argv and MAP_FIXED / true file-backed
-MAP_SHARED visibility across fork, plus unsupported/error boundaries.
+Each QEMU run uses serial output with no attached disks or network. Each `result.json`
+records the input hashes, QEMU debug-exit result and required serial markers.
 
-Host regressions are the normal `Bootstrap.NATIVE_DRIVER_MODULES` suite with the
-explicit environment above, plus `Test/StandardLibrary` (four optimization levels;
-set `KRT_STDLIB_LINKER="$ARKLINK"` for its native compiler). The full-compiler
-single-translation-unit backend fixture has a bounded 180-second compile deadline;
-its runtime, invalid IR, ABI and byte-behavior assertions are unchanged.
+- Smoke tests cover the guest compiler, explicit and default linking, file I/O,
+  both entry conventions, 512 arguments and rejection of invalid source.
+- Bootstrap requires identical KRO and ELF bytes for stages 2, 3 and 4.
+  All three compilers must emit identical nonempty diagnostics on unknown names,
+  type mismatches and syntax errors.
+- Runtime tests verify string formatting, fork/exec arguments, fixed mappings and
+  visibility of shared file mappings across fork.
 
-## Capability limits
+Guest RAMFS contents disappear on shutdown. Paths have at most eight components of
+31 bytes each, with no whitespace. These limits do not apply to the host build directory
+when a short guest source root is used. RAMFS lacks chmod and readlink.
 
-- `/home` and compilation temporaries are RAM-backed and lost at shutdown.
-- RAMFS filenames cannot contain spaces and components are at most 31 bytes.
-  **Argument strings** may contain spaces, be empty, or contain UTF-8.
-- RAMFS lacks chmod/readlink; publication preserves native RAM permissions.
-  Unsupported services return errors. Missing POSIX metadata is not a real mtime.
-- The native compiler/linker run in MiniOS; Python is used only on the host to
-  build/package/launch the test fixture, not to compile inside the guest.
-- This target does not add drivers, persistence, GUI/IME features or fix the
-  separate MiniOS shutdown-dialog host test. Linux execution is regressed;
-  Windows guest execution is not certified by these tests.
+## Historical controls at 81447f6
 
-## Legacy C Stage0 standard-library control (not green)
+The following baseline predates the removal of the VM and the current native test suite.
+See the [native compiler guide](NativeCompiler.md) for current verification commands.
+
+### C Stage0 standard-library control
 
 An additional probe runs the 59 standard-library tests directly through C
 Stage0, rather than through the native compiler they normally validate. It has
@@ -127,7 +104,7 @@ Stage0 class-reference, target-query, pointer rejection and scalar-width probes
 are separate executable tests. Keep the C control logs when assessing release
 readiness; a zero-new-regression comparison is not a zero-failure certificate.
 
-## Host VM lifecycle baseline comparison
+### Host VM lifecycle baseline comparison
 
 The final host suite ran 463 test methods, with two failing VM subcases of the
 same 25,000-iteration generator lifecycle test (O0/O2): DONE was not received

@@ -100,6 +100,7 @@ void ast_destroy_node(ASTNode* node) {
             node->data.static_function_decl.parameter_is_params, node->data.static_function_decl.body);
         break;
     case AST_VARIABLE_DECLARATION:
+    case AST_STATIC_VARIABLE_DECLARATION:
         if (node->data.variable_decl.name) {
             KRT_FREE(node->data.variable_decl.name);
         }
@@ -111,14 +112,6 @@ void ast_destroy_node(ASTNode* node) {
         }
         if (node->data.variable_decl.template_instantiation_type) {
             KRT_FREE(node->data.variable_decl.template_instantiation_type);
-        }
-        break;
-    case AST_STATIC_VARIABLE_DECLARATION:
-        if (node->data.static_variable_decl.name) {
-            KRT_FREE(node->data.static_variable_decl.name);
-        }
-        if (node->data.static_variable_decl.value) {
-            ast_destroy_node(node->data.static_variable_decl.value);
         }
         break;
     case AST_ASSIGNMENT:

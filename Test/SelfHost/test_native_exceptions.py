@@ -65,8 +65,7 @@ int32 main(){int32 n=0;if(value(ref n)!=41 || n!=9){return 1;}try{try{throw "old
 ''')
 
     def test_standard_exception_message_code_and_cleanup(self):
-        library=(Path(__file__).resolve().parents[2]/'libs/System/Exception.krt').read_text()
-        self.check('standard-exception', library+'''
+        self.check('standard-exception', '''
 using System.Exception;
 void fail(){throw new Exception("disk full",28);}
 int32 main(){int32 caught=0;try{fail();}catch(Exception error){
