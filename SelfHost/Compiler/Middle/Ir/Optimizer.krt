@@ -373,9 +373,196 @@ bool KrtSsaRemoveDeadValues(KrtSsaModule ssa) {
     delete live; delete queue; return true;
 }
 
+// Rebuild use counts after an in-place SSA rewrite.  Optimizations keep value
+// ids stable because the backend and phi predecessor table refer to them by
+// id; dead values are represented as Nop rather than being compacted.
+bool KrtSsaRecomputeUses(KrtSsaModule ssa) {
+    if (ssa == null || ssa.uses == null) { return false; }
+    int32 value = 0;
+    while (value < ssa.count) { ssa.uses[value] = 0; value = value + 1; }
+    value = 0;
+    while (value < ssa.count) {
+        int32 operand = 0; int32 start = ssa.operand_starts[value];
+        while (operand < ssa.operand_counts[value]) {
+            int32 incoming = ssa.operands[start+operand];
+            if (incoming < 0 || incoming >= ssa.count) { return false; }
+            ssa.uses[incoming] = ssa.uses[incoming] + 1; operand = operand + 1;
+        }
+        value = value + 1;
+    }
+    return true;
+}
+
+int32 KrtSsaResolveAlias(int32[] alias, int32 value) {
+    int32 current = value;
+    while (alias[current] != current) { current = alias[current]; }
+    int32 walk = value;
+    while (alias[walk] != current) { int32 next = alias[walk]; alias[walk] = current; walk = next; }
+    return current;
+}
+
+bool KrtSsaApplyAliases(KrtSsaModule ssa, int32[] alias, bool changed) {
+    if (!changed) { return true; }
+    int32 value = 0;
+    while (value < ssa.count) {
+        if (alias[value] != value) {
+            ssa.ops[value] = 0; ssa.args[value] = 0; ssa.extra[value] = 0;
+            ssa.results[value] = false; ssa.operand_counts[value] = 0;
+            ssa.types[value] = 0; ssa.widths[value] = 0;
+            ssa.semantic_types[value] = 0; ssa.semantic_widths[value] = 0;
+        } else {
+            int32 operand = 0; int32 start = ssa.operand_starts[value];
+            while (operand < ssa.operand_counts[value]) {
+                int32 incoming = ssa.operands[start+operand];
+                if (incoming >= 0 && incoming < ssa.count && alias[incoming] != incoming) {
+                    ssa.operands[start+operand] = KrtSsaResolveAlias(alias,incoming);
+                }
+                operand = operand + 1;
+            }
+        }
+        value = value + 1;
+    }
+    return KrtSsaRecomputeUses(ssa);
+}
+
+bool KrtSsaSetIntegerConstant(KrtSsaModule ssa, int32 value, int64 literal) {
+    if (ssa == null || value < 0 || value >= ssa.count || !ssa.results[value]) { return false; }
+    // Do not rewrite reference, float, aggregate, or wide values through the
+    // narrow integer constant path.  Their representation is not interchangeable.
+    if (ssa.types[value] != 1 || ssa.widths[value] == 0) { return false; }
+    ssa.ops[value] = 1; ssa.args[value] = literal; ssa.extra[value] = 0;
+    ssa.operand_counts[value] = 0; return true;
+}
+
+bool KrtSsaSameBlockEarlier(KrtSsaModule ssa, int32 definition, int32 use) {
+    return definition >= 0 && use >= 0 && definition < use && ssa.value_blocks[definition] == ssa.value_blocks[use];
+}
+
+bool KrtSsaAlgebraicSimplify(KrtSsaModule ssa) {
+    if (ssa == null) { return false; }
+    int32[] alias = new int32[ssa.count];
+    int32 init = 0;
+    while (init < ssa.count) { alias[init] = init; init = init + 1; }
+    bool aliased = false; bool folded = false;
+    int32 value = 0;
+    while (value < ssa.count) {
+        int32 op = ssa.ops[value]; int32 count = ssa.operand_counts[value];
+        if (ssa.results[value] && ssa.types[value] == 1 && count == 2 &&
+            (op >= 4 && op <= 13) && ssa.widths[value] != 0) {
+            int32 left = KrtSsaResolveAlias(alias,ssa.operands[ssa.operand_starts[value]]);
+            int32 right = KrtSsaResolveAlias(alias,ssa.operands[ssa.operand_starts[value]+1]);
+            bool left_constant = ssa.ops[left] == 1; bool right_constant = ssa.ops[right] == 1;
+            int64 constant = 0; int32 other = -1; bool rewrite_constant = false; int64 replacement = 0;
+            if (right_constant) { constant = ssa.args[right]; other = left; }
+            else if (left_constant) { constant = ssa.args[left]; other = right; }
+            if (right_constant && op == 4 && constant == 0) { rewrite_constant = false; }
+            else if (right_constant && op == 5 && constant == 0) { rewrite_constant = false; }
+            else if (right_constant && op == 6 && constant == 0) { rewrite_constant = true; replacement = 0; }
+            else if (right_constant && op == 6 && constant == 1) { rewrite_constant = false; }
+            else if (right_constant && op == 7 && constant == 1) { rewrite_constant = false; }
+            else if (right_constant && op == 8 && constant == 1) { rewrite_constant = true; replacement = 0; }
+            else if (right_constant && op == 9 && constant == 0) { rewrite_constant = true; replacement = 0; }
+            else if (right_constant && op == 9 && constant == -1) { rewrite_constant = false; }
+            else if (right_constant && op == 10 && constant == 0) { rewrite_constant = false; }
+            else if (right_constant && op == 11 && constant == 0) { rewrite_constant = false; }
+            else if (right_constant && (op == 12 || op == 13) && constant == 0) { rewrite_constant = false; }
+            else if (left_constant && op == 4 && constant == 0) { rewrite_constant = false; other = right; }
+            else if (left_constant && op == 6 && constant == 0) { rewrite_constant = true; replacement = 0; }
+            else if (left_constant && op == 6 && constant == 1) { rewrite_constant = false; other = right; }
+            else if (left_constant && op == 9 && constant == 0) { rewrite_constant = true; replacement = 0; }
+            else if (left_constant && op == 10 && constant == 0) { rewrite_constant = false; other = right; }
+            else if (left_constant && op == 11 && constant == 0) { rewrite_constant = false; other = right; }
+            else { value = value + 1; continue; }
+            if (rewrite_constant) {
+                if (!KrtSsaSetIntegerConstant(ssa,value,replacement)) { delete alias; return false; }
+                folded = true;
+            } else if (other >= 0 && KrtSsaSameBlockEarlier(ssa,other,value)) {
+                alias[value] = other; aliased = true;
+            }
+        } else if (ssa.results[value] && ssa.types[value] == 1 && op == 16 && count == 2) {
+            int32 left = KrtSsaResolveAlias(alias,ssa.operands[ssa.operand_starts[value]]);
+            int32 right = KrtSsaResolveAlias(alias,ssa.operands[ssa.operand_starts[value]+1]);
+            if (left == right && KrtSsaSameBlockEarlier(ssa,left,value)) {
+                int64 relation = ssa.args[value]; int64 result = 0;
+                if (relation == 61 || relation == 102 || relation == 103) { result = 1; }
+                if (relation == 101 || relation == 60 || relation == 62) { result = 0; }
+                if (!KrtSsaSetIntegerConstant(ssa,value,result)) { delete alias; return false; }
+                folded = true;
+            }
+        }
+        value = value + 1;
+    }
+    bool ok = aliased ? KrtSsaApplyAliases(ssa,alias,true) : (folded ? KrtSsaRecomputeUses(ssa) : true);
+    delete alias; return ok;
+}
+
+bool KrtSsaCommonSubexpressions(KrtSsaModule ssa) {
+    if (ssa == null) { return false; }
+    int32[] alias = new int32[ssa.count];
+    int32 init = 0;
+    while (init < ssa.count) { alias[init] = init; init = init + 1; }
+    bool aliased = false;
+    int32 value = 0;
+    while (value < ssa.count) {
+        int32 op = ssa.ops[value];
+        // Same-block CSE scans only the current basic block [block_start, value),
+        // keeping the pass linear in module size and preserving dominance.
+        if (ssa.results[value] && op >= 4 && op <= 16 && op != 14 && op != 15 && ssa.operand_counts[value] <= 2) {
+            int32 block_start = ssa.block_starts[ssa.value_blocks[value]];
+            int32 candidate = block_start; bool found = false;
+            while (candidate < value && !found) {
+                if (alias[candidate] == candidate && ssa.results[candidate] && ssa.ops[candidate] == op &&
+                    ssa.args[candidate] == ssa.args[value] && ssa.extra[candidate] == ssa.extra[value] &&
+                    ssa.types[candidate] == ssa.types[value] && ssa.widths[candidate] == ssa.widths[value] &&
+                    ssa.operand_counts[candidate] == ssa.operand_counts[value]) {
+                    int32 operand = 0; found = true;
+                    while (operand < ssa.operand_counts[value]) {
+                        int32 a = KrtSsaResolveAlias(alias,ssa.operands[ssa.operand_starts[candidate]+operand]);
+                        int32 b = KrtSsaResolveAlias(alias,ssa.operands[ssa.operand_starts[value]+operand]);
+                        if (a != b) { found = false; break; }
+                        operand = operand + 1;
+                    }
+                    if (found) { alias[value] = candidate; aliased = true; }
+                }
+                candidate = candidate + 1;
+            }
+        }
+        value = value + 1;
+    }
+    bool ok = KrtSsaApplyAliases(ssa,alias,aliased);
+    delete alias; return ok;
+}
+
+bool KrtSsaSimplifyConstantBranches(KrtSsaModule ssa) {
+    if (ssa == null) { return false; }
+    int32 value = 0;
+    while (value < ssa.count) {
+        if (ssa.ops[value] == 18 && ssa.operand_counts[value] == 1) {
+            int32 condition = ssa.operands[ssa.operand_starts[value]];
+            if (ssa.ops[condition] == 1) {
+                int64 target = ssa.args[condition] != 0 ? ssa.args[value] : ssa.extra[value];
+                ssa.ops[value] = 17; ssa.args[value] = target; ssa.extra[value] = 0; ssa.operand_counts[value] = 0;
+            }
+        }
+        value = value + 1;
+    }
+    return KrtSsaRecomputeUses(ssa);
+}
+
+// A value-moving LICM pass would require renumbering block ranges and phi
+// predecessor offsets.  Keep the pass conservative for now: simplify constant
+// branches and leave side-effecting loop bodies in place.  This preserves the
+// SSA dominance contract while still exposing loop exits to dead-value removal.
+bool KrtSsaLoopInvariantCleanup(KrtSsaModule ssa) {
+    return KrtSsaSimplifyConstantBranches(ssa);
+}
+
 bool KrtSsaOptimize(KrtSsaModule ssa, int32 level) {
     if (level < 0 || level > 3 || !KrtSsaValidate(ssa)) { return false; }
+    if (level == 0) { return true; }
     if (level >= 1 && !KrtSsaFoldConstants(ssa)) { return false; }
-    if (level >= 2 && !KrtSsaRemoveDeadValues(ssa)) { return false; }
+    if (level >= 1 && !KrtSsaAlgebraicSimplify(ssa)) { return false; }
+    if (level >= 2 && (!KrtSsaCommonSubexpressions(ssa) || !KrtSsaLoopInvariantCleanup(ssa) || !KrtSsaRemoveDeadValues(ssa))) { return false; }
+    if (level >= 3 && (!KrtSsaCommonSubexpressions(ssa) || !KrtSsaAlgebraicSimplify(ssa))) { return false; }
     return KrtSsaValidate(ssa);
 }

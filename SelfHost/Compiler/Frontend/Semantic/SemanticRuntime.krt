@@ -195,15 +195,27 @@ bool KrtNativeAbiSignatureSupported(KrtAstNode declaration,KrtAstNode module,int
 class KrtLinkName {
     public byte[] bytes;
     public int32 length;
+    public int32 capacity;
     public bool valid;
 }
 
 KrtLinkName KrtLinkNameNew() {
-    KrtLinkName name = new KrtLinkName(); name.bytes = new byte[8192]; name.valid = true; return name;
+    KrtLinkName name = new KrtLinkName();
+    name.capacity = 112; name.length = 0; name.bytes = new byte[112]; name.valid = true;
+    return name;
 }
 void KrtLinkByte(KrtLinkName name, int32 value) {
     if (name.length >= 8191 || value < 0 || value > 255) { name.valid = false; return; }
-    byte[] bytes = name.bytes; bytes[name.length] = (byte)value; name.length = name.length + 1;
+    byte[] bytes = name.bytes;
+    // The C seed and the native compiler must agree without consulting an array header.
+    if (name.length >= name.capacity) {
+        int32 size = name.capacity * 2; if (size > 8192) { size = 8192; }
+        byte[] expanded = new byte[size]; if (expanded == null) { name.valid = false; return; }
+        int32 index = 0;
+        while (index < name.length) { expanded[index] = bytes[index]; index = index + 1; }
+        name.capacity = size; name.bytes = expanded; delete bytes; bytes = expanded;
+    }
+    bytes[name.length] = (byte)value; name.length = name.length + 1;
 }
 void KrtLinkText(KrtLinkName name, string value) {
     unsafe(using krt.mem;) { byte* text = (byte*)(int64)value; int32 index = 0;

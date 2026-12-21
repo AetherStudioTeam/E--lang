@@ -1062,49 +1062,198 @@ bool KrtNativeBindGlobal(KrtAstNode node, KrtAstNode declaration, KrtNativeBindi
     return true;
 }
 
+// Incremental type/global simple-name indexes. Lookup still applies the full
+// declaration matcher and file/scope priority to each candidate, so aliases,
+// qualified names, and access semantics stay unchanged.
+uint64 KrtNativeNameIndexHash(int64 source, int64 start, int64 length) {
+    uint64 hash = 14695981039346656037; int64 index = 0;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)source;
+        while (index < length) {
+            hash = (hash ^ (uint64)bytes[start + index]) * 1099511628211;
+            index = index + 1;
+        }
+    }
+    return hash;
+}
+int32 KrtNativeNameIndexSlot(KrtNativeNameIndex index, int64 source, int64 start, int64 length, uint64 hash) {
+    int32 slot = (int32)(hash & (uint64)(index.capacity - 1)); int32 probes = 0;
+    while (probes < index.capacity) {
+        KrtNativeNameBucket bucket = index.buckets[slot];
+        if (bucket == null || (bucket.hash == hash && KrtSemanticSameName(source,start,length,bucket.name_start,bucket.name_length))) { return slot; }
+        slot = (slot + 1) & (index.capacity - 1); probes = probes + 1;
+    }
+    return -1;
+}
+bool KrtNativeNameIndexGrow(KrtNativeNameIndex index) {
+    int32 previous = index.capacity; int32 capacity = previous == 0 ? 256 : previous * 2;
+    if (capacity > 65536) { index.ok = false; return false; }
+    KrtNativeNameBucket[] expanded = new KrtNativeNameBucket[capacity];
+    if (expanded == null) { index.ok = false; return false; }
+    KrtNativeNameBucket[] old = index.buckets; int32 item = 0;
+    while (item < previous) {
+        KrtNativeNameBucket bucket = old[item];
+        if (bucket != null) {
+            int32 slot = (int32)(bucket.hash & (uint64)(capacity - 1));
+            while (expanded[slot] != null) { slot = (slot + 1) & (capacity - 1); }
+            expanded[slot] = bucket;
+        }
+        item = item + 1;
+    }
+    index.capacity = capacity; index.buckets = expanded;
+    if (previous != 0) { delete old; }
+    return true;
+}
+bool KrtNativeNameIndexAppend(KrtNativeNameIndex index, KrtAstNode declaration, int64 source) {
+    uint64 hash = KrtNativeNameIndexHash(source,declaration.name_start,declaration.name_length);
+    int32 slot = KrtNativeNameIndexSlot(index,source,declaration.name_start,declaration.name_length,hash);
+    if (slot < 0) { index.ok = false; return false; }
+    KrtNativeNameBucket bucket = index.buckets[slot];
+    if (bucket == null) {
+        if ((index.name_count + 1) * 2 >= index.capacity) {
+            if (!KrtNativeNameIndexGrow(index)) { return false; }
+            slot = KrtNativeNameIndexSlot(index,source,declaration.name_start,declaration.name_length,hash);
+            if (slot < 0) { index.ok = false; return false; }
+        }
+        bucket = new KrtNativeNameBucket();
+        if (bucket == null) { index.ok = false; return false; }
+        bucket.hash = hash; bucket.name_start = declaration.name_start; bucket.name_length = declaration.name_length;
+        index.buckets[slot] = bucket; index.name_count = index.name_count + 1;
+    }
+    KrtNativeNameEntry entry = new KrtNativeNameEntry();
+    if (entry == null) { index.ok = false; return false; }
+    entry.declaration = declaration;
+    if (bucket.last == null) { bucket.first = entry; } else { bucket.last.next = entry; }
+    bucket.last = entry; return true;
+}
+bool KrtNativeNameIndexSynchronize(KrtAstNode module, int64 source, bool types) {
+    KrtNativeNameIndex index = types ? module.native_type_name_index : module.native_global_name_index;
+    if (index == null) {
+        index = new KrtNativeNameIndex();
+        if (index == null) { return false; }
+        index.ok = true;
+        if (!KrtNativeNameIndexGrow(index)) { return false; }
+        if (types) { module.native_type_name_index = index; } else { module.native_global_name_index = index; }
+    }
+    if (!index.ok) { return false; }
+    KrtAstNode declaration = index.last_indexed == null ? (types ? module.declarations : module.body) : index.last_indexed.next;
+    while (declaration != null) {
+        if (!KrtNativeNameIndexAppend(index,declaration,source)) { return false; }
+        index.last_indexed = declaration; declaration = declaration.next;
+    }
+    return true;
+}
+bool KrtNativeNameIndexSimpleSpan(int64 source, int64 start, int64 length) {
+    if (length <= 0) { return false; }
+    unsafe(using krt.mem;) {
+        byte* text = (byte*)source; int64 index = 0;
+        while (index < length) {
+            byte value = text[start + index];
+            if (value <= 32 || value == 46 || value == 47) { return false; }
+            index = index + 1;
+        }
+    }
+    return true;
+}
+KrtNativeNameEntry KrtNativeNameIndexCandidates(KrtAstNode module, int64 source, int64 start, int64 length, bool types) {
+    if (!KrtNativeNameIndexSynchronize(module,source,types)) { return null; }
+    KrtNativeNameIndex index = types ? module.native_type_name_index : module.native_global_name_index;
+    if (index == null || !index.ok) { return null; }
+    uint64 hash = KrtNativeNameIndexHash(source,start,length);
+    int32 slot = KrtNativeNameIndexSlot(index,source,start,length,hash);
+    if (slot < 0 || index.buckets[slot] == null) { return null; }
+    return index.buckets[slot].first;
+}
+void KrtNativeNameIndexRelease(KrtNativeNameIndex index) {
+    if (index == null) { return; }
+    int32 slot = 0;
+    while (slot < index.capacity) {
+        KrtNativeNameBucket bucket = index.buckets[slot];
+        if (bucket != null) {
+            KrtNativeNameEntry entry = bucket.first;
+            while (entry != null) { KrtNativeNameEntry next = entry.next; delete entry; entry = next; }
+            delete bucket;
+        }
+        slot = slot + 1;
+    }
+    delete index.buckets; delete index;
+}
+
 KrtAstNode KrtNativeFindGlobal(KrtNativeBinding binding, int64 start, int64 length) {
     KrtAstNode scope = binding.unit.native_scope; KrtAstNode hidden = null;
+    bool simple = KrtNativeNameIndexSimpleSpan(binding.source,start,length);
     while (true) {
-        KrtAstNode declaration = binding.module.body; KrtAstNode chosen = null; int32 best = 0;
-        while (declaration != null) {
-            if (KrtDeclarationMatches(declaration, scope, binding.source, start, length)) {
-                int32 priority = KrtNativeNameFilePriority(declaration,binding.unit.start);
-                if (priority > best) { chosen = declaration; best = priority; }
-                if (priority == 0 && hidden == null) { hidden = declaration; }
+        KrtAstNode chosen = null; int32 best = 0;
+        KrtNativeNameEntry indexed = simple ? KrtNativeNameIndexCandidates(binding.module,binding.source,start,length,false) : null;
+        bool use_index = simple && binding.module.native_global_name_index != null && binding.module.native_global_name_index.ok;
+        if (use_index) {
+            while (indexed != null) {
+                KrtAstNode declaration = indexed.declaration;
+                if (KrtDeclarationMatches(declaration, scope, binding.source, start, length)) {
+                    int32 priority = KrtNativeNameFilePriority(declaration,binding.unit.start);
+                    if (priority > best) { chosen = declaration; best = priority; }
+                    if (priority == 0 && hidden == null) { hidden = declaration; }
+                }
+                indexed = indexed.next;
             }
-            declaration = declaration.next;
+        } else {
+            KrtAstNode declaration = binding.module.body;
+            while (declaration != null) {
+                if (KrtDeclarationMatches(declaration, scope, binding.source, start, length)) {
+                    int32 priority = KrtNativeNameFilePriority(declaration,binding.unit.start);
+                    if (priority > best) { chosen = declaration; best = priority; }
+                    if (priority == 0 && hidden == null) { hidden = declaration; }
+                }
+                declaration = declaration.next;
+            }
         }
         if (chosen != null) { return chosen; }
         if (scope == null) { break; }
         scope = scope.left;
     }
-    scope = binding.unit.native_scope;
-    KrtAstNode found = null; KrtAstNode declaration = binding.module.body; int32 best = 0;
-    while (declaration != null) {
-        bool visible = KrtNativeVisibleUsingName(declaration, scope, binding.using_scope, binding.source, start, length);
-        KrtUsingScope frame = binding.using_scope;
-        while (frame != null) {
-            KrtAstNode imported = frame.imports;
-            while (imported != null) {
-                if (KrtNativeUsingMatches(declaration, imported, binding.source, start, length)) {
-                    visible = true;
-                }
-                imported = imported.next;
+    if (binding.using_scope == null) { return hidden; }
+    scope = binding.unit.native_scope; KrtAstNode found = null; int32 best = 0;
+    KrtNativeNameEntry indexed = simple ? KrtNativeNameIndexCandidates(binding.module,binding.source,start,length,false) : null;
+    bool use_index = simple && binding.module.native_global_name_index != null && binding.module.native_global_name_index.ok;
+    if (use_index) {
+        while (indexed != null) {
+            KrtAstNode declaration = indexed.declaration; bool visible = KrtNativeVisibleUsingName(declaration, scope, binding.using_scope, binding.source, start, length);
+            KrtUsingScope frame = binding.using_scope;
+            while (frame != null) {
+                KrtAstNode imported = frame.imports;
+                while (imported != null) { if (KrtNativeUsingMatches(declaration, imported, binding.source, start, length)) { visible = true; } imported = imported.next; }
+                frame = frame.parent;
             }
-            frame = frame.parent;
+            if (visible) {
+                int32 priority = KrtNativeNameFilePriority(declaration,binding.unit.start);
+                if (priority == 0) { if (hidden == null) { hidden = declaration; } }
+                else if (priority > best) { found = declaration; best = priority; }
+                else if (priority == best && found != null && found != declaration) { return null; }
+            }
+            indexed = indexed.next;
         }
-        if (visible) {
-            int32 priority = KrtNativeNameFilePriority(declaration,binding.unit.start);
-            if (priority == 0) { if (hidden == null) { hidden = declaration; } }
-            else if (priority > best) { found = declaration; best = priority; }
-            else if (priority == best && found != null && found != declaration) { return null; }
+    } else {
+        KrtAstNode declaration = binding.module.body;
+        while (declaration != null) {
+            bool visible = KrtNativeVisibleUsingName(declaration, scope, binding.using_scope, binding.source, start, length);
+            KrtUsingScope frame = binding.using_scope;
+            while (frame != null) {
+                KrtAstNode imported = frame.imports;
+                while (imported != null) { if (KrtNativeUsingMatches(declaration, imported, binding.source, start, length)) { visible = true; } imported = imported.next; }
+                frame = frame.parent;
+            }
+            if (visible) {
+                int32 priority = KrtNativeNameFilePriority(declaration,binding.unit.start);
+                if (priority == 0) { if (hidden == null) { hidden = declaration; } }
+                else if (priority > best) { found = declaration; best = priority; }
+                else if (priority == best && found != null && found != declaration) { return null; }
+            }
+            declaration = declaration.next;
         }
-        declaration = declaration.next;
     }
     if (found != null) { return found; }
     return hidden;
 }
-
 KrtAstNode KrtNativeFindGlobalExpression(KrtAstNode node, KrtNativeBinding binding) {
     if (node.kind == KrtAstKind.Identifier) { return KrtNativeFindGlobal(binding, node.start, node.length); }
     if (node.kind != KrtAstKind.Member) { return null; }

@@ -1051,6 +1051,8 @@ void KrtNativeClosureProbeCopyNode(KrtAstNode target,KrtAstNode original) {
     target.native_closure_probe_state = original.native_closure_probe_state;
     target.native_inheritance_stack = original.native_inheritance_stack;
     target.native_function_index = original.native_function_index;
+    target.native_type_name_index = original.native_type_name_index;
+    target.native_global_name_index = original.native_global_name_index;
     target.native_signature_cache = original.native_signature_cache;
     target.native_context = original.native_context;
     target.native_generic_parameters = original.native_generic_parameters;
@@ -1188,10 +1190,12 @@ KrtNativeClosureProbeState KrtNativeClosureProbeBegin(KrtAstNode module) {
     state.child_count = module.child_count; state.native_locals = module.native_locals;
     state.native_error = module.native_error; state.constraint_depth = module.native_constraint_depth;
     state.registry = module.native_generic_registry; state.function_index = module.native_function_index;
+    state.type_name_index = module.native_type_name_index; state.global_name_index = module.native_global_name_index;
     state.global_state = module.native_globals; state.inheritance_stack = module.native_inheritance_stack;
     state.diagnostics = KrtCurrentDiagnostics; state.error_code = KrtDriverLastErrorCode;
     module.native_generic_registry = KrtNativeClosureProbeRegistry(state.registry);
     module.native_function_index = null;
+    module.native_type_name_index = null; module.native_global_name_index = null;
     module.native_globals = KrtNativeClosureProbeGlobals(state.global_state);
     module.native_inheritance_stack = KrtNativeClosureProbeInheritance(state.inheritance_stack);
     KrtCurrentDiagnostics = new KrtCompilerDiagnostics();
@@ -1214,6 +1218,7 @@ void KrtNativeClosureProbeEnd(KrtAstNode module,KrtNativeClosureProbeState state
     module.child_count = state.child_count; module.native_locals = state.native_locals;
     module.native_error = state.native_error; module.native_constraint_depth = state.constraint_depth;
     KrtNativeFunctionIndexInvalidate(module); module.native_function_index = state.function_index;
+    module.native_type_name_index = state.type_name_index; module.native_global_name_index = state.global_name_index;
     KrtGenericRegistry registry = module.native_generic_registry;
     if (registry != null) { delete registry.declarations; delete registry.arguments; delete registry.instances; delete registry.states; delete registry; }
     module.native_generic_registry = state.registry;

@@ -29,9 +29,10 @@ static bool trivial_leaf_value(KROCodegenContext* ctx, KrtIRFunction* func, KrtI
         return false;
     }
     KrtIRInst* inst = block->first_inst;
-    bool transfer =
-        inst && (inst->opcode == KRT_IR_CAST ||
-                 (ctx->optimization_level >= 3 && (inst->opcode == KRT_IR_COPY || inst->opcode == KRT_IR_IMM)));
+    bool literal = inst && inst->operand_count > 0 && inst->operands[0].type == KRT_IR_VALUE_INTEGER;
+    bool transfer = inst && (inst->opcode == KRT_IR_CAST ||
+                             ((ctx->optimization_level >= 3 || (ctx->optimization_level >= 2 && literal)) &&
+                              (inst->opcode == KRT_IR_COPY || inst->opcode == KRT_IR_IMM)));
     if (transfer && inst->operand_count >= 1 && inst->result.type == KRT_IR_VALUE_TEMP && inst->next &&
         inst->next->opcode == KRT_IR_RETURN && inst->next->operand_count == 1) {
         KrtIRValue returned = inst->next->operands[0];
@@ -51,7 +52,7 @@ static bool trivial_leaf_value(KROCodegenContext* ctx, KrtIRFunction* func, KrtI
         if (value->value_type != inst->result.value_type) {
             int from = KrtTokenIntegerBits(value->value_type);
             int to = KrtTokenIntegerBits(inst->result.value_type);
-            if (ctx->optimization_level < 3 || value->type != KRT_IR_VALUE_INTEGER || !from || !to) {
+            if (ctx->optimization_level < 2 || value->type != KRT_IR_VALUE_INTEGER || !from || !to) {
                 return false;
             }
             value->data.integer = KrtIntegerNormalize(value->data.integer, from, KrtTokenIsUnsigned(value->value_type));
@@ -109,7 +110,7 @@ static uint8_t emit_entry_compare(KROCodegenContext* ctx, KrtIRFunction* func, K
     if (width == 32 && KrtTokenIntegerBits(compare->operands[0].value_type) == 32 && source >= 0 &&
         compare->operands[1].type == KRT_IR_VALUE_INTEGER) {
         emit_imm_op32(ctx, 7, source, (uint32_t)compare->operands[1].data.integer);
-    } else if (ctx->optimization_level >= 3 && width == 64 &&
+    } else if (ctx->optimization_level >= 2 && width == 64 &&
                KrtTokenIntegerBits(compare->operands[0].value_type) == 64 && source >= 0 &&
                compare->operands[1].type == KRT_IR_VALUE_INTEGER &&
                fits_signed_imm32(scalar_integer_constant(&compare->operands[1]))) {
@@ -146,7 +147,8 @@ static KrtIRBasicBlock* emit_leaf_return_guard(KROCodegenContext* ctx, KrtIRFunc
     kro_set_code_offset(ctx->writer, end);
     /* Rotate bounded tail loops: the backedge tests the guard directly and
      * continues at the body, saving the unconditional jump through the header. */
-    if (ctx->optimization_level >= 3 && ctx->tail_site_count && ctx->tail_site_count <= 16) {
+    bool single_backedge = ctx->optimization_level == 2 && ctx->tail_site_count == 1;
+    if (single_backedge || (ctx->optimization_level >= 3 && ctx->tail_site_count && ctx->tail_site_count <= 16)) {
         ctx->rotated_tail_leaf = leaf;
     }
     return ctx->tail_site_count && !ctx->rotated_tail_leaf ? NULL : leaf;

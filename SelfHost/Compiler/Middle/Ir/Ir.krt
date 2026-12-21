@@ -1057,6 +1057,8 @@ bool KrtNativeLowerArguments(KrtAstNode arguments, KrtAstNode target, int32 extr
             if (!KrtNativeLowerExpression(argument,ast,module,source)) { return false; }
             if (!target.parameter_refs[index] && !KrtNativeConvertValue(module,argument,expected)) { return false; }
         }
+        // Unboxing can retain this descriptor for runtime metadata. Other lowering borrows it.
+        if (!KrtNativeUnboxingConversion(expected,argument)) { delete expected; }
         if (named && (argument.native_argument_slot < 0 ||
             KrtNativeEmit(module, (int32)KrtNativeOp.StoreLocal, argument.native_argument_slot, 0) < 0)) { return false; }
         position = position + 1; argument = argument.next;
@@ -3137,6 +3139,10 @@ void KrtSsaResultType(KrtSsaModule ssa, int32 value) {
 }
 
 KrtSsaModule KrtSsaBuild(KrtNativeModule module, KrtAstNode unit, int64 source) {
+    return KrtSsaBuildAtLevel(module,unit,source,0);
+}
+
+KrtSsaModule KrtSsaBuildAtLevel(KrtNativeModule module, KrtAstNode unit, int64 source, int32 level) {
     if (module == null || module.count <= 0 || module.count > 16777216 || module.function_count <= 0 || module.function_count > 16384) { return null; }
     KrtSsaModule ssa = new KrtSsaModule(); ssa.source = module; ssa.function_count = module.function_count;
     ssa.starts = new int32[module.function_count]; ssa.ends = new int32[module.function_count];
@@ -3220,6 +3226,7 @@ KrtSsaModule KrtSsaBuild(KrtNativeModule module, KrtAstNode unit, int64 source) 
         block = block+1;
     }
     function_index = 0;
+    KrtAstNode function_ast = module.function_ast;
     while (function_index < module.function_count) {
         int32 first = module.starts[function_index]; int32 last = module.count;
         if (function_index+1 < module.function_count) { last = module.starts[function_index+1]; }
@@ -3258,8 +3265,6 @@ KrtSsaModule KrtSsaBuild(KrtNativeModule module, KrtAstNode unit, int64 source) 
         int32[] final_locals = new int32[blocks*locals]; int32[] final_stack = new int32[blocks*maximum]; int32[] final_depths = new int32[blocks];
         int32[] names = new int32[locals]; int32[] stack = new int32[maximum];
         int32 entry = ssa.starts[function_index]; int32 parameter = 0;
-        KrtAstNode function_ast = module.function_ast; int32 ast_index = 0;
-        while (function_ast != null && ast_index < function_index) { function_ast = function_ast.next; ast_index = ast_index+1; }
         while (parameter < parameters) {
             int32 value = entry+parameter; ssa.ops[value] = 100; ssa.args[value] = parameter; ssa.results[value] = true; ssa.types[value] = 1; ssa.widths[value] = 8;
             if (function_ast != null && source != 0 && function_ast.parameter_type_starts != null) {
@@ -3345,21 +3350,29 @@ KrtSsaModule KrtSsaBuild(KrtNativeModule module, KrtAstNode unit, int64 source) 
         }
         delete final_locals; delete final_stack; delete final_depths; delete names; delete stack; delete escaped; delete escape_info;
         delete predecessor_heads; delete predecessor_next; delete predecessor_blocks;
+        if (function_ast != null) { function_ast = function_ast.next; }
         function_index = function_index+1;
     }
     bool changed = true; int32 rounds = 0;
     while (changed && rounds < ssa.block_count+1) {
-        changed = false; int32 value = 0;
-        while (value < ssa.count) {
-            if (ssa.ops[value] == 101 && ssa.widths[value] == 0) {
-                int32 operand = 0;
-                while (operand < ssa.operand_counts[value]) {
-                    int32 incoming = ssa.operands[ssa.operand_starts[value]+operand];
-                    if (ssa.widths[incoming] != 0) { ssa.widths[value] = ssa.widths[incoming]; ssa.types[value] = ssa.types[incoming]; changed = true; break; }
-                    operand = operand+1;
+        changed = false; block = 0;
+        while (block < ssa.block_count) {
+            int32 value = ssa.block_phis[block]; int32 limit = value+ssa.block_phi_counts[block];
+            while (value < limit) {
+                if (ssa.widths[value] == 0) {
+                    int32 at = ssa.operand_starts[value]; int32 end = at+ssa.operand_counts[value];
+                    while (at < end) {
+                        int32 incoming = ssa.operands[at];
+                        if (ssa.widths[incoming] != 0) {
+                            ssa.widths[value] = ssa.widths[incoming]; ssa.types[value] = ssa.types[incoming];
+                            changed = true; break;
+                        }
+                        at = at+1;
+                    }
                 }
+                value = value+1;
             }
-            value = value+1;
+            block = block+1;
         }
         rounds = rounds+1;
     }
@@ -3373,160 +3386,207 @@ KrtSsaModule KrtSsaBuild(KrtNativeModule module, KrtAstNode unit, int64 source) 
         value = value+1;
     }
     delete native_starts; delete native_ends; delete owners; delete native_values; delete depths; delete queue; delete leaders;
-    if (!KrtSsaValidate(ssa)) { return null; } return ssa;
+    // Optimize validates its input before any transformation and validates its
+    // output after the last pass. Never return an unvalidated graph, even at O0.
+    if (!KrtSsaOptimize(ssa,level)) { return null; } return ssa;
 }
 
-bool KrtSsaValidate(KrtSsaModule ssa) {
-    if (ssa == null || ssa.source == null || ssa.count <= 0 || ssa.block_count <= 0 || ssa.function_count != ssa.source.function_count ||
-        ssa.operand_count < 0 || ssa.operand_count > ssa.operand_capacity) { return false; }
-    int32 block = 0;
-    while (block < ssa.block_count) {
-        int32 first = ssa.block_starts[block]; int32 last = ssa.block_ends[block]; int32 function_index = ssa.block_functions[block];
-        if (first < 0 || first >= last || last > ssa.count || function_index < 0 || function_index >= ssa.function_count ||
-            first < ssa.starts[function_index] || last > ssa.ends[function_index]) { return false; }
-        int32 successor = ssa.block_left[block];
-        if (successor >= 0 && (successor >= ssa.block_count || ssa.block_functions[successor] != function_index)) { return false; }
-        successor = ssa.block_right[block];
-        if (successor >= 0 && (successor >= ssa.block_count || ssa.block_functions[successor] != function_index)) { return false; }
-        int32 phi_inputs = -1; int32 value = first;
-        while (value < last) {
-            if (ssa.value_blocks[value] != block || ssa.operand_starts[value] < 0 || ssa.operand_counts[value] < 0 ||
-                ssa.operand_starts[value]+ssa.operand_counts[value] > ssa.operand_count) { return false; }
-            if (ssa.results[value] && (ssa.types[value] <= 0 || ssa.widths[value] == 0)) { return false; }
-            int32 op = ssa.ops[value];
-            if (op == 70) {
-                if (ssa.source.function_frame_bytes == null || ssa.operand_counts[value] != 0 || !ssa.results[value]) { return false; }
-                int32 arena = ssa.source.function_frame_bytes[function_index];
-                if (arena < 0 || ssa.args[value] < 0 || ssa.extra[value] <= 0 || ssa.args[value] > arena || ssa.extra[value] > arena-ssa.args[value]) { return false; }
-            } else if (op == 71 || op == 72) {
-                int64 alignment = ssa.extra[value];
-                if (ssa.results[value] || ssa.operand_counts[value] != (op == 71 ? 2 : 1) || ssa.args[value] < 0 || ssa.args[value] > 16777216 ||
-                    alignment <= 0 || alignment > 16 || (alignment & (alignment-1)) != 0) { return false; }
-            } else if (op == 19 || op == 46) {
-                if (ssa.extra[value] < 0 || ssa.extra[value] > 129 || ssa.operand_counts[value] != ssa.extra[value]+(op == 46 ? 1 : 0)) { return false; }
-            } else if (op == 73 || op == 74) {
-                if ((op == 73 && ssa.args[value] != 0) || (op == 74 && (ssa.args[value] < 0 || ssa.args[value] >= ssa.source.runtime_type_count)) || ssa.extra[value] != 0 || ssa.operand_counts[value] != 0 || !ssa.results[value] ||
-                    ssa.types[value] != 1 || ssa.widths[value] != 64 || ssa.semantic_types == null || ssa.semantic_widths == null ||
-                    ssa.semantic_types[value] != 3 || ssa.semantic_widths[value] != 8) { return false; }
-            } else if (op == 75 || op == 76) {
-                if (ssa.args[value] != 0 || ssa.operand_counts[value] != 1 || ssa.results[value] != (op == 75) ||
-                    (op == 75 && ssa.extra[value] != 0) || (op == 76 && ssa.extra[value] != 0 && ssa.extra[value] != 1)) { return false; }
-            } else if (op == 101) {
-                if (phi_inputs < 0) {
-                    int32 first_block = ssa.function_blocks[function_index]; int32 blocks = ssa.function_block_counts[function_index];
-                    if (first_block < 0 || first_block > block || blocks <= 0 || blocks > ssa.block_count-first_block || block >= first_block+blocks) { return false; }
-                    phi_inputs = 0; int32 predecessor = first_block;
-                    while (predecessor < first_block+blocks) {
-                        // Both branch sides can name the same target. A phi
-                        // receives one value from each distinct source block.
-                        if (ssa.block_left[predecessor] == block || ssa.block_right[predecessor] == block) { phi_inputs = phi_inputs+1; }
-                        predecessor = predecessor+1;
+// Reuse one workspace across functions. A diamond, backedge or dead block never
+// needs a dense block-by-block dominator matrix.
+class KrtSsaDomWorkspace {
+    public int32[] heads; public int32[] next; public int32[] predecessors;
+    public int32[] order; public int32[] rank; public int32[] parent; public int32[] stack;
+    public int32[] begin; public int32[] end; public int32[] incoming; public int32[] seen;
+}
+
+bool KrtSsaIndexDominance(KrtSsaModule ssa, KrtSsaDomWorkspace work, int32 first, int32 blocks) {
+    int32[] heads = work.heads; int32[] next = work.next; int32[] predecessors = work.predecessors;
+    int32[] rank = work.rank; int32[] order = work.order; int32[] parent = work.parent;
+    int32[] stack = work.stack; int32[] begin = work.begin; int32[] end = work.end; int32[] incoming = work.incoming;
+    int32 limit = first+blocks; int32 node = 0;
+    while (node < blocks) {
+        heads[node] = -1; rank[node] = -1; parent[node] = -1;
+        begin[node] = 0; end[node] = 0; incoming[node] = 0; node = node+1;
+    }
+    int32 edge = 0; node = 0;
+    while (node < blocks) {
+        int32 left = ssa.block_left[first+node]; int32 right = ssa.block_right[first+node];
+        int32 side = 0;
+        while (side < 2) {
+            int32 target = side == 0 ? left : right;
+            if (target >= 0 && (side == 0 || target != left)) {
+                if (target < first || target >= limit) { return false; }
+                target = target-first; predecessors[edge] = node; next[edge] = heads[target];
+                heads[target] = edge; incoming[target] = incoming[target]+1; edge = edge+1;
+            }
+            side = side+1;
+        }
+        node = node+1;
+    }
+    // Number just the reachable subgraph in DFS postorder, without recursive
+    // calls. end temporarily stores the next successor to try.
+    int32 depth = 1; int32 reached = 0; stack[0] = 0; rank[0] = -2;
+    while (depth > 0) {
+        node = stack[depth-1]; int32 side = end[node];
+        if (side == 2) {
+            order[reached] = node; rank[node] = reached; reached = reached+1; depth = depth-1;
+        } else {
+            end[node] = side+1;
+            int32 target = side == 0 ? ssa.block_left[first+node] : ssa.block_right[first+node];
+            if (target >= 0 && rank[target-first] == -1) {
+                target = target-first; rank[target] = -2; stack[depth] = target; depth = depth+1;
+            }
+        }
+    }
+    // Intersect immediate-dominator chains in reverse postorder. A known
+    // parent always has a larger postorder number, including irreducible CFGs.
+    parent[0] = 0; bool changed = true;
+    while (changed) {
+        changed = false; int32 index = reached-2;
+        while (index >= 0) {
+            node = order[index]; int32 item = heads[node]; int32 ancestor = -1;
+            while (item >= 0) {
+                int32 p = predecessors[item];
+                if (parent[p] >= 0) {
+                    if (ancestor < 0) { ancestor = p; }
+                    else {
+                        while (p != ancestor) {
+                            if (rank[p] < rank[ancestor]) { p = parent[p]; }
+                            else { ancestor = parent[ancestor]; }
+                        }
                     }
                 }
-                if (!ssa.results[value] || phi_inputs == 0 || ssa.operand_counts[value] != phi_inputs) { return false; }
+                item = next[item];
             }
-            int32 operand = 0;
-            while (operand < ssa.operand_counts[value]) {
-                int32 position = ssa.operand_starts[value]+operand; int32 incoming = ssa.operands[position];
-                if (incoming < ssa.starts[function_index] || incoming >= ssa.ends[function_index] || !ssa.results[incoming]) { return false; }
-                if (ssa.ops[value] == 101) {
-                    int32 predecessor = ssa.phi_predecessors[position];
-                    if (predecessor < 0 || predecessor >= ssa.block_count || (ssa.block_left[predecessor] != block && ssa.block_right[predecessor] != block)) { return false; }
-                    int32 previous = 0;
-                    while (previous < operand) {
-                        if (ssa.phi_predecessors[ssa.operand_starts[value]+previous] == predecessor) { return false; }
-                        previous = previous+1;
+            if (ancestor < 0) { return false; }
+            if (parent[node] != ancestor) { parent[node] = ancestor; changed = true; }
+            index = index-1;
+        }
+    }
+    // Reuse heads and rank as child and sibling lists for a nonrecursive tree
+    // walk. Each reachable dominator subtree is one closed interval.
+    node = 0; while (node < blocks) { heads[node] = -1; node = node+1; }
+    node = 1;
+    while (node < blocks) {
+        int32 p = parent[node];
+        if (p >= 0) { rank[node] = heads[p]; heads[p] = node; }
+        node = node+1;
+    }
+    node = 0; int32 stamp = 1; begin[0] = stamp;
+    while (true) {
+        int32 child = heads[node];
+        if (child < 0) {
+            end[node] = stamp; if (node == 0) { break; } node = parent[node];
+        } else {
+            heads[node] = rank[child]; node = child; stamp = stamp+1; begin[node] = stamp;
+        }
+    }
+    return true;
+}
+
+bool KrtSsaCheckSpecial(KrtSsaModule ssa, int32 function_index, int32 value, int32 op, int32 size) {
+    if (op == 70) {
+        if (ssa.source.function_frame_bytes == null || size != 0 || !ssa.results[value]) { return false; }
+        int32 arena = ssa.source.function_frame_bytes[function_index];
+        if (arena < 0 || ssa.args[value] < 0 || ssa.extra[value] <= 0 || ssa.args[value] > arena || ssa.extra[value] > arena-ssa.args[value]) { return false; }
+    } else if (op == 71 || op == 72) {
+        int64 alignment = ssa.extra[value];
+        if (ssa.results[value] || size != (op == 71 ? 2 : 1) || ssa.args[value] < 0 || ssa.args[value] > 16777216 ||
+            alignment <= 0 || alignment > 16 || (alignment & (alignment-1)) != 0) { return false; }
+    } else if (op == 19 || op == 46) {
+        if (ssa.extra[value] < 0 || ssa.extra[value] > 129 || size != ssa.extra[value]+(op == 46 ? 1 : 0)) { return false; }
+    } else if (op == 73 || op == 74) {
+        if ((op == 73 && ssa.args[value] != 0) || (op == 74 && (ssa.args[value] < 0 || ssa.args[value] >= ssa.source.runtime_type_count)) || ssa.extra[value] != 0 || size != 0 || !ssa.results[value] ||
+            ssa.types[value] != 1 || ssa.widths[value] != 64 || ssa.semantic_types == null || ssa.semantic_widths == null ||
+            ssa.semantic_types[value] != 3 || ssa.semantic_widths[value] != 8) { return false; }
+    } else if (op == 75 || op == 76) {
+        if (ssa.args[value] != 0 || size != 1 || ssa.results[value] != (op == 75) ||
+            (op == 75 && ssa.extra[value] != 0) || (op == 76 && ssa.extra[value] != 0 && ssa.extra[value] != 1)) { return false; }
+    }
+    return true;
+}
+
+bool KrtSsaCheckValues(KrtSsaModule ssa, KrtSsaDomWorkspace work, int32 function_index, bool full) {
+    int32 first_block = ssa.function_blocks[function_index]; int32 blocks = ssa.function_block_counts[function_index];
+    int32 start_value = ssa.starts[function_index]; int32 end_value = ssa.ends[function_index];
+    if (start_value < 0 || end_value > ssa.count || end_value <= start_value) { return false; }
+    int32[] begin = work.begin; int32[] end = work.end; int32[] incoming_edges = work.incoming; int32[] seen = work.seen;
+    int32 block = first_block;
+    while (block < first_block+blocks) {
+        int32 first = ssa.block_starts[block]; int32 last = ssa.block_ends[block]; int32 rel = block-first_block;
+        if (first < start_value || first >= last || last > end_value || ssa.block_functions[block] != function_index) { return false; }
+        int32 value = first;
+        while (value < last) {
+            int32 position = ssa.operand_starts[value]; int32 size = ssa.operand_counts[value];
+            if (position < 0 || size < 0 || size > ssa.operand_count-position) { return false; }
+            int32 op = ssa.ops[value];
+            if (full) {
+                if (ssa.value_blocks[value] != block || (ssa.results[value] && (ssa.types[value] <= 0 || ssa.widths[value] == 0))) { return false; }
+                if (op == 101) {
+                    if (!ssa.results[value] || size == 0 || size != incoming_edges[rel]) { return false; }
+                } else if (op >= 19) {
+                    if ((op == 19 || op == 46 || (op >= 70 && op <= 76)) &&
+                        !KrtSsaCheckSpecial(ssa,function_index,value,op,size)) { return false; }
+                }
+            }
+            int32 stop = position+size;
+            while (position < stop) {
+                int32 definition = ssa.operands[position];
+                if (definition < start_value || definition >= end_value || (full && !ssa.results[definition])) { return false; }
+                int32 owner = ssa.value_blocks[definition]; int32 use = rel;
+                if (op == 101) {
+                    int32 pred = ssa.phi_predecessors[position];
+                    if (pred < first_block || pred >= first_block+blocks) { return false; }
+                    use = pred-first_block;
+                    if (full) {
+                        if ((ssa.block_left[pred] != block && ssa.block_right[pred] != block) || seen[use] == value+1) { return false; }
+                        seen[use] = value+1;
                     }
-                } else if (ssa.value_blocks[incoming] == block && incoming >= value) { return false; }
-                operand = operand+1;
+                    if (ssa.types[definition] != ssa.types[value] || ssa.widths[definition] != ssa.widths[value]) { return false; }
+                } else if (full && owner == block && definition >= value) { return false; }
+                owner = owner-first_block;
+                if (owner < 0 || owner >= blocks || (owner != use && begin[use] != 0 &&
+                    (begin[owner] > begin[use] || end[owner] < begin[use]))) { return false; }
+                position = position+1;
             }
             value = value+1;
         }
         block = block+1;
     }
-    return KrtSsaValidateDominance(ssa);
-}
-
-bool KrtSsaValidateDominance(KrtSsaModule ssa) {
-    int32 function_index = 0;
-    while (function_index < ssa.function_count) {
-        int32 first = ssa.function_blocks[function_index]; int32 blocks = ssa.function_block_counts[function_index];
-        int32 words = (blocks+63)/64;
-        if (blocks <= 0 || (int64)blocks*words > 16777216) { return false; }
-        int32[] heads = new int32[blocks]; int32[] next = new int32[blocks*2]; int32[] predecessors = new int32[blocks*2];
-        int32[] queue = new int32[blocks]; bool[] reachable = new bool[blocks]; uint64[] dominators = new uint64[blocks*words];
-        int32 relative = 0; while (relative < blocks) { heads[relative] = -1; relative = relative+1; }
-        int32 edge = 0; int32 block = first;
-        while (block < first+blocks) {
-            int32 side = 0;
-            while (side < 2) {
-                int32 target = side == 0 ? ssa.block_left[block] : ssa.block_right[block];
-                if (target >= 0) { predecessors[edge] = block; next[edge] = heads[target-first]; heads[target-first] = edge; edge = edge+1; }
-                side = side+1;
-            }
-            block = block+1;
-        }
-        int32 head = 0; int32 tail = 1; queue[0] = first; reachable[0] = true;
-        while (head < tail) {
-            block = queue[head]; head = head+1; int32 side = 0;
-            while (side < 2) {
-                int32 target = side == 0 ? ssa.block_left[block] : ssa.block_right[block];
-                if (target >= 0 && !reachable[target-first]) { reachable[target-first] = true; queue[tail] = target; tail = tail+1; }
-                side = side+1;
-            }
-        }
-        relative = 0;
-        while (relative < blocks) {
-            int32 word = 0;
-            while (word < words) { dominators[relative*words+word] = relative == 0 || !reachable[relative] ? 0 : (uint64)-1; word = word+1; }
-            dominators[relative*words+relative/64] = dominators[relative*words+relative/64] | ((uint64)1 << (relative%64));
-            relative = relative+1;
-        }
-        bool changed = true;
-        while (changed) {
-            changed = false; relative = 1;
-            while (relative < blocks) {
-                if (reachable[relative]) {
-                    int32 word = 0;
-                    while (word < words) {
-                        uint64 bits = (uint64)-1; int32 item = heads[relative]; bool found = false;
-                        while (item >= 0) {
-                            int32 predecessor = predecessors[item]-first;
-                            if (reachable[predecessor]) { bits = bits & dominators[predecessor*words+word]; found = true; }
-                            item = next[item];
-                        }
-                        if (!found) { return false; }
-                        if (word == relative/64) { bits = bits | ((uint64)1 << (relative%64)); }
-                        int32 cell = relative*words+word;
-                        if (dominators[cell] != bits) { dominators[cell] = bits; changed = true; }
-                        word = word+1;
-                    }
-                }
-                relative = relative+1;
-            }
-        }
-        block = first;
-        while (block < first+blocks) {
-            int32 value = ssa.block_starts[block];
-            while (value < ssa.block_ends[block]) {
-                int32 operand = 0;
-                while (operand < ssa.operand_counts[value]) {
-                    int32 position = ssa.operand_starts[value]+operand; int32 incoming = ssa.operands[position];
-                    int32 use_block = ssa.ops[value] == 101 ? ssa.phi_predecessors[position] : block;
-                    int32 definition = ssa.value_blocks[incoming]-first;
-                    if (reachable[use_block-first] && (dominators[(use_block-first)*words+definition/64] & ((uint64)1 << (definition%64))) == 0) { return false; }
-                    if (ssa.ops[value] == 101 && (ssa.types[incoming] != ssa.types[value] || ssa.widths[incoming] != ssa.widths[value])) { return false; }
-                    operand = operand+1;
-                }
-                value = value+1;
-            }
-            block = block+1;
-        }
-        delete heads; delete next; delete predecessors; delete queue; delete reachable; delete dominators;
-        function_index = function_index+1;
-    }
     return true;
 }
+
+bool KrtSsaCheckGraph(KrtSsaModule ssa, bool full) {
+    if (ssa == null || ssa.source == null || ssa.count <= 0 || ssa.block_count <= 0 || ssa.function_count <= 0 ||
+        ssa.function_count != ssa.source.function_count || ssa.operand_count < 0 || ssa.operand_count > ssa.operand_capacity) { return false; }
+    int32 f = 0; int32 maximum = 0; int32 first = 0;
+    while (f < ssa.function_count) {
+        int32 blocks = ssa.function_block_counts[f];
+        if (ssa.function_blocks[f] != first || blocks <= 0 || blocks > ssa.block_count-first ||
+            (int64)blocks*(((int64)blocks+63)/64) > 16777216) { return false; }
+        if (blocks > maximum) { maximum = blocks; }
+        first = first+blocks; f = f+1;
+    }
+    if (first != ssa.block_count) { return false; }
+    KrtSsaDomWorkspace work = new KrtSsaDomWorkspace();
+    work.heads = new int32[maximum]; work.next = new int32[2*maximum]; work.predecessors = new int32[2*maximum];
+    work.order = new int32[maximum]; work.rank = new int32[maximum]; work.parent = new int32[maximum];
+    work.stack = new int32[maximum]; work.begin = new int32[maximum]; work.end = new int32[maximum];
+    work.incoming = new int32[maximum]; work.seen = new int32[maximum];
+    bool valid = true; f = 0;
+    while (f < ssa.function_count) {
+        if (!KrtSsaIndexDominance(ssa,work,ssa.function_blocks[f],ssa.function_block_counts[f]) ||
+            !KrtSsaCheckValues(ssa,work,f,full)) { valid = false; break; }
+        f = f+1;
+    }
+    delete work.heads; delete work.next; delete work.predecessors; delete work.order; delete work.rank;
+    delete work.parent; delete work.stack; delete work.begin; delete work.end; delete work.incoming; delete work.seen;
+    delete work; return valid;
+}
+
+bool KrtSsaValidate(KrtSsaModule ssa) { return KrtSsaCheckGraph(ssa,true); }
+
+bool KrtSsaValidateDominance(KrtSsaModule ssa) { return KrtSsaCheckGraph(ssa,false); }
 
 bool KrtSsaWriteIr(KrtSsaModule ssa, int64 descriptor) {
     if (!KrtSsaValidate(ssa) || !KrtArtifactText(descriptor,"; Kairote typed SSA IR\n")) { return false; }

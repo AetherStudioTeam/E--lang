@@ -527,6 +527,101 @@ static bool scalar_binary_encoding(KrtIROpcode ir_opcode, int* operation, uint8_
     }
 }
 
+/* Compute base + index * scale in (E)AX. A packed low 32-bit operand is
+ * safe here only for a 32-bit result: the high neighbour never reaches it. */
+static void emit_scaled_sum(KROCodegenContext* ctx, bool wide, int base, int index, int shift) {
+    uint8_t rex = 0x40 | (wide ? 8 : 0) | (index >= 8 ? 2 : 0) | (base >= 8 ? 1 : 0);
+    bool needs_displacement = (base & 7) == 5;
+    if (rex != 0x40) {
+        emit_byte(ctx, rex);
+    }
+    emit_byte(ctx, 0x8D);
+    emit_byte(ctx, needs_displacement ? 0x44 : 0x04);
+    emit_byte(ctx, (uint8_t)((shift << 6) | ((index & 7) << 3) | (base & 7)));
+    if (needs_displacement) {
+        emit_byte(ctx, 0);
+    }
+}
+
+static bool emit_register_expression(KROCodegenContext* ctx, KrtIRInst* inst, int source, int other, bool immediate,
+                                     uint64_t value, bool wide) {
+    if (ctx->optimization_level < 2 || source < 0) {
+        return false;
+    }
+    if (inst->opcode == KRT_IR_ADD && other >= 0 && source != KRT_REG_RAX && other != KRT_REG_RAX &&
+        other != KRT_REG_RSP) {
+        emit_scaled_sum(ctx, wide, source, other, 0);
+    } else if (inst->opcode == KRT_IR_MUL && immediate && (!wide || fits_signed_imm32(value))) {
+        if (source != KRT_REG_RSP && (value == 3 || value == 5 || value == 9)) {
+            emit_scaled_sum(ctx, wide, source, source, value == 3 ? 1 : value == 5 ? 2 : 3);
+        } else {
+            uint8_t rex = 0x40 | (wide ? 8 : 0) | (source >= 8 ? 1 : 0);
+            if (rex != 0x40) {
+                emit_byte(ctx, rex);
+            }
+            uint32_t imm = (uint32_t)value;
+            bool small = imm <= 127 || imm >= UINT32_C(0xffffff80);
+            emit_byte(ctx, small ? 0x6B : 0x69);
+            emit_byte(ctx, 0xC0 | (source & 7));
+            if (small) {
+                emit_byte(ctx, (uint8_t)imm);
+            } else {
+                emit_u32(ctx, imm);
+            }
+        }
+    } else {
+        return false;
+    }
+    emit_store_value(ctx, &inst->result);
+    return true;
+}
+
+static void emit_reg_offset(KROCodegenContext* ctx, bool wide, int src, int dst, uint32_t displacement) {
+    bool small = displacement <= 127 || displacement >= UINT32_C(0xffffff80);
+    uint8_t rex = 0x40 | (wide ? 8 : 0) | (dst >= 8 ? 4 : 0) | (src >= 8 ? 1 : 0);
+    if (rex != 0x40) {
+        emit_byte(ctx, rex);
+    }
+    emit_byte(ctx, 0x8D);
+    emit_byte(ctx, (small ? 0x40 : 0x80) | ((dst & 7) << 3) | (src & 7));
+    if ((src & 7) == 4) {
+        emit_byte(ctx, 0x24);
+    }
+    if (small) {
+        emit_byte(ctx, (uint8_t)displacement);
+    } else {
+        emit_u32(ctx, displacement);
+    }
+}
+
+/* LEA can target the consumer's register directly. Narrow signed values must
+ * still be canonicalized if the consumer may inspect the full word. */
+static bool emit_offset_to_home(KROCodegenContext* ctx, KrtIRInst* inst) {
+    if (ctx->optimization_level < 2 || (inst->opcode != KRT_IR_ADD && inst->opcode != KRT_IR_SUB) ||
+        inst->operand_count != 2 || inst->result.type != KRT_IR_VALUE_TEMP ||
+        inst->operands[1].type != KRT_IR_VALUE_INTEGER) {
+        return false;
+    }
+    int width = KrtTokenIntegerBits(inst->result.value_type);
+    KROTempSlot* slot = find_temp_location(ctx, inst->result.data.index);
+    int src = scalar_low_register(ctx, &inst->operands[0]);
+    if ((width != 32 && width != 64) || KrtTokenIntegerBits(inst->operands[0].value_type) != width || src < 0 ||
+        !slot || slot->no_storage || slot->reg_low < 0 || slot->reg_high >= 0) {
+        return false;
+    }
+    int dst = slot->reg_low;
+    uint64_t value = scalar_integer_constant(&inst->operands[1]);
+    uint64_t offset = inst->opcode == KRT_IR_SUB ? 0 - value : value;
+    if (width == 64 && !fits_signed_imm32(offset)) {
+        return false;
+    }
+    emit_reg_offset(ctx, width == 64, src, dst, (uint32_t)offset);
+    if (width == 32 && !slot->low_word_only && !KrtTokenIsUnsigned(inst->result.value_type)) {
+        emit_extend_scalar(ctx, width, false, dst, dst);
+    }
+    return true;
+}
+
 static bool emit_binary64(KROCodegenContext* ctx, KrtIRInst* inst) {
     if (ctx->optimization_level < 3 || KrtTokenIntegerBits(inst->result.value_type) != 64 || inst->operand_count != 2) {
         return false;
@@ -552,19 +647,11 @@ static bool emit_binary64(KROCodegenContext* ctx, KrtIRInst* inst) {
     uint64_t value = immediate ? scalar_integer_constant(right) : 0;
     uint64_t displacement = operation == 5 ? 0 - value : value;
     int source = scalar_register64(ctx, left);
+    if (emit_register_expression(ctx, inst, source, scalar_register64(ctx, right), immediate, value, true)) {
+        return true;
+    }
     if (source >= 0 && immediate && (operation == 0 || operation == 5) && fits_signed_imm32(displacement)) {
-        bool small = displacement <= 127 || displacement >= UINT64_C(0xffffffffffffff80);
-        emit_byte(ctx, 0x48 | (source >= 8 ? 1 : 0));
-        emit_byte(ctx, 0x8D);
-        emit_byte(ctx, (small ? 0x40 : 0x80) | (source & 7));
-        if ((source & 7) == 4) {
-            emit_byte(ctx, 0x24);
-        }
-        if (small) {
-            emit_byte(ctx, (uint8_t)displacement);
-        } else {
-            emit_u32(ctx, (uint32_t)displacement);
-        }
+        emit_reg_offset(ctx, true, source, KRT_REG_RAX, (uint32_t)displacement);
     } else {
         emit_load_value_to_reg(ctx, left, KRT_REG_RAX);
         if (immediate && operation >= 0 && fits_signed_imm32(value)) {
@@ -606,23 +693,13 @@ static bool emit_binary32(KROCodegenContext* ctx, KrtIRInst* inst) {
     int source = scalar_register32(ctx, left);
     bool immediate = right->type == KRT_IR_VALUE_INTEGER;
     uint32_t value = immediate ? (uint32_t)right->data.integer : 0;
+    if (emit_register_expression(ctx, inst, source, scalar_register32(ctx, right), immediate, value, false)) {
+        return true;
+    }
     if (source >= 0 && immediate && (operation == 0 || operation == 5)) {
         /* LEA computes the low word directly, including defined integer wrap. */
         uint32_t displacement = operation == 5 ? 0u - value : value;
-        bool small = displacement <= 127 || displacement >= UINT32_C(0xffffff80);
-        if (source >= 8) {
-            emit_byte(ctx, 0x41);
-        }
-        emit_byte(ctx, 0x8D);
-        emit_byte(ctx, (small ? 0x40 : 0x80) | (source & 7));
-        if ((source & 7) == 4) {
-            emit_byte(ctx, 0x24);
-        }
-        if (small) {
-            emit_byte(ctx, (uint8_t)displacement);
-        } else {
-            emit_u32(ctx, displacement);
-        }
+        emit_reg_offset(ctx, false, source, KRT_REG_RAX, displacement);
     } else {
         emit_load_scalar32(ctx, left, KRT_REG_RAX);
         if (immediate && operation >= 0) {
@@ -650,7 +727,7 @@ static bool emit_binary32(KROCodegenContext* ctx, KrtIRInst* inst) {
 
 static void emit_scalar_compare_flags(KROCodegenContext* ctx, KrtIRInst* inst, KrtTokenType type) {
     int width = KrtTokenIntegerBits(type);
-    if (ctx->optimization_level >= 3 && (width == 32 || width == 64) &&
+    if (ctx->optimization_level >= 2 && (width == 32 || width == 64) &&
         KrtTokenIntegerBits(inst->operands[0].value_type) == width &&
         KrtTokenIntegerBits(inst->operands[1].value_type) == width) {
         int left = scalar_low_register(ctx, &inst->operands[0]);
@@ -664,12 +741,19 @@ static void emit_scalar_compare_flags(KROCodegenContext* ctx, KrtIRInst* inst, K
             return;
         }
     }
-    if (ctx->optimization_level >= 3 && (width == 32 || width == 64) &&
-        KrtTokenIntegerBits(inst->operands[0].value_type) == width && inst->operands[1].type == KRT_IR_VALUE_INTEGER) {
+    bool direct_immediate = ctx->optimization_level >= 2 && (width == 32 || width == 64);
+    if (direct_immediate && KrtTokenIntegerBits(inst->operands[0].value_type) == width &&
+        inst->operands[1].type == KRT_IR_VALUE_INTEGER) {
         int reg = scalar_low_register(ctx, &inst->operands[0]);
         uint64_t value = scalar_integer_constant(&inst->operands[1]);
         if (reg >= 0 && (width == 32 || fits_signed_imm32(value))) {
-            if (width == 32) {
+            if (!value) {
+                if (width == 32) {
+                    emit_reg_op32(ctx, 0x85, reg, reg);
+                } else {
+                    emit_reg_op(ctx, 0x85, reg, reg);
+                }
+            } else if (width == 32) {
                 emit_imm_op32(ctx, 7, reg, (uint32_t)value);
             } else {
                 emit_imm_op64(ctx, 7, reg, value);
@@ -736,11 +820,43 @@ static bool emit_shift_by_constant(KROCodegenContext* ctx, KrtIRInst* inst) {
     return true;
 }
 
+static bool emit_bounded_scalar_shift(KROCodegenContext* ctx, KrtIRInst* inst) {
+    if (ctx->optimization_level < 2 || (inst->opcode != KRT_IR_LSHIFT && inst->opcode != KRT_IR_RSHIFT) ||
+        inst->operand_count != 2) {
+        return false;
+    }
+    int width = KrtTokenIntegerBits(inst->result.value_type);
+    int input_width = KrtTokenIntegerBits(inst->operands[0].value_type);
+    KrtIRValue* amount = &inst->operands[1];
+    int amount_width = KrtTokenIntegerBits(amount->value_type);
+    int count = 0;
+    bool literal = constant_shift_count(inst, width, &count);
+    if (width <= 0 || width > 64 || input_width <= 0 || input_width > 64 ||
+        (!literal && (!KrtTokenIsUnsigned(amount->value_type) || amount_width <= 0 || amount_width > 6 ||
+                      (1 << amount_width) > width))) {
+        return false;
+    }
+    bool right = inst->opcode == KRT_IR_RSHIFT;
+    bool is_unsigned = KrtTokenIsUnsigned(inst->result.value_type);
+    emit_load_for_type(ctx, &inst->operands[0], inst->result.value_type, KRT_REG_RAX, KRT_REG_RDX);
+    emit_extend_scalar(ctx, width, is_unsigned, KRT_REG_RAX, KRT_REG_RAX);
+    if (literal) {
+        emit_load_imm64_to_reg(ctx, (uint64_t)count, KRT_REG_RCX);
+    } else {
+        emit_load_value_to_reg(ctx, amount, KRT_REG_RCX);
+    }
+    emit_byte(ctx, 0x48);
+    emit_byte(ctx, 0xD3);
+    emit_byte(ctx, right ? (is_unsigned ? 0xE8 : 0xF8) : 0xE0);
+    emit_store_value(ctx, &inst->result);
+    return true;
+}
+
 static void emit_integer_binary(KROCodegenContext* ctx, KrtIRInst* inst) {
-    if (emit_shift_by_constant(ctx, inst)) {
+    if (emit_shift_by_constant(ctx, inst) || emit_bounded_scalar_shift(ctx, inst)) {
         return;
     }
-    if (emit_binary32(ctx, inst) || emit_binary64(ctx, inst)) {
+    if (emit_offset_to_home(ctx, inst) || emit_binary32(ctx, inst) || emit_binary64(ctx, inst)) {
         return;
     }
     KrtTokenType type = inst->result.value_type;

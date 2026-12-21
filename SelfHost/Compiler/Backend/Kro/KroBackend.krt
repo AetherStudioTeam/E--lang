@@ -1,6 +1,22 @@
 // ===== Floating point encoding =====
 // Encode a short instruction sequence from its little-endian bytes.
 bool KrtKroNativeCode(KrtKroObject output, ref int32 pc, int64 bytes, int32 count) {
+    // Commit a run once, after proving every destination byte is in bounds.
+    // Keep the single-byte path below for short buffers: its partial progress is observable.
+    if (count > 0 && count <= 8 && output != null && output.text_words != null &&
+        pc >= 0 && output.text_word_count > 0 && output.text_word_count <= 16777216 && pc <= output.text_word_count * 4 - count) {
+        unsafe(using krt.mem;) {
+            byte* dst = (byte*)(int64)output.text_words + pc;
+            int32 index = 0;
+            while (index < count) {
+                dst[index] = (byte)bytes;
+                bytes = bytes >> 8; index = index + 1;
+            }
+        }
+        pc = pc + count;
+        if (pc > output.text_size) { output.text_size = pc; }
+        return true;
+    }
     int32 i = 0;
     while (i < count) {
         if (!KrtKroNativeByte(output, ref pc, (int32)(bytes & 255))) { return false; }
@@ -293,6 +309,46 @@ bool KrtKroGlobalSymbols(KrtNativeModule module,KrtAstNode ast,int64 source,KrtK
     delete slot_symbols;delete initializer_symbols;return true;
 }
 
+bool KrtKroSlabSymbols(KrtNativeModule module, KrtKroObject output) {
+    if (module == null || output == null || module.slab_reloc_alloc <= 0 || module.slab_reloc_free <= 0) { return true; }
+    if (output.symbol_count >= 1048576 || output.strtab_size > 67108864 - 16 || output.data_size > 67108864 - 192 || output.text_reloc_count > 4194304 - 2) { return false; }
+    int32 old_data = output.data_size;
+    byte[] data = new byte[old_data + 192];
+    int32 index = 0;
+    while (index < old_data) { data[index] = output.data_bytes[index]; index = index + 1; }
+    delete output.data_bytes; output.data_bytes = data; output.data_size = old_data + 192;
+    int32 old_symbols = output.symbol_count; int32 old_names = output.strtab_size;
+    byte[] symbols = new byte[(old_symbols + 1) * 32 + 1]; byte[] strings = new byte[old_names + 16 + 1];
+    index = 0; while (index < old_symbols * 32) { symbols[index] = output.symbol_bytes[index]; index = index + 1; }
+    index = 0; while (index < old_names) { strings[index] = output.string_bytes[index]; index = index + 1; }
+    delete output.symbol_bytes; delete output.string_bytes; output.symbol_bytes = symbols; output.string_bytes = strings;
+    KrtLinkName slab_name = KrtLinkNameNew(); KrtLinkText(slab_name, "_KRT_SLAB_STATE");
+    if (!slab_name.valid) { return false; }
+    int32 position = old_names;
+    int32 symbol = KrtKroRuntimeAddSymbol(output, slab_name, old_data, 192, 3, 2, ref position);
+    if (symbol < 0) { return false; }
+    KrtKroLibraryWord(output.symbol_bytes, symbol * 32 + 20, 2);
+    output.strtab_size = position;
+    int32 old_relocs = output.text_reloc_count;
+    byte[] relocations = new byte[(old_relocs + 2) * 16 + 1];
+    index = 0; while (index < old_relocs * 16) { relocations[index] = output.text_relocation_bytes[index]; index = index + 1; }
+    delete output.text_relocation_bytes; output.text_relocation_bytes = relocations;
+    int32 record0 = old_relocs * 16;
+    KrtKroLibraryWord(relocations, record0, module.slab_reloc_alloc);
+    KrtKroLibraryWord(relocations, record0 + 4, symbol);
+    KrtKroLibraryWord(relocations, record0 + 8, 3);
+    KrtKroLibraryWord(relocations, record0 + 12, 0);
+    int32 record1 = (old_relocs + 1) * 16;
+    KrtKroLibraryWord(relocations, record1, module.slab_reloc_free);
+    KrtKroLibraryWord(relocations, record1 + 4, symbol);
+    KrtKroLibraryWord(relocations, record1 + 8, 3);
+    KrtKroLibraryWord(relocations, record1 + 12, 0);
+    output.text_reloc_count = old_relocs + 2;
+    output.total_reloc_count = output.text_reloc_count + output.rodata_reloc_count + output.data_reloc_count;
+    output.relocation_count = output.total_reloc_count;
+    return true;
+}
+
 // ===== KRO backend =====
 // Native object ABI record emission.
 // ABI2 metadata is a normal local read-only KRO object symbol.
@@ -451,16 +507,26 @@ bool KrtKroBeginText(KrtKroObject object, int32 word_capacity) {
 }
 
 bool KrtKroEmitTextByte(KrtKroObject object, int32 offset, int32 value) {
-    if (object == null || object.text_words == null || offset < 0 || offset >= object.text_word_count * 4 || value < 0 || value > 255) { return false; }
-    int32 word_index = offset / 4;
-    int32 shift = (offset % 4) * 8;
-    int32 mask = 255 << shift;
-    object.text_words[word_index] = (object.text_words[word_index] & ~mask) | (value << shift);
+    if (object == null || object.text_words == null || offset < 0 || value < 0 || value > 255 ||
+        object.text_word_count <= 0 || object.text_word_count > 16777216 || offset >= object.text_word_count * 4) { return false; }
+    // KRO's x86 target stores each word least-significant byte first.
+    unsafe(using krt.mem;) { ((byte*)(int64)object.text_words)[offset] = (byte)value; }
     if (offset + 1 > object.text_size) { object.text_size = offset + 1; }
     return true;
 }
 
 bool KrtKroEmitTextU32(KrtKroObject object, int32 offset, int32 value) {
+    if (object != null && object.text_words != null && offset >= 0 &&
+        object.text_word_count > 0 && object.text_word_count <= 16777216 &&
+        offset <= object.text_word_count * 4 - 4) {
+        unsafe(using krt.mem;) {
+            byte* dst = (byte*)(int64)object.text_words + offset;
+            dst[0] = (byte)value; dst[1] = (byte)(value >> 8);
+            dst[2] = (byte)(value >> 16); dst[3] = (byte)(value >> 24);
+        }
+        if (offset + 4 > object.text_size) { object.text_size = offset + 4; }
+        return true;
+    }
     return KrtKroEmitTextByte(object, offset, value & 255) &&
         KrtKroEmitTextByte(object, offset + 1, (value >> 8) & 255) &&
         KrtKroEmitTextByte(object, offset + 2, (value >> 16) & 255) &&
@@ -620,20 +686,14 @@ bool KrtKroWriteText(KrtKroObject object, int64 file_descriptor) {
     if (KrtKroObjectIsValid(object) && object.text_words != null && object.text_word_count > 0) {
         if (object.text_word_count > 16777216 || object.text_size <= 0 || object.text_size > object.text_word_count * 4) { return false; }
         unsafe(using krt.mem;) {
-            byte* dynamic_bytes = stackalloc byte[4096];
+            byte* dynamic_bytes = (byte*)(int64)object.text_words;
             int32 byte_index = 0;
             while (byte_index < object.text_size) {
                 int32 chunk = object.text_size - byte_index;
                 if (chunk > 4096) { chunk = 4096; }
-                int32 chunk_index = 0;
-                while (chunk_index < chunk) {
-                    int32 source_index = byte_index + chunk_index;
-                    int32 word = object.text_words[source_index / 4];
-                    int32 shift = (source_index % 4) * 8;
-                    dynamic_bytes[chunk_index] = (byte)((word >> shift) & 255);
-                    chunk_index = chunk_index + 1;
+                if (syscall(1, file_descriptor, (int64)(dynamic_bytes + byte_index), chunk, 0, 0, 0) != chunk) {
+                    return false;
                 }
-                if (syscall(1, file_descriptor, (int64)dynamic_bytes, chunk, 0, 0, 0) != chunk) { return false; }
                 byte_index = byte_index + chunk;
             }
             return true;
@@ -962,16 +1022,17 @@ bool KrtKroNativeU64(KrtKroObject object, ref int32 pc, int64 value) {
     return true;
 }
 
-bool KrtKroNativeFrameLoad(KrtKroObject object, ref int32 pc, int32 slot) {
+// Read into rax without disturbing rsp. Prefer disp8 when the slot is within reach.
+bool KrtKroNativeFrameRead(KrtKroObject object, ref int32 pc, int32 slot) {
     int32 displacement = -8 * (slot + 1);
     if (displacement >= -128 && displacement <= 127) {
-        return KrtKroNativeByte(object, ref pc, 72) && KrtKroNativeByte(object, ref pc, 139) &&
-            KrtKroNativeByte(object, ref pc, 69) && KrtKroNativeByte(object, ref pc, displacement) &&
-            KrtKroNativeByte(object, ref pc, 80);
+        return KrtKroNativeCode(object, ref pc, 0x458b48, 3) && KrtKroNativeByte(object, ref pc, displacement);
     }
-    return KrtKroNativeByte(object, ref pc, 72) && KrtKroNativeByte(object, ref pc, 139) &&
-        KrtKroNativeByte(object, ref pc, 133) && KrtKroNativeU32(object, ref pc, displacement) &&
-        KrtKroNativeByte(object, ref pc, 80);
+    return KrtKroNativeCode(object, ref pc, 0x858b48, 3) && KrtKroNativeU32(object, ref pc, displacement);
+}
+
+bool KrtKroNativeFrameLoad(KrtKroObject object, ref int32 pc, int32 slot) {
+    return KrtKroNativeFrameRead(object, ref pc, slot) && KrtKroNativeByte(object, ref pc, 80);
 }
 
 bool KrtKroNativeFrameStore(KrtKroObject object, ref int32 pc, int32 slot) {
@@ -2048,7 +2109,7 @@ bool KrtKroLibraryFunctions(KrtNativeModule module, KrtAstNode ast, int64 source
         KrtKroLibraryWord(relocations, index * 16 + 12, 0);
         index = index + 1;
     }
-    return KrtKroGlobalSymbols(module,ast,source,output)&&KrtKroRuntimeDescriptors(module,ast,source,output);
+    return KrtKroGlobalSymbols(module,ast,source,output)&&KrtKroSlabSymbols(module,output)&&KrtKroRuntimeDescriptors(module,ast,source,output);
 }
 
 // ===== Module metadata =====
@@ -2569,7 +2630,165 @@ bool KrtKroRuntimeDescriptors(KrtNativeModule module,KrtAstNode ast,int64 source
 
 // ===== SSA register allocation =====
 class KrtSsaAllocation {
-    public int32[] registers; public int32[] spills; public int32[] frame_counts;
+    public int32[] registers; public int32[] spills; public int32[] frame_counts; public int32 used;
+}
+
+// Only LIVE_IN feeds predecessors. Keep every block (also disconnected ones)
+// in the initial descending sweep, then revisit just newly affected blocks.
+void KrtKroSolveLiveness(KrtSsaModule ssa, int32 first, int32 blocks, int32 words,
+                         uint64[] definitions, uint64[] uses, uint64[] edges,
+                         uint64[] live_in, uint64[] live_out) {
+    if (words == 0 || blocks == 0) { return; }
+    int32[] heads = new int32[blocks];
+    int32[] links = new int32[2*blocks];
+    int32[] pending = new int32[blocks];
+    int32 relative = 0;
+    while (relative < blocks) {
+        // An edge id is 1 + 2*source + side; zero terminates each chain.
+        int32 left = ssa.block_left[first+relative];
+        int32 right = ssa.block_right[first+relative];
+        int32 slot = 2*relative;
+        if (left >= 0) {
+            links[slot] = heads[left-first];
+            heads[left-first] = slot+1;
+        }
+        if (right >= 0 && right != left) {
+            links[slot+1] = heads[right-first];
+            heads[right-first] = slot+2;
+        }
+        // Queue links are one-based. -1 marks a block that is not queued.
+        pending[relative] = relative;
+        relative = relative+1;
+    }
+
+    int32 head = blocks; int32 tail = 1;
+    while (head != 0) {
+        relative = head-1;
+        head = pending[relative]; pending[relative] = -1;
+        int32 block = first+relative;
+        int32 left = ssa.block_left[block]; int32 right = ssa.block_right[block];
+        int32 left_row = left < 0 ? -1 : (left-first)*words;
+        int32 right_row = right < 0 || right == left ? -1 : (right-first)*words;
+        int32 row = relative*words;
+        bool changed_in = false;
+        int32 word = 0;
+        while (word < words) {
+            int32 cell = row+word; uint64 outgoing = edges[cell];
+            if (left_row >= 0) { outgoing = outgoing | live_in[left_row+word]; }
+            if (right_row >= 0) { outgoing = outgoing | live_in[right_row+word]; }
+            live_out[cell] = outgoing;
+            uint64 incoming = uses[cell] | (outgoing & ~definitions[cell]);
+            if (incoming != live_in[cell]) {
+                live_in[cell] = incoming; changed_in = true;
+            }
+            word = word+1;
+        }
+        if (changed_in) {
+            int32 edge = heads[relative];
+            while (edge != 0) {
+                int32 slot = edge-1; int32 predecessor = slot/2;
+                if (pending[predecessor] < 0) {
+                    if (head == 0) { head = predecessor+1; }
+                    else { pending[tail-1] = predecessor+1; }
+                    pending[predecessor] = 0; tail = predecessor+1;
+                }
+                edge = links[slot];
+            }
+        }
+    }
+    delete pending; delete links; delete heads;
+}
+
+// SSA uses r12/r13 as the long-lived baseline pair.  Register 3 is rbx, a
+// callee-saved register; registers 4 and 5 are r8/r9 and are only assigned to
+// intervals which do not cross a caller-clobbering operation.  Keep the
+// encodings in one place so load/store and the peephole paths cannot drift.
+int32 KrtKroSsaRegisterLoadCode(int32 register_index) {
+    if (register_index == 1) { return 0xe0894c; }
+    if (register_index == 2) { return 0xe8894c; }
+    if (register_index == 3) { return 0xd88948; }
+    if (register_index == 4) { return 0xc0894c; }
+    if (register_index == 5) { return 0xc8894c; }
+    return 0;
+}
+
+int32 KrtKroSsaRegisterStoreCode(int32 register_index) {
+    if (register_index == 1) { return 0xc48949; }
+    if (register_index == 2) { return 0xc58949; }
+    if (register_index == 3) { return 0xc38948; }
+    if (register_index == 4) { return 0xc08949; }
+    if (register_index == 5) { return 0xc18949; }
+    return 0;
+}
+
+int32 KrtKroSsaRegisterImmediateCode(int32 register_index) {
+    if (register_index == 1) { return 0xbc49; }
+    if (register_index == 2) { return 0xbd49; }
+    if (register_index == 3) { return 0xbb48; }
+    if (register_index == 4) { return 0xb849; }
+    if (register_index == 5) { return 0xb949; }
+    return 0;
+}
+
+bool KrtKroSsaMoveImmediate(KrtKroObject output, ref int32 pc, int32 register_index, int64 value) {
+    int32 code = KrtKroSsaRegisterImmediateCode(register_index);
+    return code != 0 && KrtKroNativeCode(output,ref pc,code,2) && KrtKroNativeU64(output,ref pc,value);
+}
+
+bool KrtKroSsaRegisterFrame(KrtKroObject output, ref int32 pc, int32 slot, bool restore) {
+    // rbx is the third callee-saved SSA register.  The first two slots are
+    // reserved for r12/r13 by KrtKroNativePreserveRegisters.
+    return KrtKroNativeCode(output,ref pc,restore ? 0x9d8b48 : 0x9d8948,3) &&
+        KrtKroNativeU32(output,ref pc,-8*(slot+3));
+}
+
+bool KrtKroNativePreserveSsaRegisters(KrtKroObject output, ref int32 pc, int32 first_slot, int32 used, bool restore) {
+    if (!KrtKroNativePreserveRegisters(output,ref pc,first_slot,restore)) { return false; }
+    if ((used & 4) != 0 && !KrtKroSsaRegisterFrame(output,ref pc,first_slot,restore)) { return false; }
+    return true;
+}
+
+// A PHI reads its operand on the incoming edge, before the predecessor exits.
+// A value used only in its defining block therefore needs no dataflow slot,
+// even when its last use is the parallel copy at the end of that block.
+int32 KrtKroSsaNumberCrossValues(KrtSsaModule ssa, int32 first, int32 last, int32[] slots, int32[] end) {
+    int32 count = 0;
+    int32 value = first;
+    while (value < last) {
+        int32 block = ssa.value_blocks[value];
+        int32 operand = ssa.operand_starts[value];
+        int32 stop = operand+ssa.operand_counts[value];
+        while (operand < stop) {
+            int32 incoming = ssa.operands[operand];
+            int32 relative = incoming-first;
+            int32 use_block = block;
+            int32 use_at = value;
+            if (ssa.ops[value] == 101) {
+                use_block = ssa.phi_predecessors[operand];
+                use_at = ssa.block_ends[use_block]-1;
+            }
+            if (use_at > end[relative]) { end[relative] = use_at; }
+            if (use_block != ssa.value_blocks[incoming] && slots[relative] == 0) {
+                count = count+1;
+                slots[relative] = count;
+            }
+            operand = operand+1;
+        }
+        value = value+1;
+    }
+    return count;
+}
+
+// Called only on non-zero words. Do not scan unset bits in sparse rows.
+int32 KrtKroSsaLowestBit(uint64 bits) {
+    int32 index = 0;
+    if ((bits & (uint64)4294967295) == 0) { index = 32; bits = bits >> 32; }
+    if ((bits & 65535) == 0) { index = index+16; bits = bits >> 16; }
+    if ((bits & 255) == 0) { index = index+8; bits = bits >> 8; }
+    if ((bits & 15) == 0) { index = index+4; bits = bits >> 4; }
+    if ((bits & 3) == 0) { index = index+2; bits = bits >> 2; }
+    if ((bits & 1) == 0) { index = index+1; }
+    return index;
 }
 
 KrtSsaAllocation KrtSsaAllocate(KrtSsaModule ssa) {
@@ -2581,36 +2800,53 @@ KrtSsaAllocation KrtSsaAllocate(KrtSsaModule ssa) {
         int32 first = ssa.starts[function_index]; int32 last = ssa.ends[function_index]; int32 values = last-first;
         int32 first_block = ssa.function_blocks[function_index]; int32 blocks = ssa.function_block_counts[function_index];
         int32[] begin = new int32[values]; int32[] end = new int32[values];
+        bool[] caller_safe = new bool[values]; bool[] rbx_safe = new bool[values];
         int32 value = first;
         while (value < last) {
             begin[value-first] = ssa.ops[value] == 101 ? ssa.block_starts[ssa.value_blocks[value]] : value;
-            end[value-first] = value; value = value+1;
+            end[value-first] = value; caller_safe[value-first] = true; rbx_safe[value-first] = true; value = value+1;
         }
-        int32 words = (values+63)/64;
-        bool enabled = KrtDriverOptimization > 0 && !ssa.handlers[function_index] && (int64)blocks*words <= 4194304;
+        bool enabled = KrtDriverOptimization > 0 && !ssa.handlers[function_index];
+        int32[] slots = null;
+        int32 crossing = 0;
         if (enabled) {
+            slots = new int32[values];
+            crossing = KrtKroSsaNumberCrossValues(ssa,first,last,slots,end);
+        }
+        int32 words = (crossing+63)/64;
+        if ((int64)blocks*words > 4194304) { enabled = false; }
+        if (enabled && words > 0) {
+            int32[] slot_values = new int32[crossing];
             uint64[] definitions = new uint64[blocks*words]; uint64[] uses = new uint64[blocks*words];
-            uint64[] edges = new uint64[blocks*words]; uint64[] live_in = new uint64[blocks*words]; uint64[] live_out = new uint64[blocks*words];
+            uint64[] edges = new uint64[blocks*words];
+            uint64[] live_in = new uint64[blocks*words]; uint64[] live_out = new uint64[blocks*words];
             int32 block = first_block;
             while (block < first_block+blocks) {
+                int32 row = (block-first_block)*words;
                 value = ssa.block_starts[block];
                 while (value < ssa.block_ends[block]) {
-                    if (ssa.results[value]) {
-                        int32 relative = value-first; int32 cell = (block-first_block)*words+relative/64;
-                        definitions[cell] = definitions[cell] | ((uint64)1 << (relative%64));
+                    int32 relative = value-first;
+                    int32 slot = slots[relative]-1;
+                    if (slot >= 0) {
+                        slot_values[slot] = relative;
+                        int32 cell = row+slot/64;
+                        definitions[cell] = definitions[cell] | ((uint64)1 << (slot%64));
                     }
-                    int32 operand = 0;
-                    while (operand < ssa.operand_counts[value]) {
-                        int32 position = ssa.operand_starts[value]+operand; int32 incoming = ssa.operands[position]; int32 relative = incoming-first;
-                        uint64 mask = (uint64)1 << (relative%64);
-                        if (ssa.ops[value] == 101) {
-                            int32 predecessor = ssa.phi_predecessors[position]; int32 cell = (predecessor-first_block)*words+relative/64;
-                            edges[cell] = edges[cell] | mask;
-                            if (ssa.block_ends[predecessor]-1 > end[relative]) { end[relative] = ssa.block_ends[predecessor]-1; }
-                        } else {
-                            int32 cell = (block-first_block)*words+relative/64;
-                            if ((definitions[cell] & mask) == 0) { uses[cell] = uses[cell] | mask; }
-                            if (value > end[relative]) { end[relative] = value; }
+                    int32 operand = ssa.operand_starts[value];
+                    int32 stop = operand+ssa.operand_counts[value];
+                    while (operand < stop) {
+                        int32 incoming = ssa.operands[operand];
+                        int32 input_slot = slots[incoming-first]-1;
+                        if (input_slot >= 0) {
+                            uint64 mask = (uint64)1 << (input_slot%64);
+                            if (ssa.ops[value] == 101) {
+                                int32 predecessor = ssa.phi_predecessors[operand];
+                                int32 cell = (predecessor-first_block)*words+input_slot/64;
+                                edges[cell] = edges[cell] | mask;
+                            } else {
+                                int32 cell = row+input_slot/64;
+                                if ((definitions[cell] & mask) == 0) { uses[cell] = uses[cell] | mask; }
+                            }
                         }
                         operand = operand+1;
                     }
@@ -2618,34 +2854,78 @@ KrtSsaAllocation KrtSsaAllocate(KrtSsaModule ssa) {
                 }
                 block = block+1;
             }
-            bool changed = true;
-            while (changed) {
-                changed = false; block = first_block+blocks-1;
-                while (block >= first_block) {
-                    int32 word = 0;
-                    while (word < words) {
-                        int32 cell = (block-first_block)*words+word; uint64 outgoing = edges[cell];
-                        if (ssa.block_left[block] >= 0) { outgoing = outgoing | live_in[(ssa.block_left[block]-first_block)*words+word]; }
-                        if (ssa.block_right[block] >= 0) { outgoing = outgoing | live_in[(ssa.block_right[block]-first_block)*words+word]; }
-                        uint64 incoming = uses[cell] | (outgoing & ~definitions[cell]);
-                        if (incoming != live_in[cell] || outgoing != live_out[cell]) { live_in[cell] = incoming; live_out[cell] = outgoing; changed = true; }
-                        word = word+1;
+            KrtKroSolveLiveness(ssa,first_block,blocks,words,definitions,uses,edges,live_in,live_out);
+            block = first_block;
+            while (block < first_block+blocks) {
+                int32 low = ssa.block_starts[block];
+                int32 high = ssa.block_ends[block]-1;
+                int32 row = (block-first_block)*words;
+                int32 word = 0;
+                while (word < words) {
+                    uint64 bits = live_in[row+word];
+                    while (bits != 0) {
+                        int32 relative = slot_values[word*64+KrtKroSsaLowestBit(bits)];
+                        if (low < begin[relative]) { begin[relative] = low; }
+                        bits = bits & (bits-(uint64)1);
                     }
-                    block = block-1;
+                    bits = live_out[row+word];
+                    while (bits != 0) {
+                        int32 relative = slot_values[word*64+KrtKroSsaLowestBit(bits)];
+                        if (high > end[relative]) { end[relative] = high; }
+                        bits = bits & (bits-(uint64)1);
+                    }
+                    word = word+1;
                 }
+                block = block+1;
+            }
+            delete definitions; delete uses; delete edges; delete live_in; delete live_out; delete slot_values;
+        }
+        delete slots;
+        if (enabled) {
+            // Caller-saved r8/r9 are valid only when the interval does not cross a
+            // non-scalar operation.  rbx is callee-saved at the ABI boundary but
+            // is also used as the rhs scratch by scalar arithmetic, so keep it out
+            // of intervals that cross those operations as well.  The endpoint is
+            // excluded: a value consumed by the operation can be read before the
+            // operation clobbers the scratch register.
+            int32[] caller_clobber_prefix = new int32[values+1];
+            int32[] rbx_clobber_prefix = new int32[values+1];
+            int32 safe_relative = 0;
+            while (safe_relative < values) {
+                int32 safe_op = ssa.ops[first+safe_relative];
+                bool scalar = safe_op == 1 || safe_op == 2 || safe_op == 3 ||
+                    (safe_op >= 4 && safe_op <= 16) || safe_op == 28 || safe_op == 31 || safe_op == 100;
+                bool caller_clobber = !scalar && safe_op != 0 && safe_op != 101;
+                bool rbx_clobber = caller_clobber || (safe_op >= 4 && safe_op <= 16);
+                caller_clobber_prefix[safe_relative+1] = caller_clobber_prefix[safe_relative] + (caller_clobber ? 1 : 0);
+                rbx_clobber_prefix[safe_relative+1] = rbx_clobber_prefix[safe_relative] + (rbx_clobber ? 1 : 0);
+                safe_relative = safe_relative+1;
             }
             value = first;
             while (value < last) {
-                int32 relative = value-first; uint64 mask = (uint64)1 << (relative%64); block = first_block;
-                while (block < first_block+blocks) {
-                    int32 cell = (block-first_block)*words+relative/64;
-                    if ((live_in[cell] & mask) != 0 && ssa.block_starts[block] < begin[relative]) { begin[relative] = ssa.block_starts[block]; }
-                    if ((live_out[cell] & mask) != 0 && ssa.block_ends[block]-1 > end[relative]) { end[relative] = ssa.block_ends[block]-1; }
-                    block = block+1;
-                }
+                int32 safe_start = begin[value-first] == value ? value-first+1 : begin[value-first]-first;
+                int32 safe_stop = end[value-first]-first+1;
+                if (safe_start < 0) { safe_start = 0; }
+                if (safe_stop > values) { safe_stop = values; }
+                if (safe_stop < safe_start) { safe_stop = safe_start; }
+                caller_safe[value-first] = caller_clobber_prefix[safe_stop] == caller_clobber_prefix[safe_start];
+                rbx_safe[value-first] = rbx_clobber_prefix[safe_stop] == rbx_clobber_prefix[safe_start];
                 value = value+1;
             }
-            delete definitions; delete uses; delete edges; delete live_in; delete live_out;
+            // KrtKroSsaScalar reads the second operand into rbx before reading the
+            // first operand.  A value kept in rbx therefore cannot be the first
+            // operand of a two-input scalar operation; mark those intervals as
+            // unavailable instead of changing arithmetic evaluation order.
+            safe_relative = 0;
+            while (safe_relative < values) {
+                int32 safe_index = first+safe_relative; int32 safe_op = ssa.ops[safe_index];
+                if (safe_op >= 4 && safe_op <= 16 && ssa.operand_counts[safe_index] > 1) {
+                    int32 first_operand = ssa.operands[ssa.operand_starts[safe_index]];
+                    if (first_operand >= first && first_operand < last) { rbx_safe[first_operand-first] = false; }
+                }
+                safe_relative = safe_relative+1;
+            }
+            delete caller_clobber_prefix; delete rbx_clobber_prefix;
             // Bucket intervals by their live-range start, then apply linear
             // scan. A shorter interval can evict the active value ending last.
             int32[] buckets = new int32[values]; int32[] next = new int32[values];
@@ -2657,29 +2937,50 @@ KrtSsaAllocation KrtSsaAllocate(KrtSsaModule ssa) {
                 }
                 value = value+1;
             }
-            int32 one = -1; int32 two = -1; relative = 0;
+            int32[] active = new int32[6]; int32 active_index = 1;
+            while (active_index <= 5) { active[active_index] = -1; active_index = active_index+1; }
+            relative = 0;
             while (relative < values) {
                 value = buckets[relative];
                 while (value >= 0) {
                     int32 position = first+relative;
-                    if (one >= 0 && end[one-first] < position) { one = -1; }
-                    if (two >= 0 && end[two-first] < position) { two = -1; }
+                    active_index = 1;
+                    while (active_index <= 5) {
+                        if (active[active_index] >= 0 && end[active[active_index]-first] < position) { active[active_index] = -1; }
+                        active_index = active_index+1;
+                    }
                     int32 register_index = 0;
-                    if (one < 0) { register_index = 1; }
-                    else if (two < 0) { register_index = 2; }
-                    else {
-                        int32 victim = end[one-first] > end[two-first] ? one : two;
-                        if (end[victim-first] > end[value-first]) { register_index = allocation.registers[victim]; allocation.registers[victim] = 0; }
+                    active_index = 1;
+                    while (active_index <= 5) {
+                        bool allowed = active_index <= 2 || (active_index == 3 ? rbx_safe[value-first] : caller_safe[value-first]);
+                        if (allowed && active[active_index] < 0) { register_index = active_index; break; }
+                        active_index = active_index+1;
+                    }
+                    if (register_index == 0) {
+                        int32 victim_register = -1; int32 victim_end = -1;
+                        active_index = 1;
+                        while (active_index <= 5) {
+                            bool allowed = active_index <= 2 || (active_index == 3 ? rbx_safe[value-first] : caller_safe[value-first]);
+                            if (allowed && active[active_index] >= 0 && end[active[active_index]-first] > victim_end) {
+                                victim_register = active_index; victim_end = end[active[active_index]-first];
+                            }
+                            active_index = active_index+1;
+                        }
+                        if (victim_register >= 0 && victim_end > end[value-first]) {
+                            int32 victim = active[victim_register]; register_index = victim_register;
+                            allocation.registers[victim] = 0; active[victim_register] = -1;
+                        }
                     }
                     if (register_index > 0) {
                         allocation.registers[value] = register_index;
-                        if (register_index == 1) { one = value; } else { two = value; }
+                        active[register_index] = value;
+                        allocation.used = allocation.used | (1 << (register_index-1));
                     }
                     value = next[value-first];
                 }
                 relative = relative+1;
             }
-            delete buckets; delete next;
+            delete active; delete buckets; delete next;
         }
         int32 frame = ssa.source.local_counts[function_index]; value = first;
         while (value < last) {
@@ -2687,7 +2988,7 @@ KrtSsaAllocation KrtSsaAllocate(KrtSsaModule ssa) {
             value = value+1;
         }
         allocation.frame_counts[function_index] = frame;
-        delete begin; delete end; function_index = function_index+1;
+        delete begin; delete end; delete caller_safe; delete rbx_safe; function_index = function_index+1;
     }
     return allocation;
 }
@@ -2695,14 +2996,21 @@ KrtSsaAllocation KrtSsaAllocate(KrtSsaModule ssa) {
 bool KrtKroSsaLoad(KrtSsaModule ssa, KrtSsaAllocation allocation, KrtKroObject output, ref int32 pc, int32 value) {
     if (value < 0 || value >= ssa.count || !ssa.results[value]) { return false; }
     int32 register_index = allocation.registers[value];
-    if (register_index > 0) { return KrtKroNativeByte(output,ref pc,65) && KrtKroNativeByte(output,ref pc,register_index == 1 ? 84 : 85); }
+    if (register_index == 1) { return KrtKroNativeByte(output,ref pc,65) && KrtKroNativeByte(output,ref pc,84); }
+    if (register_index == 2) { return KrtKroNativeByte(output,ref pc,65) && KrtKroNativeByte(output,ref pc,85); }
+    if (register_index == 3) { return KrtKroNativeByte(output,ref pc,83); }
+    if (register_index == 4) { return KrtKroNativeByte(output,ref pc,65) && KrtKroNativeByte(output,ref pc,80); }
+    if (register_index == 5) { return KrtKroNativeByte(output,ref pc,65) && KrtKroNativeByte(output,ref pc,81); }
     return KrtKroNativeFrameLoad(output,ref pc,allocation.spills[value]);
 }
 
 bool KrtKroSsaStore(KrtSsaModule ssa, KrtSsaAllocation allocation, KrtKroObject output, ref int32 pc, int32 value) {
     if (ssa.uses[value] == 0) { return true; }
     int32 register_index = allocation.registers[value];
-    if (register_index > 0) { return KrtKroNativeCode(output,ref pc,register_index == 1 ? 0xc48949 : 0xc58949,3); }
+    if (register_index > 0) {
+        int32 code = KrtKroSsaRegisterStoreCode(register_index);
+        return code != 0 && KrtKroNativeCode(output,ref pc,code,3);
+    }
     return KrtKroNativeFrameStore(output,ref pc,allocation.spills[value]);
 }
 
@@ -2733,13 +3041,26 @@ bool KrtKroSsaEdge(KrtSsaModule ssa, KrtSsaAllocation allocation, KrtKroObject o
 bool KrtKroSsaRead(KrtSsaModule ssa, KrtSsaAllocation allocation, KrtKroObject output, ref int32 pc, int32 value) {
     if (value < 0 || value >= ssa.count || !ssa.results[value]) { return false; }
     int32 register_index = allocation.registers[value];
-    if (register_index > 0) { return KrtKroNativeCode(output,ref pc,register_index == 1 ? 0xe0894c : 0xe8894c,3); }
-    int32 displacement = -8*(allocation.spills[value]+1);
-    return KrtKroNativeCode(output,ref pc,0x858b48,3) && KrtKroNativeU32(output,ref pc,displacement);
+    if (register_index > 0) {
+        int32 code = KrtKroSsaRegisterLoadCode(register_index);
+        return code != 0 && KrtKroNativeCode(output,ref pc,code,3);
+    }
+    return KrtKroNativeFrameRead(output, ref pc, allocation.spills[value]);
 }
 
 bool KrtKroSsaScalarOp(int32 op) {
-    return op == 1 || op == 2 || op == 3 || (op >= 4 && op <= 16) || op == 28 || op == 31 || op == 100;
+    return op == 1 || op == 2 || op == 3 || (op >= 4 && op <= 16) || op == (int32)KrtNativeOp.Load ||
+        op == 28 || op == 31 || op == 100;
+}
+
+int32 KrtKroSsaCompareCondition(int64 comparison, bool is_unsigned) {
+    if (comparison == 61) { return 148; }
+    if (comparison == 101) { return 149; }
+    if (comparison == 60) { return is_unsigned ? 146 : 156; }
+    if (comparison == 62) { return is_unsigned ? 151 : 159; }
+    if (comparison == 102) { return is_unsigned ? 150 : 158; }
+    if (comparison == 103) { return is_unsigned ? 147 : 157; }
+    return -1;
 }
 
 bool KrtKroSsaScalar(KrtSsaModule ssa, KrtSsaAllocation allocation, KrtKroObject output, ref int32 pc, int32 value) {
@@ -2748,25 +3069,98 @@ bool KrtKroSsaScalar(KrtSsaModule ssa, KrtSsaAllocation allocation, KrtKroObject
         if (!KrtKroSsaRead(ssa,allocation,output,ref pc,ssa.operands[start+1]) || !KrtKroNativeCode(output,ref pc,0xc38948,3)) { return false; }
     }
     if (operands > 0 && !KrtKroSsaRead(ssa,allocation,output,ref pc,ssa.operands[start])) { return false; }
-    if (op == 1) { if (!KrtKroNativeCode(output,ref pc,0xb848,2) || !KrtKroNativeU64(output,ref pc,ssa.args[value])) { return false; } }
+    if (op == 1) {
+        if (ssa.uses[value] > 0 && allocation.registers[value] > 0) {
+            return KrtKroSsaMoveImmediate(output,ref pc,allocation.registers[value],ssa.args[value]);
+        }
+        if (!KrtKroNativeCode(output,ref pc,0xb848,2) || !KrtKroNativeU64(output,ref pc,ssa.args[value])) { return false; }
+    }
     else if (op == 2 || op == 100) {
-        if (!KrtKroNativeCode(output,ref pc,0x858b48,3) || !KrtKroNativeU32(output,ref pc,-8*((int32)ssa.args[value]+1))) { return false; }
+        if (ssa.uses[value] > 0 && allocation.registers[value] > 0) {
+            int32 register_index = allocation.registers[value];
+            int32 code = register_index == 1 ? 0xa58b4c : register_index == 2 ? 0xad8b4c :
+                register_index == 3 ? 0x9d8b48 : register_index == 4 ? 0x858b4c : 0x8d8b4c;
+            if (!KrtKroNativeCode(output,ref pc,code,3) || !KrtKroNativeU32(output,ref pc,-8*((int32)ssa.args[value]+1))) { return false; }
+            return true;
+        }
+        if (!KrtKroNativeFrameRead(output, ref pc, (int32)ssa.args[value])) { return false; }
     } else if (op == 3) { return KrtKroNativeFrameStore(output,ref pc,(int32)ssa.args[value]); }
     else if (op >= 4 && op <= 13) { if (!KrtKroNativeBinaryResult(output,ref pc,op,ssa.extra[value] != 0,false)) { return false; } }
     else if (op == 14 || op == 15) { if (!KrtKroNativeCode(output,ref pc,0xf748,2) || !KrtKroNativeByte(output,ref pc,op == 14 ? 216 : 208)) { return false; } }
     else if (op == 16) {
-        int32 condition = 149; int64 comparison = ssa.args[value]; bool is_unsigned = ssa.extra[value] != 0;
-        if (comparison == 61) { condition = 148; }
-        else if (comparison == 60) { condition = is_unsigned ? 146 : 156; }
-        else if (comparison == 62) { condition = is_unsigned ? 151 : 159; }
-        else if (comparison == 102) { condition = is_unsigned ? 150 : 158; }
-        else if (comparison == 103) { condition = is_unsigned ? 147 : 157; }
+        int32 condition = KrtKroSsaCompareCondition(ssa.args[value],ssa.extra[value] != 0);
+        if (condition < 0) { return false; }
         if (!KrtKroNativeCode(output,ref pc,0xd83948,3) || !KrtKroNativeByte(output,ref pc,15) || !KrtKroNativeByte(output,ref pc,condition) || !KrtKroNativeByte(output,ref pc,192) || !KrtKroNativeCode(output,ref pc,0xc0b60f,3)) { return false; }
+    } else if (op == (int32)KrtNativeOp.Load) {
+        // The address is in rax. The existing width-specific load returns the result there,
+        // including the box pointer for wide values. No expression-stack transfer is needed.
+        if (operands != 1 || !KrtKroNativeMemoryLoad(output, ref pc, (int32)ssa.extra[value])) { return false; }
     } else if (op == 28) { if (!KrtKroNativeTemporaryCast(output,ref pc,(int32)ssa.args[value])) { return false; } }
     else if (op == 31) {
         if (!KrtKroNativeCode(output,ref pc,0xc08548,3) || !KrtKroNativeCode(output,ref pc,0xc0940f,3) || !KrtKroNativeCode(output,ref pc,0xc0b60f,3)) { return false; }
     }
     return KrtKroSsaStore(ssa,allocation,output,ref pc,value);
+}
+
+// Small-object slab allocator helpers (__krt_slab_alloc at +0, __krt_slab_free at +306).
+// 8 power-of-two classes (32..4096 B) backed by 64 KiB mmap chunks; larger requests use direct mmap/munmap.
+// PC32 relocations to weak _KRT_SLAB_STATE (192 B in .data) sit at +75 and +337.
+bool KrtKroEmitSlabHelpers(KrtKroObject output, ref int32 pc) {
+    return KrtKroNativeCode(output, ref pc, 326039825777992, 7) &&
+        KrtKroNativeCode(output, ref pc, 4302365532880896, 7) &&
+        KrtKroNativeCode(output, ref pc, 1217624276655, 7) &&
+        KrtKroNativeCode(output, ref pc, 36045361760126976, 7) &&
+        KrtKroNativeCode(output, ref pc, 69956740849860881, 7) &&
+        KrtKroNativeCode(output, ref pc, 68735762761, 7) &&
+        KrtKroNativeCode(output, ref pc, 13792273871832847, 7) &&
+        KrtKroNativeCode(output, ref pc, 549011913, 7) &&
+        KrtKroNativeCode(output, ref pc, 58899770395146573, 7) &&
+        KrtKroNativeCode(output, ref pc, 39772586527293409, 7) &&
+        KrtKroNativeCode(output, ref pc, 39771534599913493, 7) &&
+        KrtKroNativeCode(output, ref pc, 21677849941985564, 7) &&
+        KrtKroNativeCode(output, ref pc, 37515347666524673, 7) &&
+        KrtKroNativeCode(output, ref pc, 21700559763764416, 7) &&
+        KrtKroNativeCode(output, ref pc, 36953243787991689, 7) &&
+        KrtKroNativeCode(output, ref pc, 36953252378185927, 7) &&
+        KrtKroNativeCode(output, ref pc, 13796576363811049, 7) &&
+        KrtKroNativeCode(output, ref pc, 69956739428578240, 7) &&
+        KrtKroNativeCode(output, ref pc, 39205732449003852, 7) &&
+        KrtKroNativeCode(output, ref pc, 366977193936962, 7) &&
+        KrtKroNativeCode(output, ref pc, 3227136860835275, 7) &&
+        KrtKroNativeCode(output, ref pc, 38646761933276488, 7) &&
+        KrtKroNativeCode(output, ref pc, 22589819870447706, 7) &&
+        KrtKroNativeCode(output, ref pc, 53760832873517377, 7) &&
+        KrtKroNativeCode(output, ref pc, 4097398865920, 7) &&
+        KrtKroNativeCode(output, ref pc, 149153710080, 7) &&
+        KrtKroNativeCode(output, ref pc, 72057592977246464, 7) &&
+        KrtKroNativeCode(output, ref pc, 10689254082047, 7) &&
+        KrtKroNativeCode(output, ref pc, 18395108790435840, 7) &&
+        KrtKroNativeCode(output, ref pc, 67380962672985, 7) &&
+        KrtKroNativeCode(output, ref pc, 39774122183491568, 7) &&
+        KrtKroNativeCode(output, ref pc, 21401283173615644, 7) &&
+        KrtKroNativeCode(output, ref pc, 21673577501726861, 7) &&
+        KrtKroNativeCode(output, ref pc, 21410280035605129, 7) &&
+        KrtKroNativeCode(output, ref pc, 4715269709119625, 7) &&
+        KrtKroNativeCode(output, ref pc, 21672685494948547, 7) &&
+        KrtKroNativeCode(output, ref pc, 62572169, 7) &&
+        KrtKroNativeCode(output, ref pc, 20547673302153793, 7) &&
+        KrtKroNativeCode(output, ref pc, 19703248369729735, 7) &&
+        KrtKroNativeCode(output, ref pc, 163105073, 7) &&
+        KrtKroNativeCode(output, ref pc, 17249526444262671, 7) &&
+        KrtKroNativeCode(output, ref pc, 20279907858771968, 7) &&
+        KrtKroNativeCode(output, ref pc, 20275271597559945, 7) &&
+        KrtKroNativeCode(output, ref pc, 55098940417163395, 7) &&
+        KrtKroNativeCode(output, ref pc, 36952689396909384, 7) &&
+        KrtKroNativeCode(output, ref pc, 20275507854053615, 7) &&
+        KrtKroNativeCode(output, ref pc, 33495522497068673, 7) &&
+        KrtKroNativeCode(output, ref pc, 140539146542, 7) &&
+        KrtKroNativeCode(output, ref pc, 58835365153818624, 7) &&
+        KrtKroNativeCode(output, ref pc, 39772590822260704, 7) &&
+        KrtKroNativeCode(output, ref pc, 39767136553402373, 7) &&
+        KrtKroNativeCode(output, ref pc, 20551941445142796, 7) &&
+        KrtKroNativeCode(output, ref pc, 38645671389939713, 7) &&
+        KrtKroNativeCode(output, ref pc, 3299373350471951, 7) &&
+        KrtKroNativeCode(output, ref pc, 214426493911040, 6);
 }
 
 // ===== SSA code generation =====
@@ -2817,6 +3211,8 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
     bool[] external_used = module.external_used;
     int32 patch_count = 0;
     int32 pc = 0;
+    bool enable_slab = module.function_ast != null;
+    bool uses_slab = false;
     // ArkLink enters the text section base for compact objects. Emit the
     // selected entry function first so that this remains valid even when the
     // source was normalized helper-first. Function ids and call relocations
@@ -2847,8 +3243,8 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
         if (!KrtKroNativeByte(output, ref pc, 85) || !KrtKroNativeByte(output, ref pc, 72) || !KrtKroNativeByte(output, ref pc, 137) || !KrtKroNativeByte(output, ref pc, 229)) { return false; }
         // Physical calls have at most 128 source arguments and one hidden
         // aggregate-result pointer. Scratch slots 0..122 hold stack arguments,
-        // 123 saves rsp, 124 holds indirect targets, 125..126 save registers,
-        // and 127..128 are reserved for wide operations.
+        // 123 saves rsp, 124 holds indirect targets, 125..127 save registers,
+        // and 128..130 are reserved for wide operations.
         int32 arena_bytes = module.function_frame_bytes == null ? 0 : module.function_frame_bytes[function_index];
         if (arena_bytes < 0 || arena_bytes > 16777216) { return false; }
         int64 wide_bytes = 0; int32 wide_block = first_block;
@@ -2861,7 +3257,11 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
             wide_block++;
         }
         int32 wide_arena = (arena_bytes+15)&-16;
-        int64 frame_size = (int64)(frame_slots+129)*8+wide_arena+wide_bytes;
+        // Slots 0..122 are call arguments, 123 saves rsp, 124 is the indirect
+        // target, 125..127 save r12/r13/rbx, and 128..130 are wide-operation
+        // save slots.  Reserve the full tail even when a function does not use
+        // every register so all generated paths retain one stable frame map.
+        int64 frame_size = (int64)(frame_slots+131)*8+wide_arena+wide_bytes;
         if (frame_size > 16777216) { return false; }
         int32 frame = (int32)((frame_size+15)&(int64)-16);
         output.native_wide_base = frame-wide_arena;
@@ -2875,7 +3275,7 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
         }
         // Save even when this function uses only spill slots: a throwing callee
         // can bypass its epilogue before an enclosing handler returns normally.
-        if (!KrtKroNativePreserveRegisters(output,ref pc,frame_slots+125,false)) { return false; }
+        if (!KrtKroNativePreserveSsaRegisters(output,ref pc,frame_slots+125,allocation.used,false)) { return false; }
         int32 parameter = 0;
         while (parameter < module.parameter_counts[function_index]) {
             int32 physical = aggregate_return ? parameter+1 : parameter;
@@ -2899,6 +3299,32 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
             int32 op = ssa.ops[index]; int32 arity = (int32)ssa.extra[index];
             if (op == 0 || op == 101) { index = index+1; continue; }
             last_op = op;
+            // Fuse compare -> branch when the comparison has no other use.
+            // The old path materialized a boolean with setcc/movzx, stored it,
+            // then reloaded and tested it.  A direct inverse-condition jump
+            // keeps the same phi-edge copies while removing that round trip.
+            if (KrtDriverOptimization > 0 && op == 16 && index+1 < ssa.block_ends[block] &&
+                ssa.ops[index+1] == (int32)KrtNativeOp.Branch && ssa.uses[index] == 1 &&
+                ssa.operand_counts[index] > 1 && ssa.operand_counts[index+1] == 1 &&
+                ssa.operands[ssa.operand_starts[index+1]] == index) {
+                int32 condition = KrtKroSsaCompareCondition(ssa.args[index],arity != 0);
+                if (condition < 0 || patch_count+1 >= patch_capacity ||
+                    !KrtKroSsaRead(ssa,allocation,output,ref pc,ssa.operands[ssa.operand_starts[index]+1]) ||
+                    !KrtKroNativeCode(output,ref pc,0xc38948,3) ||
+                    !KrtKroSsaRead(ssa,allocation,output,ref pc,ssa.operands[ssa.operand_starts[index]]) ||
+                    !KrtKroNativeCode(output,ref pc,0xd83948,3) ||
+                    !KrtKroNativeByte(output,ref pc,15) || !KrtKroNativeByte(output,ref pc,(condition-16)^1)) { return false; }
+                int32 false_patch = pc;
+                if (!KrtKroNativeU32(output,ref pc,0)) { return false; }
+                int32 yes = (int32)ssa.args[index+1]; int32 no = (int32)ssa.extra[index+1];
+                if (!KrtKroSsaEdge(ssa,allocation,output,ref pc,block,yes) || !KrtKroNativeByte(output,ref pc,233)) { return false; }
+                patch_offsets[patch_count] = pc; patch_targets[patch_count] = yes; patch_kinds[patch_count] = 1; patch_count = patch_count+1;
+                if (!KrtKroNativeU32(output,ref pc,0) || !KrtKroEmitTextU32(output,false_patch,pc-(false_patch+4)) ||
+                    !KrtKroSsaEdge(ssa,allocation,output,ref pc,block,no) || !KrtKroNativeByte(output,ref pc,233)) { return false; }
+                patch_offsets[patch_count] = pc; patch_targets[patch_count] = no; patch_kinds[patch_count] = 1; patch_count = patch_count+1;
+                if (!KrtKroNativeU32(output,ref pc,0)) { return false; }
+                last_op = (int32)KrtNativeOp.Branch; index = index+2; continue;
+            }
             if (KrtDriverOptimization > 0 && KrtKroSsaScalarOp(op)) {
                 if (!KrtKroSsaScalar(ssa,allocation,output,ref pc,index)) { return false; }
                 index = index+1; continue;
@@ -2909,7 +3335,7 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
                 operand = operand+1;
             }
             bool wide_scratch = op >= 60 && op <= 69;
-            if (wide_scratch && !KrtKroNativePreserveRegisters(output,ref pc,frame_slots+127,false)) { return false; }
+            if (wide_scratch && !KrtKroNativePreserveSsaRegisters(output,ref pc,frame_slots+128,allocation.used,false)) { return false; }
             if (op == 100) {
                 if (!KrtKroNativeFrameLoad(output,ref pc,(int32)ssa.args[index])) { return false; }
             } else if (op == (int32)KrtNativeOp.Nop) { }
@@ -2999,7 +3425,7 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
                 if (arity == 0 && (!KrtKroNativeByte(output, ref pc, 49) || !KrtKroNativeByte(output, ref pc, 192))) { return false; }
                 if (function_index == module.entry) {
                     if (!KrtKroNativeByte(output, ref pc, 72) || !KrtKroNativeByte(output, ref pc, 137) || !KrtKroNativeByte(output, ref pc, 199) || !KrtKroNativeByte(output, ref pc, 184) || !KrtKroNativeU32(output, ref pc, 60) || !KrtKroNativeByte(output, ref pc, 15) || !KrtKroNativeByte(output, ref pc, 5)) { return false; }
-                } else if (!KrtKroNativePreserveRegisters(output,ref pc,frame_slots+125,true) ||
+                } else if (!KrtKroNativePreserveSsaRegisters(output,ref pc,frame_slots+125,allocation.used,true) ||
                     !KrtKroNativeByte(output, ref pc, 72) || !KrtKroNativeByte(output, ref pc, 137) || !KrtKroNativeByte(output, ref pc, 236) || !KrtKroNativeByte(output, ref pc, 93) || !KrtKroNativeByte(output, ref pc, 195)) { return false; }
             } else if (op == (int32)KrtNativeOp.Address) {
                 if (ssa.extra[index] > 2147483647 ||
@@ -3021,9 +3447,24 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
             } else if (op == (int32)KrtNativeOp.Store) {
                 if (!KrtKroNativeByte(output, ref pc, 88) || !KrtKroNativeByte(output, ref pc, 91) || !KrtKroNativeMemoryStore(output, ref pc, arity)) { return false; }
             } else if (op == (int32)KrtNativeOp.Allocate) {
-                if (!KrtKroNativeAllocate(output, ref pc, ssa.args[index])) { return false; }
+                if (enable_slab) {
+                    int64 alloc_stride = ssa.args[index];
+                    int32 effective_stride = alloc_stride > 1 ? (int32)alloc_stride : 1;
+                    if (alloc_stride < 0 || alloc_stride > 2147483647 || patch_count >= patch_capacity ||
+                        !KrtKroNativeByte(output, ref pc, 95) ||
+                        !KrtKroNativeByte(output, ref pc, 190) || !KrtKroNativeU32(output, ref pc, effective_stride) ||
+                        !KrtKroNativeByte(output, ref pc, 232)) { return false; }
+                    patch_offsets[patch_count] = pc; patch_targets[patch_count] = 0; patch_kinds[patch_count] = 4; patch_count = patch_count + 1;
+                    if (!KrtKroNativeU32(output, ref pc, 0) || !KrtKroNativeByte(output, ref pc, 80)) { return false; }
+                    uses_slab = true;
+                } else if (!KrtKroNativeAllocate(output, ref pc, ssa.args[index])) { return false; }
             } else if (op == (int32)KrtNativeOp.Free) {
-                if (!KrtKroNativeFree(output, ref pc)) { return false; }
+                if (enable_slab) {
+                    if (patch_count >= patch_capacity || !KrtKroNativeByte(output, ref pc, 95) || !KrtKroNativeByte(output, ref pc, 232)) { return false; }
+                    patch_offsets[patch_count] = pc; patch_targets[patch_count] = 0; patch_kinds[patch_count] = 5; patch_count = patch_count + 1;
+                    if (!KrtKroNativeU32(output, ref pc, 0)) { return false; }
+                    uses_slab = true;
+                } else if (!KrtKroNativeFree(output, ref pc)) { return false; }
             } else if (op == 30) {
                 // Shift live expression operands below the allocation so that
                 // an allocation inside a larger expression keeps stack order.
@@ -3137,7 +3578,7 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
                     !KrtKroNativeFrameLoad(output, ref pc, record + (op == 53 ? 2 : 1))) { return false; }
             }
             else { return false; }
-            if (wide_scratch && !KrtKroNativePreserveRegisters(output,ref pc,frame_slots+127,true)) { return false; }
+            if (wide_scratch && !KrtKroNativePreserveSsaRegisters(output,ref pc,frame_slots+128,allocation.used,true)) { return false; }
             if (ssa.results[index] && (!KrtKroNativeByte(output,ref pc,88) || !KrtKroSsaStore(ssa,allocation,output,ref pc,index))) { return false; }
             index = index+1;
           }
@@ -3164,6 +3605,15 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
         function_sizes[function_index] = pc - function_offsets[function_index];
         emit_index = emit_index + 1;
     }
+    int32 slab_base = -1;
+    module.slab_reloc_alloc = -1;
+    module.slab_reloc_free = -1;
+    if (uses_slab) {
+        slab_base = pc;
+        if (!KrtKroEmitSlabHelpers(output, ref pc)) { return false; }
+        module.slab_reloc_alloc = slab_base + 71;
+        module.slab_reloc_free = slab_base + 351;
+    }
     int32 data_base = pc;
     if (module.data_length > 0) {
         if (module.data_storage == null || pc + module.data_length > capacity) { return false; }
@@ -3183,6 +3633,8 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
             }
             if (patch_targets[patch] >= module.function_count) { return false; } target = function_offsets[patch_targets[patch]];
         }
+        else if (patch_kinds[patch] == 4) { target = slab_base; }
+        else if (patch_kinds[patch] == 5) { target = slab_base + 308; }
         else { target = data_base + patch_targets[patch]; }
         int32 relative = target - (patch_offsets[patch] + 4);
         if (!KrtKroEmitTextU32(output, patch_offsets[patch], relative)) { return false; }

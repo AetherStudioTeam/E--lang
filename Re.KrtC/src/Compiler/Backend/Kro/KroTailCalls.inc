@@ -128,7 +128,7 @@ static void plan_tail_calls(KROCodegenContext* ctx, KrtIRFunction* func) {
     if (!ctx->tail_site_count) {
         return;
     }
-    if (ctx->optimization_level >= 3) {
+    if (ctx->optimization_level >= 3 || KrtTokenIntegerBits(func->return_type) <= 64) {
         /* Move a single-use call result straight into the hidden accumulator.
          * Its remaining use is an omitted associative combine in this block. */
         for (KrtIRBasicBlock* block = func->entry_block; block; block = block->next) {
@@ -260,6 +260,71 @@ static bool emit_tail_identity_return(KROCodegenContext* ctx, KrtIRValue* value)
 
 #include "KroTailUpdates.inc"
 
+/* Move already computed whole words directly into the next iteration's
+ * permanent parameter registers. One spare register suffices to break a cycle. */
+static bool emit_tail_word_moves(KROCodegenContext* ctx, KrtIRInst* call) {
+    KrtIRFunction* func = ctx->current_function;
+    int count = func->param_count;
+    if (ctx->tail_acc_opcode != KRT_IR_NOP || count < 2 || count > KRT_KRO_TAIL_UPDATE_LIMIT) {
+        return false;
+    }
+    int src[KRT_KRO_TAIL_UPDATE_LIMIT], dst[KRT_KRO_TAIL_UPDATE_LIMIT];
+    unsigned pending = 0;
+    for (int i = 0; i < count; i++) {
+        KrtIRValue* value = &call->operands[i + 1];
+        KROPackedField* field = &ctx->arg_packed[i];
+        if (KrtTokenIntegerBits(value->value_type) != 64 || field->bit_width != 64 || field->bit_offset ||
+            ctx->arg_address_taken[i]) {
+            return false;
+        }
+        dst[i] = field->reg;
+        src[i] = scalar_register64(ctx, value);
+        if ((src[i] < 0 && value->type != KRT_IR_VALUE_INTEGER) || src[i] == KRT_REG_R11) {
+            return false;
+        }
+        if (src[i] != dst[i]) {
+            pending |= 1u << i;
+        }
+    }
+    while (pending) {
+        unsigned reads = 0;
+        for (int i = 0; i < count; i++) {
+            if ((pending & (1u << i)) && src[i] >= 0) {
+                reads |= 1u << src[i];
+            }
+        }
+        bool progressed = false;
+        for (int i = 0; i < count; i++) {
+            if (!(pending & (1u << i)) || (reads & (1u << dst[i]))) {
+                continue;
+            }
+            if (src[i] < 0) {
+                emit_load_imm64_to_reg(ctx, (uint64_t)call->operands[i + 1].data.integer, dst[i]);
+            } else {
+                emit_move_reg_to_reg(ctx, src[i], dst[i]);
+            }
+            pending &= ~(1u << i);
+            progressed = true;
+        }
+        if (!progressed) {
+            /* Every remaining destination has a reader, so all remaining
+             * sources are destinations. R11 cannot still contain a live save. */
+            int i = 0;
+            while (!(pending & (1u << i))) {
+                i++;
+            }
+            emit_move_reg_to_reg(ctx, dst[i], KRT_REG_R11);
+            for (int j = 0; j < count; j++) {
+                if (src[j] == dst[i]) {
+                    src[j] = KRT_REG_R11;
+                }
+            }
+        }
+    }
+    emit_tail_backedge(ctx);
+    return true;
+}
+
 static bool emit_tail_register_copies(KROCodegenContext* ctx, KrtIRInst* call) {
     KrtIRFunction* func = ctx->current_function;
     if (ctx->optimization_level < 3 || ctx->tail_acc_opcode != KRT_IR_NOP || func->param_count < 2 ||
@@ -310,7 +375,7 @@ static bool emit_tail_call(KROCodegenContext* ctx, KrtIRInst* call) {
     if (emit_scheduled_tail_updates(ctx, call)) {
         return true;
     }
-    if (emit_tail_register_copies(ctx, call)) {
+    if (emit_tail_word_moves(ctx, call) || emit_tail_register_copies(ctx, call)) {
         return true;
     }
     KrtIRFunction* func = ctx->current_function;
@@ -324,6 +389,14 @@ static bool emit_tail_call(KROCodegenContext* ctx, KrtIRInst* call) {
         }
         contribution = &combine->operands[same_temporary(&combine->operands[0], &previous->result) ? 1 : 0];
         contribution_reg = scalar_low_register(ctx, contribution);
+    }
+    if (!contribution && ctx->tail_register_argument) {
+        int source = scalar_low_register(ctx, &call->operands[1]);
+        if (source >= 0) {
+            emit_store_parameter_word(ctx, func, 0, 0, source);
+            emit_tail_backedge(ctx);
+            return true;
+        }
     }
     int argument_reg =
         contribution && (contribution_reg < 0 || contribution_reg == KRT_REG_RAX) ? KRT_REG_R9 : KRT_REG_RAX;
