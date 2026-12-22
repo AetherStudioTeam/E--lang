@@ -182,10 +182,13 @@ bool KrtCompilerCompile(KrtCompiler* compiler, ASTNode* ast, void* semantic_anal
     ir_builder->module->optimization_level = compiler->optimization_level;
     IROptimizer* optimizer = ir_optimizer_create();
     if (optimizer) {
-        OptimizationFlags opt_flags =
-            OPT_CONSTANT_FOLDING | OPT_DEAD_CODE_ELIMINATION | OPT_STRENGTH_REDUCTION | OPT_LOOP_INVARIANT_CODE_MOTION;
-        if (compiler->optimization_level == 0) {
-            opt_flags = 0;
+        OptimizationFlags opt_flags = 0;
+        if (compiler->optimization_level >= 1) {
+            opt_flags = OPT_CONSTANT_FOLDING | OPT_CONSTANT_PROPAGATION | OPT_COPY_PROPAGATION |
+                        OPT_STRENGTH_REDUCTION | OPT_CONTROL_FLOW_OPTIMIZATION | OPT_DEAD_CODE_ELIMINATION;
+        }
+        if (compiler->optimization_level >= 2) {
+            opt_flags |= OPT_COMMON_SUBEXPRESSION_ELIMINATION | OPT_LOOP_INVARIANT_CODE_MOTION;
         }
         if (compiler->optimization_level >= 3) {
             opt_flags |= OPT_FUNCTION_INLINING;

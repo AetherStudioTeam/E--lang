@@ -46,31 +46,76 @@ void lexer_mark(KrtLexer lexer, KrtToken token) {
     token.Reset(lexer.position, lexer.line, lexer.column);
 }
 
-void lexer_skip(KrtLexer lexer, KrtToken token) {
-    while (true) {
-        int64 value = lexer_at(lexer, 0);
-        if (value == 32 || value == 9 || value == 10 || value == 13) { lexer_advance(lexer); }
-        else if (value == 47 && lexer_at(lexer, 1) == 47) {
-            while (lexer_at(lexer, 0) >= 0 && lexer_at(lexer, 0) != 10 && lexer_at(lexer, 0) != 13) { lexer_advance(lexer); }
-        } else if (value == 47 && lexer_at(lexer, 1) == 42) {
-            lexer_mark(lexer, token); lexer_advance(lexer); lexer_advance(lexer);
-            while (lexer_at(lexer, 0) >= 0 && !(lexer_at(lexer, 0) == 42 && lexer_at(lexer, 1) == 47)) { lexer_advance(lexer); }
-            if (lexer_at(lexer, 0) < 0) { token.SetError(2); token.SetLength(lexer.position - token.start); return; }
-            lexer_advance(lexer); lexer_advance(lexer);
-        } else { return; }
+bool lexer_skip(KrtLexer lexer, KrtToken token) {
+    int64 position = lexer.position;
+    int64 limit = lexer.length;
+    int64 line = lexer.line;
+    int64 column = lexer.column;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)lexer.source;
+        while (position >= 0 && position < limit) {
+            int64 value = bytes[position];
+            if (value == 32 || value == 9) {
+                position = position + 1; column = column + 1;
+            } else if (value == 10 || value == 13) {
+                position = position + 1; line = line + 1; column = 1;
+            } else if (value == 47 && position < limit - 1 && bytes[position + 1] == 47) {
+                int64 start = position;
+                position = position + 2;
+                while (position < limit && bytes[position] != 10 && bytes[position] != 13) {
+                    position = position + 1;
+                }
+                column = column + (position - start);
+            } else if (value == 47 && position < limit - 1 && bytes[position + 1] == 42) {
+                int64 start = position;
+                int64 start_line = line;
+                int64 start_column = column;
+                position = position + 2; column = column + 2;
+                while (true) {
+                    if (position == limit) {
+                        lexer.position = position; lexer.line = line; lexer.column = column;
+                        token.Reset(start, start_line, start_column);
+                        token.SetError(2); token.SetLength(position - start);
+                        return false;
+                    }
+                    value = bytes[position];
+                    position = position + 1;
+                    if (value == 42 && position < limit && bytes[position] == 47) {
+                        position = position + 1; column = column + 2; break;
+                    }
+                    if (value == 10 || value == 13) { line = line + 1; column = 1; }
+                    else { column = column + 1; }
+                }
+            } else { break; }
+        }
     }
+    lexer.position = position; lexer.line = line; lexer.column = column;
+    return true;
 }
 
 void KrtLexerNext(KrtLexer lexer, KrtToken token) {
-    // An invalid token is recoverable; never leave the cursor stuck on it.
+    // Reset the reused token once, after whitespace. Unterminated comments mark themselves.
+    if (!lexer_skip(lexer, token)) { return; }
     lexer_mark(lexer, token);
-    lexer_skip(lexer, token);
-    if (token.kind == KrtTokenKind.Invalid) { return; }
-    lexer_mark(lexer, token); int64 first = lexer_at(lexer, 0);
+    int64 first = lexer_at(lexer, 0);
     if (first < 0) { return; }
     if (lexer_letter(first)) {
-        token.SetKind(KrtTokenKind.Identifier);
-        while (lexer_letter(lexer_at(lexer, 0)) || lexer_digit(lexer_at(lexer, 0))) { lexer_advance(lexer); }
+        int64 start = lexer.position;
+        int64 end = start + 1;
+        unsafe(using krt.mem;) {
+            byte* bytes = (byte*)lexer.source;
+            while (end < lexer.length) {
+                int64 value = bytes[end];
+                if (!((value >= 65 && value <= 90) || (value >= 97 && value <= 122) ||
+                      (value >= 48 && value <= 57) || value == 95)) { break; }
+                end = end + 1;
+            }
+        }
+        int64 length = end - start;
+        lexer.position = end; lexer.column = lexer.column + length;
+        token.length = length;
+        token.SetKind(KrtLexerWordKind(lexer.source, start, length));
+        return;
     } else if (lexer_digit(first) || (first == 46 && lexer_digit(lexer_at(lexer, 1)))) {
         token.SetKind(KrtTokenKind.Number);
         if (first == 48 && (lexer_at(lexer, 1) == 120 || lexer_at(lexer, 1) == 88)) {
@@ -131,11 +176,11 @@ void KrtLexerNext(KrtLexer lexer, KrtToken token) {
         KrtTokenKind punctuation = KrtLexerPunctuationKind(lexer, ref punctuation_length);
         token.SetKind(punctuation);
         if (punctuation == KrtTokenKind.Unknown) { token.SetError(1); }
-        int32 consumed = 0;
-        while (consumed < punctuation_length) { lexer_advance(lexer); consumed = consumed + 1; }
+        // Lookahead only includes bytes that exist, and punctuation never spans a newline.
+        lexer.position = lexer.position + punctuation_length;
+        lexer.column = lexer.column + punctuation_length;
     }
     token.SetLength(lexer.position - token.start);
-    if (token.category == KrtTokenCategory.Identifier) { token.SetKind(KrtLexerWordKind(lexer.source, token.start, token.length)); }
 }
 
 // Semantic precision follows every canonical even-width integer spelling.
@@ -163,138 +208,9 @@ int32 KrtTokenIntegerBits(KrtTokenKind value) {
 bool KrtTokenIsUnsigned(KrtTokenKind value) { return value >= KrtTokenKind.Uint2 && value <= KrtTokenKind.Uint128; }
 
 KrtTokenKind KrtTokenIntegerType(int32 bits, bool unsigned_value) {
-    if (unsigned_value) {
-        if (bits == 2) { return KrtTokenKind.Uint2; }
-        if (bits == 4) { return KrtTokenKind.Uint4; }
-        if (bits == 6) { return KrtTokenKind.Uint6; }
-        if (bits == 8) { return KrtTokenKind.Uint8; }
-        if (bits == 10) { return KrtTokenKind.Uint10; }
-        if (bits == 12) { return KrtTokenKind.Uint12; }
-        if (bits == 14) { return KrtTokenKind.Uint14; }
-        if (bits == 16) { return KrtTokenKind.Uint16; }
-        if (bits == 18) { return KrtTokenKind.Uint18; }
-        if (bits == 20) { return KrtTokenKind.Uint20; }
-        if (bits == 22) { return KrtTokenKind.Uint22; }
-        if (bits == 24) { return KrtTokenKind.Uint24; }
-        if (bits == 26) { return KrtTokenKind.Uint26; }
-        if (bits == 28) { return KrtTokenKind.Uint28; }
-        if (bits == 30) { return KrtTokenKind.Uint30; }
-        if (bits == 32) { return KrtTokenKind.Uint32; }
-        if (bits == 34) { return KrtTokenKind.Uint34; }
-        if (bits == 36) { return KrtTokenKind.Uint36; }
-        if (bits == 38) { return KrtTokenKind.Uint38; }
-        if (bits == 40) { return KrtTokenKind.Uint40; }
-        if (bits == 42) { return KrtTokenKind.Uint42; }
-        if (bits == 44) { return KrtTokenKind.Uint44; }
-        if (bits == 46) { return KrtTokenKind.Uint46; }
-        if (bits == 48) { return KrtTokenKind.Uint48; }
-        if (bits == 50) { return KrtTokenKind.Uint50; }
-        if (bits == 52) { return KrtTokenKind.Uint52; }
-        if (bits == 54) { return KrtTokenKind.Uint54; }
-        if (bits == 56) { return KrtTokenKind.Uint56; }
-        if (bits == 58) { return KrtTokenKind.Uint58; }
-        if (bits == 60) { return KrtTokenKind.Uint60; }
-        if (bits == 62) { return KrtTokenKind.Uint62; }
-        if (bits == 64) { return KrtTokenKind.Uint64; }
-        if (bits == 66) { return KrtTokenKind.Uint66; }
-        if (bits == 68) { return KrtTokenKind.Uint68; }
-        if (bits == 70) { return KrtTokenKind.Uint70; }
-        if (bits == 72) { return KrtTokenKind.Uint72; }
-        if (bits == 74) { return KrtTokenKind.Uint74; }
-        if (bits == 76) { return KrtTokenKind.Uint76; }
-        if (bits == 78) { return KrtTokenKind.Uint78; }
-        if (bits == 80) { return KrtTokenKind.Uint80; }
-        if (bits == 82) { return KrtTokenKind.Uint82; }
-        if (bits == 84) { return KrtTokenKind.Uint84; }
-        if (bits == 86) { return KrtTokenKind.Uint86; }
-        if (bits == 88) { return KrtTokenKind.Uint88; }
-        if (bits == 90) { return KrtTokenKind.Uint90; }
-        if (bits == 92) { return KrtTokenKind.Uint92; }
-        if (bits == 94) { return KrtTokenKind.Uint94; }
-        if (bits == 96) { return KrtTokenKind.Uint96; }
-        if (bits == 98) { return KrtTokenKind.Uint98; }
-        if (bits == 100) { return KrtTokenKind.Uint100; }
-        if (bits == 102) { return KrtTokenKind.Uint102; }
-        if (bits == 104) { return KrtTokenKind.Uint104; }
-        if (bits == 106) { return KrtTokenKind.Uint106; }
-        if (bits == 108) { return KrtTokenKind.Uint108; }
-        if (bits == 110) { return KrtTokenKind.Uint110; }
-        if (bits == 112) { return KrtTokenKind.Uint112; }
-        if (bits == 114) { return KrtTokenKind.Uint114; }
-        if (bits == 116) { return KrtTokenKind.Uint116; }
-        if (bits == 118) { return KrtTokenKind.Uint118; }
-        if (bits == 120) { return KrtTokenKind.Uint120; }
-        if (bits == 122) { return KrtTokenKind.Uint122; }
-        if (bits == 124) { return KrtTokenKind.Uint124; }
-        if (bits == 126) { return KrtTokenKind.Uint126; }
-        if (bits == 128) { return KrtTokenKind.Uint128; }
-    } else {
-        if (bits == 2) { return KrtTokenKind.Int2; }
-        if (bits == 4) { return KrtTokenKind.Int4; }
-        if (bits == 6) { return KrtTokenKind.Int6; }
-        if (bits == 8) { return KrtTokenKind.Int8; }
-        if (bits == 10) { return KrtTokenKind.Int10; }
-        if (bits == 12) { return KrtTokenKind.Int12; }
-        if (bits == 14) { return KrtTokenKind.Int14; }
-        if (bits == 16) { return KrtTokenKind.Int16; }
-        if (bits == 18) { return KrtTokenKind.Int18; }
-        if (bits == 20) { return KrtTokenKind.Int20; }
-        if (bits == 22) { return KrtTokenKind.Int22; }
-        if (bits == 24) { return KrtTokenKind.Int24; }
-        if (bits == 26) { return KrtTokenKind.Int26; }
-        if (bits == 28) { return KrtTokenKind.Int28; }
-        if (bits == 30) { return KrtTokenKind.Int30; }
-        if (bits == 32) { return KrtTokenKind.Int32; }
-        if (bits == 34) { return KrtTokenKind.Int34; }
-        if (bits == 36) { return KrtTokenKind.Int36; }
-        if (bits == 38) { return KrtTokenKind.Int38; }
-        if (bits == 40) { return KrtTokenKind.Int40; }
-        if (bits == 42) { return KrtTokenKind.Int42; }
-        if (bits == 44) { return KrtTokenKind.Int44; }
-        if (bits == 46) { return KrtTokenKind.Int46; }
-        if (bits == 48) { return KrtTokenKind.Int48; }
-        if (bits == 50) { return KrtTokenKind.Int50; }
-        if (bits == 52) { return KrtTokenKind.Int52; }
-        if (bits == 54) { return KrtTokenKind.Int54; }
-        if (bits == 56) { return KrtTokenKind.Int56; }
-        if (bits == 58) { return KrtTokenKind.Int58; }
-        if (bits == 60) { return KrtTokenKind.Int60; }
-        if (bits == 62) { return KrtTokenKind.Int62; }
-        if (bits == 64) { return KrtTokenKind.Int64; }
-        if (bits == 66) { return KrtTokenKind.Int66; }
-        if (bits == 68) { return KrtTokenKind.Int68; }
-        if (bits == 70) { return KrtTokenKind.Int70; }
-        if (bits == 72) { return KrtTokenKind.Int72; }
-        if (bits == 74) { return KrtTokenKind.Int74; }
-        if (bits == 76) { return KrtTokenKind.Int76; }
-        if (bits == 78) { return KrtTokenKind.Int78; }
-        if (bits == 80) { return KrtTokenKind.Int80; }
-        if (bits == 82) { return KrtTokenKind.Int82; }
-        if (bits == 84) { return KrtTokenKind.Int84; }
-        if (bits == 86) { return KrtTokenKind.Int86; }
-        if (bits == 88) { return KrtTokenKind.Int88; }
-        if (bits == 90) { return KrtTokenKind.Int90; }
-        if (bits == 92) { return KrtTokenKind.Int92; }
-        if (bits == 94) { return KrtTokenKind.Int94; }
-        if (bits == 96) { return KrtTokenKind.Int96; }
-        if (bits == 98) { return KrtTokenKind.Int98; }
-        if (bits == 100) { return KrtTokenKind.Int100; }
-        if (bits == 102) { return KrtTokenKind.Int102; }
-        if (bits == 104) { return KrtTokenKind.Int104; }
-        if (bits == 106) { return KrtTokenKind.Int106; }
-        if (bits == 108) { return KrtTokenKind.Int108; }
-        if (bits == 110) { return KrtTokenKind.Int110; }
-        if (bits == 112) { return KrtTokenKind.Int112; }
-        if (bits == 114) { return KrtTokenKind.Int114; }
-        if (bits == 116) { return KrtTokenKind.Int116; }
-        if (bits == 118) { return KrtTokenKind.Int118; }
-        if (bits == 120) { return KrtTokenKind.Int120; }
-        if (bits == 122) { return KrtTokenKind.Int122; }
-        if (bits == 124) { return KrtTokenKind.Int124; }
-        if (bits == 126) { return KrtTokenKind.Int126; }
-        if (bits == 128) { return KrtTokenKind.Int128; }
-    }
-    return KrtTokenKind.Eof;
+    if (bits < 2 || bits > 128 || bits % 2 != 0) { return KrtTokenKind.Eof; }
+    int32 first = unsigned_value ? (int32)KrtTokenKind.Uint2 : (int32)KrtTokenKind.Int2;
+    return first + bits / 2 - 1;
 }
 
 bool KrtLexerWordEqual(int64 source, int64 start, int64 length, string word, int64 word_length) {

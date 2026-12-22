@@ -161,9 +161,14 @@ KrtPlatform* KrtPlatformCreate(KrtPlatformType type) {
     return platform;
 }
 
+static KrtPlatform* g_current_platform = NULL;
+
 void KrtPlatformDestroy(KrtPlatform* platform) {
     if (!platform) {
         return;
+    }
+    if (platform == g_current_platform) {
+        g_current_platform = NULL;
     }
     KRT_FREE(platform);
 }
@@ -226,9 +231,8 @@ int KrtPlatformExecuteCommand(KrtPlatform* platform, const char* command) {
 }
 
 KrtPlatform* KrtPlatformGetCurrent(void) {
-    static KrtPlatform* current_platform = NULL;
-    if (!current_platform) {
-        current_platform = KrtPlatformCreate(KRT_PLATFORM_DEFAULT);
+    if (!g_current_platform) {
+        g_current_platform = KrtPlatformCreate(KRT_PLATFORM_DEFAULT);
     }
-    return current_platform;
+    return g_current_platform;
 }

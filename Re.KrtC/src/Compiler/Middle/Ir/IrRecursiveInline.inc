@@ -450,6 +450,19 @@ static void recursive_emit_path(KrtRecursiveExpansion* expansion, KrtIRBasicBloc
     }
 }
 
+static bool recursive_scalar_signature(const KrtIRFunction* function) {
+    if (!function->name || !function->entry_block || !KrtTokenIntegerBits(function->return_type) ||
+        function->param_count < 1 || function->param_count > KRT_RECURSIVE_PARAM_LIMIT) {
+        return false;
+    }
+    for (int i = 0; i < function->param_count; i++) {
+        if (function->params[i].is_array || !KrtTokenIntegerBits(function->params[i].type)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool inline_recursive_functions(KrtIRModule* module, IROptimizer* stats) {
     if (!module) {
         return false;
@@ -477,20 +490,11 @@ static bool inline_recursive_functions(KrtIRModule* module, IROptimizer* stats) 
         remaining_growth = KRT_RECURSIVE_GROWTH_LIMIT;
     }
     for (KrtIRFunction* function = module->functions; function; function = function->next) {
-        if (!function->entry_block || !KrtTokenIntegerBits(function->return_type) || function->param_count < 1 ||
-            function->param_count > KRT_RECURSIVE_PARAM_LIMIT) {
-            continue;
-        }
-        bool eligible = true;
-        for (int i = 0; i < function->param_count; i++) {
-            if (function->params[i].is_array || !KrtTokenIntegerBits(function->params[i].type)) {
-                eligible = false;
-            }
-        }
         KrtIRBasicBlock* path[KRT_RECURSIVE_BLOCK_LIMIT];
         int calls = 0, size = 0;
-        if (!eligible || !recursive_check_block(function, function->entry_block, path, 0, &calls, &size) || calls < 2 ||
-            calls > 4 || remaining_growth < size) {
+        if (!recursive_scalar_signature(function) ||
+            !recursive_check_block(function, function->entry_block, path, 0, &calls, &size) || calls < 2 || calls > 4 ||
+            remaining_growth < size) {
             continue;
         }
         int original_size = 0;
@@ -546,7 +550,7 @@ static bool inline_recursive_functions(KrtIRModule* module, IROptimizer* stats) 
             KrtIRModule probe = {.optimization_level = 3, .functions = &candidate};
             IROptimizer probe_stats = {0};
             eliminate_pure_expressions(&probe, &probe_stats);
-            eliminate_unused_integers(&probe);
+            eliminate_unused_integers(probe.functions, NULL);
             expansion.cse_count = probe_stats.cse_count;
             for (KrtIRBasicBlock* block = expansion.first; block; block = block->next) {
                 for (KrtIRInst* inst = block->first_inst; inst; inst = inst->next) {

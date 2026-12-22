@@ -387,9 +387,9 @@ static bool removable_integer(KrtUnusedInteger* value) {
 /* Reusing a value leaves obsolete transfers and argument computations. Delete
  * only unused, nontrapping integer definitions; retain every first call and
  * division even when its result is unused. A worklist visits each use once. */
-static bool eliminate_unused_integers(KrtIRModule* module) {
+static bool eliminate_unused_integers(KrtIRFunction* first, const KrtIRFunction* stop) {
     bool changed = false;
-    for (KrtIRFunction* function = module->functions; function; function = function->next) {
+    for (KrtIRFunction* function = first; function != stop; function = function->next) {
         unsigned count = 0;
         for (KrtIRBasicBlock* b = function->entry_block; b; b = b->next) {
             for (KrtIRInst* i = b->first_inst; i; i = i->next) {

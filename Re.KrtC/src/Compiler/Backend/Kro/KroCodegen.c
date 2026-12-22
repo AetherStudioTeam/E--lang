@@ -985,6 +985,11 @@ static void generate_instruction(KROCodegenContext* ctx, KrtIRInst* inst) {
 
     case KRT_IR_STORE:
         if (inst->operand_count >= 2) {
+            int target = scalar_register64(ctx, &inst->operands[0]);
+            if (inst->operands[1].type == KRT_IR_VALUE_TEMP && target >= 0 &&
+                target == scalar_register64(ctx, &inst->operands[1])) {
+                break;
+            }
             emit_load_for_type(ctx, &inst->operands[1], inst->operands[0].value_type, KRT_REG_RAX, KRT_REG_RDX);
             emit_store_value(ctx, &inst->operands[0]);
         }

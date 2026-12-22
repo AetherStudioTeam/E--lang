@@ -341,6 +341,9 @@ bool KrtArtifactAssembly(KrtKroObject object, KrtNativeModule module, int64 path
             ok = KrtDriverWriteAll(descriptor,(int64)line,length);
         }
     }
+    if (ok && module.slab_reloc_alloc > 0) {
+        ok = KrtArtifactText(descriptor,".section .data\n.balign 8\n\"_KRT_SLAB_STATE\":\n.zero 192\n");
+    }
     delete labels; if (syscall(3,descriptor,0,0,0,0,0) != 0) { ok=false; }
     return ok;
 }

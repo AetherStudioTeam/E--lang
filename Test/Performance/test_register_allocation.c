@@ -108,7 +108,40 @@ static bool test_eligible(RegisterFixture* fixture) {
     return eligible[slot - fixture->context->temp_slots];
 }
 
+/* In the explicit 1->2->1 loop, a definition in the header dominates
+ * block 2 in every iteration. A preheader definition does not re-run:
+ * after its apparent last textual use, another trip can still read it. */
+static void test_loop_intervals(bool loop_definition) {
+    RegisterFixture fixture;
+    test_initialize(&fixture);
+    fixture.function.name = "LoopIntervals";
+    fixture.blocks[0].succ_count = 1;
+    fixture.successors[0][0] = &fixture.blocks[1];
+    fixture.blocks[1].succ_count = 2;
+    fixture.successors[1][0] = &fixture.blocks[2];
+    fixture.successors[1][1] = &fixture.blocks[3];
+    fixture.successors[2][0] = &fixture.blocks[1];
+    if (!loop_definition) {
+        test_append(&fixture, 0, KRT_IR_IMM, 1, -1);
+    }
+    test_append(&fixture, 0, KRT_IR_JUMP, -1, -1);
+    if (loop_definition) {
+        test_append(&fixture, 1, KRT_IR_IMM, 1, -1);
+    }
+    test_append(&fixture, 1, KRT_IR_BRANCH, -1, -1);
+    test_append(&fixture, 2, KRT_IR_COPY, 2, 1);
+    test_append(&fixture, 2, KRT_IR_JUMP, -1, -1);
+    test_append(&fixture, 3, KRT_IR_RETURN, -1, -1);
+    assert(test_eligible(&fixture) == loop_definition);
+    allocate_temporary_registers(fixture.context, &fixture.function);
+    assert(find_temp_location(fixture.context, 1)->reg_low == (loop_definition ? KRT_REG_R9 : -1));
+    release_temporary_storage(fixture.context);
+    free(fixture.context);
+}
+
 int main(void) {
+    test_loop_intervals(false);
+    test_loop_intervals(true);
     RegisterFixture fixture;
     test_diamond(&fixture, true, false, false);
     assert(test_eligible(&fixture));
@@ -178,6 +211,23 @@ int main(void) {
     }
     allocate_temporary_registers(fixture.context, &fixture.function);
     assert(find_temp_location(fixture.context, 1)->reg_low < 0);
+    release_temporary_storage(fixture.context);
+    free(fixture.context);
+
+    /* A named leaf function may use the caller-saved ephemeral register for a
+     * block-local value when every preserved packed register is occupied. */
+    test_initialize(&fixture);
+    fixture.function.name = "LeafEphemeral";
+    test_append(&fixture, 0, KRT_IR_IMM, 1, -1);
+    test_append(&fixture, 0, KRT_IR_COPY, 2, 1);
+    test_append(&fixture, 0, KRT_IR_RETURN, -1, 2);
+    assert(prepare_temporary_storage(fixture.context, &fixture.function));
+    record_function_temporaries(fixture.context, &fixture.function);
+    for (int i = 0; i < KRT_KRO_PACKED_REG_COUNT; i++) {
+        fixture.context->packed_reg_bits[i] = 64;
+    }
+    allocate_temporary_registers(fixture.context, &fixture.function);
+    assert(find_temp_location(fixture.context, 1)->reg_low == KRT_REG_R9);
     release_temporary_storage(fixture.context);
     free(fixture.context);
     return 0;

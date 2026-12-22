@@ -167,8 +167,8 @@ bool KrtCompileNativeSourceModeCore(string source, int32 source_length, KrtKroOb
     }
     KrtCurrentDiagnostics.stage = KrtDiagnosticStage.Optimization;
     if (!KrtNativeOptimize(native_module, KrtDriverOptimization)) { KrtDiagnostic("E_OPTIMIZE", 10, 0); return false; }
-    native_module.ssa = KrtSsaBuild(native_module,unit,lexer.source);
-    if (native_module.ssa == null || !KrtSsaOptimize(native_module.ssa,KrtDriverOptimization)) { KrtDiagnostic("E_SSA",5,0); return false; }
+    native_module.ssa = KrtSsaBuildAtLevel(native_module,unit,lexer.source,KrtDriverOptimization);
+    if (native_module.ssa == null) { KrtDiagnostic("E_SSA",5,0); return false; }
     KrtDriverLastModule = native_module;
     if (KrtDriverArtifactTarget == 2) { return true; }
     if (KrtDriverArtifactTarget == 4) {

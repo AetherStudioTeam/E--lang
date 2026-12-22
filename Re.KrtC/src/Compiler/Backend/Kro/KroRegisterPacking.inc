@@ -141,11 +141,18 @@ static bool can_fuse_integer_branch(KROCodegenContext* ctx, KrtIRBasicBlock* blo
 /* A single adjacent consumer can read a scratch register before it is clobbered.
  * Calls with several arguments, indirect calls and wide operations keep the
  * ordinary allocator: their argument setup can overwrite RAX/RCX. */
-static int forwarded_result_register(KrtIRInst* inst) {
+static int forwarded_result_register(KROCodegenContext* ctx, KrtIRInst* inst) {
     KrtIRInst* next = inst->next;
     int width = KrtTokenIntegerBits(inst->result.value_type);
     if (!next || width <= 0 || width > 64) {
         return -1;
+    }
+    if (ctx->optimization_level >= 2 && next->opcode == KRT_IR_STORE && next->operand_count == 2 &&
+        (next->operands[0].type == KRT_IR_VALUE_VAR || next->operands[0].type == KRT_IR_VALUE_ARG) &&
+        next->operands[0].value_type == inst->result.value_type && next->operands[1].type == KRT_IR_VALUE_TEMP &&
+        next->operands[1].data.index == inst->result.data.index) {
+        int target = scalar_register64(ctx, &next->operands[0]);
+        return target >= 0 ? target : KRT_REG_RAX;
     }
     if (next->opcode == KRT_IR_RETURN && next->operand_count == 1 && next->operands[0].type == KRT_IR_VALUE_TEMP &&
         next->operands[0].data.index == inst->result.data.index) {
@@ -153,7 +160,16 @@ static int forwarded_result_register(KrtIRInst* inst) {
     }
     if (next->opcode == KRT_IR_CALL && next->operand_count == 2 && next->operands[0].type == KRT_IR_VALUE_FUNCTION &&
         next->operands[1].type == KRT_IR_VALUE_TEMP && next->operands[1].data.index == inst->result.data.index) {
-        return KRT_REG_RAX;
+        if (ctx->optimization_level < 2) {
+            return KRT_REG_RAX;
+        }
+        KROTempSlot* tail =
+            next->result.type == KRT_IR_VALUE_TEMP ? find_temp_location(ctx, next->result.data.index) : NULL;
+        if (ctx->tail_register_argument && tail && tail->tail_return && !tail->tail_combine &&
+            (width == 32 || width == 64) && ctx->arg_packed[0].bit_width == width && !ctx->arg_packed[0].bit_offset) {
+            return ctx->arg_packed[0].reg;
+        }
+        return g_arg_regs[0];
     }
     bool binary = next->opcode == KRT_IR_ADD || next->opcode == KRT_IR_SUB || next->opcode == KRT_IR_MUL ||
                   next->opcode == KRT_IR_AND || next->opcode == KRT_IR_OR || next->opcode == KRT_IR_XOR ||
@@ -217,6 +233,31 @@ static void record_function_temporaries(KROCodegenContext* ctx, KrtIRFunction* f
             }
         }
     }
+}
+
+/* R9 is caller-saved and is also used by the scalar/wide division emitters as
+ * a scratch register.  It is therefore only safe for a short-lived temporary
+ * in a function which has no calls, syscalls, division/modulo, or tail-call
+ * rotation.  Keeping this deliberately conservative avoids turning a useful
+ * leaf-function optimization into an ABI or machine-code correctness hazard.
+ * R8 is intentionally not included: wide loads, stores, and shifts use it as
+ * an operand scratch register even in otherwise leaf functions. */
+static bool can_use_leaf_ephemeral_register(KROCodegenContext* ctx, KrtIRFunction* func) {
+    /* White-box allocator fixtures and malformed IR can omit a function name;
+     * keep the old all-packed-registers-full fallback for those contexts. */
+    if (!ctx || !func || !func->name || !func->name[0] || ctx->tail_site_count || func->has_calls ||
+        func->uses_division || func->uses_modulo) {
+        return false;
+    }
+    for (KrtIRBasicBlock* block = func->entry_block; block; block = block->next) {
+        for (KrtIRInst* inst = block->first_inst; inst; inst = inst->next) {
+            if (inst->opcode == KRT_IR_CALL || inst->opcode == KRT_IR_CALL_INDIRECT ||
+                inst->opcode == KRT_IR_SYSCALL || inst->opcode == KRT_IR_DIV || inst->opcode == KRT_IR_MOD) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 /* A full-width local or parameter owns its callee-saved register throughout the
@@ -311,11 +352,11 @@ static int storage_block_index(KrtIRBasicBlock* const* blocks, int count, KrtIRB
     return -1;
 }
 
-/* Preserve a temporary across forward CFG edges only after proving that its
- * sole definition dominates every use. Dominators follow the effective machine
- * edges, including implicit fallthrough, rather than trusting predecessor
- * metadata for instructions after an early return. Explicit loops and large
- * graphs retain the block-local allocator. */
+/* Cut each physical backedge at its destination: in the forward DAG, a loop
+ * header has a second, empty entry. A value can stay in its linear register
+ * interval only if its definition dominates every use even in this stricter
+ * graph. Thus every iteration redefines the value before observing it and a
+ * previous iteration's last use never licenses a premature overwrite. */
 static bool plan_cross_block_temporaries(KROCodegenContext* ctx, KrtIRFunction* func, bool* eligible) {
     if (ctx->optimization_level < 3) {
         return false;
@@ -334,6 +375,8 @@ static bool plan_cross_block_temporaries(KROCodegenContext* ctx, KrtIRFunction* 
     int starts[KRT_KRO_ACYCLIC_BLOCK_LIMIT], count = 0, position = 0;
     uint64_t dominators[KRT_KRO_ACYCLIC_BLOCK_LIMIT][KRT_KRO_DOMINATOR_WORDS] = {{0}};
     bool has_predecessor[KRT_KRO_ACYCLIC_BLOCK_LIMIT] = {false};
+    bool cut[KRT_KRO_ACYCLIC_BLOCK_LIMIT] = {false};
+    int forward[KRT_KRO_ACYCLIC_BLOCK_LIMIT][2], stops[KRT_KRO_ACYCLIC_BLOCK_LIMIT];
     for (KrtIRBasicBlock* block = func->entry_block; block; block = block->next) {
         if (count == KRT_KRO_ACYCLIC_BLOCK_LIMIT) {
             return false;
@@ -346,10 +389,12 @@ static bool plan_cross_block_temporaries(KROCodegenContext* ctx, KrtIRFunction* 
         return false;
     }
     for (int i = 0; i < count; i++) {
-        dominators[i][i / 64] |= UINT64_C(1) << (i % 64);
+        forward[i][0] = forward[i][1] = -1;
+        stops[i] = starts[i];
         KrtIRInst* terminator = blocks[i]->first_inst;
         while (terminator && terminator->opcode != KRT_IR_RETURN && terminator->opcode != KRT_IR_JUMP &&
                terminator->opcode != KRT_IR_BRANCH) {
+            stops[i]++;
             terminator = terminator->next;
         }
         KrtIRBasicBlock* successors[2];
@@ -370,8 +415,22 @@ static bool plan_cross_block_temporaries(KROCodegenContext* ctx, KrtIRFunction* 
         }
         for (int edge = 0; edge < successor_count; edge++) {
             int target = storage_block_index(blocks, count, successors[edge]);
-            if (target <= i) {
+            if (target < 0 || (target <= i && (!target || ctx->tail_site_count))) {
                 return false;
+            }
+            if (target <= i) {
+                cut[target] = true;
+            } else {
+                forward[i][edge] = target;
+            }
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        dominators[i][i / 64] |= UINT64_C(1) << (i % 64);
+        for (int edge = 0; edge < 2; edge++) {
+            int target = forward[i][edge];
+            if (target < 0 || cut[target]) {
+                continue;
             }
             for (int word = 0; word < KRT_KRO_DOMINATOR_WORDS; word++) {
                 if (has_predecessor[target]) {
@@ -400,7 +459,7 @@ static bool plan_cross_block_temporaries(KROCodegenContext* ctx, KrtIRFunction* 
             }
         }
         int offset = slot->first_position - starts[low];
-        if (offset < 0 || offset >= blocks[low]->inst_count ||
+        if (offset < 0 || offset >= blocks[low]->inst_count || slot->first_position > stops[low] ||
             !KrtTokenIntegerBits(blocks[low]->insts[offset]->result.value_type) || (ctx->tail_site_count && low == 0)) {
             eligible[i] = false;
             continue;
@@ -424,7 +483,7 @@ static bool plan_cross_block_temporaries(KROCodegenContext* ctx, KrtIRFunction* 
                     continue;
                 }
                 int definition = definition_block[index];
-                if (slot->first_position >= position ||
+                if (inst->opcode == KRT_IR_PHI || slot->first_position >= position ||
                     !(dominators[block][definition / 64] & (UINT64_C(1) << (definition % 64)))) {
                     eligible[index] = false;
                 }
@@ -432,7 +491,7 @@ static bool plan_cross_block_temporaries(KROCodegenContext* ctx, KrtIRFunction* 
         }
     }
     KRT_FREE(definition_block);
-    /* TRE adds backedges after this analysis. It re-executes each dominating
+    /* In acyclic IR, TRE adds backedges after this analysis. It re-executes each dominating
      * definition on the next iteration; entry definitions are excluded because
      * the guarded tail-loop rotation can bypass that block. Parameter updates
      * use permanently reserved registers, outside the temporary owner set. */
@@ -444,8 +503,21 @@ static bool plan_cross_block_temporaries(KROCodegenContext* ctx, KrtIRFunction* 
     return false;
 }
 
-/* Block-local SSA values reuse registers. Proven acyclic cross-block values use
- * the same intervals, retaining owners across blocks until their last use. */
+/* The argument and arithmetic emitters may overwrite R9 at any of these
+ * instructions. Treat the endpoints as clobbers too: call argument setup can
+ * destroy R9 before its value has been consumed. */
+static int next_ephemeral_clobber(KrtIRInst* inst, int position) {
+    for (; inst; inst = inst->next, position++) {
+        KrtIROpcode op = inst->opcode;
+        if (op == KRT_IR_CALL || op == KRT_IR_CALL_INDIRECT || op == KRT_IR_SYSCALL || op == KRT_IR_DIV ||
+            op == KRT_IR_MOD) {
+            break;
+        }
+    }
+    return position;
+}
+
+/* A proven forward live interval can retain its owner across block boundaries. */
 static void allocate_temporary_registers(KROCodegenContext* ctx, KrtIRFunction* func) {
     unsigned permanent = 0;
     for (int i = 0; i < KRT_KRO_PACKED_REG_COUNT; i++) {
@@ -456,17 +528,29 @@ static void allocate_temporary_registers(KROCodegenContext* ctx, KrtIRFunction* 
     bool* cross_block = KRT_CALLOC(ctx->temp_slot_count ? ctx->temp_slot_count : 1, sizeof(*cross_block));
     bool global_intervals = cross_block && plan_cross_block_temporaries(ctx, func, cross_block);
     KROTempSlot* owners[KRT_KRO_PACKED_REG_COUNT] = {0};
+    /* Volatile R9 is never part of the save set. */
+    KROTempSlot* ephemeral_owner = NULL;
+    const int ephemeral_reg = KRT_REG_R9;
+    bool allow_ephemeral = can_use_leaf_ephemeral_register(ctx, func);
+    bool local_ephemeral = ctx->optimization_level >= 3 && func->name && func->name[0] && !ctx->tail_site_count;
     int position = 0;
     for (KrtIRBasicBlock* block = func->entry_block; block; block = block->next) {
         if (!global_intervals) {
             memset(owners, 0, sizeof(owners));
         }
+        int clobber = local_ephemeral && !allow_ephemeral ? next_ephemeral_clobber(block->first_inst, position) : -1;
         for (KrtIRInst* inst = block->first_inst; inst; inst = inst->next, position++) {
+            if (clobber >= 0 && position > clobber) {
+                clobber = next_ephemeral_clobber(inst, position);
+            }
             mark_low_word_operands(ctx, inst);
             for (int i = 0; i < KRT_KRO_PACKED_REG_COUNT; i++) {
                 if (owners[i] && owners[i]->last_position <= position) {
                     owners[i] = NULL;
                 }
+            }
+            if (ephemeral_owner && ephemeral_owner->last_position <= position) {
+                ephemeral_owner = NULL;
             }
             if (inst->result.type != KRT_IR_VALUE_TEMP) {
                 continue;
@@ -482,11 +566,17 @@ static void allocate_temporary_registers(KROCodegenContext* ctx, KrtIRFunction* 
                 continue;
             }
             if (!slot->cross_block && slot->use_count == 1 && slot->width <= 64) {
-                int reg = forwarded_result_register(inst);
+                int reg = forwarded_result_register(ctx, inst);
                 if (reg >= 0) {
                     slot->reg_low = reg;
                     continue;
                 }
+            }
+            if (local_ephemeral && !ephemeral_owner && slot->width <= 64 &&
+                (allow_ephemeral || (!slot->cross_block && slot->last_position < clobber))) {
+                slot->reg_low = ephemeral_reg;
+                ephemeral_owner = slot;
+                continue;
             }
             int available[2], count = 0, needed = slot->width > 64 ? 2 : 1;
             for (int i = 0; i < KRT_KRO_PACKED_REG_COUNT && count < needed; i++) {
@@ -495,6 +585,11 @@ static void allocate_temporary_registers(KROCodegenContext* ctx, KrtIRFunction* 
                 }
             }
             if (count < needed) {
+                if (needed == 1 && allow_ephemeral && !slot->cross_block && !ephemeral_owner) {
+                    slot->reg_low = ephemeral_reg;
+                    ephemeral_owner = slot;
+                    continue;
+                }
                 continue;
             }
             slot->reg_low = g_packed_regs[available[0]];
@@ -511,6 +606,93 @@ static void allocate_temporary_registers(KROCodegenContext* ctx, KrtIRFunction* 
 }
 
 static void plan_tail_register_updates(KROCodegenContext* ctx, KrtIRFunction* func);
+
+/* In full-word functions under pressure, reserve packed fields for the most
+ * frequently referenced named values inside loops first. These fields never
+ * change owners, so a variable updated on the backedge remains live through
+ * calls as well. Mixed-width packing and address-taken values keep their
+ * existing layout. CFG information here is a cost hint only. */
+static void prioritize_loop_storage(KROCodegenContext* ctx, KrtIRFunction* func) {
+    int params = ctx->current_param_count, total = params + ctx->local_var_count;
+    if (ctx->optimization_level < 3 || ctx->tail_site_count || !ctx->local_var_count ||
+        total <= KRT_KRO_PACKED_REG_COUNT) {
+        return;
+    }
+    KROPackedField* fields[KRT_KRO_MAX_ARGS + KRT_KRO_MAX_LOCAL_VARS];
+    unsigned char score[KRT_KRO_MAX_ARGS + KRT_KRO_MAX_LOCAL_VARS] = {0};
+    int full = 0;
+    for (int i = 0; i < total; i++) {
+        bool arg = i < params;
+        KROLocalVar* local = arg ? NULL : &ctx->local_vars[i - params];
+        int width = KrtTokenIntegerBits(arg ? func->params[i].type : local->type);
+        fields[i] = NULL;
+        if (!width || (arg ? ctx->arg_address_taken[i] || func->params[i].is_array : local->address_taken)) {
+            continue;
+        }
+        if (width != 64) {
+            return;
+        }
+        fields[i] = arg ? &ctx->arg_packed[i] : &local->packed;
+        full++;
+    }
+    if (full <= KRT_KRO_PACKED_REG_COUNT) {
+        return;
+    }
+    KrtIRBasicBlock* blocks[KRT_KRO_ACYCLIC_BLOCK_LIMIT];
+    int count = 0, ranges[KRT_KRO_ACYCLIC_BLOCK_LIMIT + 1] = {0};
+    for (KrtIRBasicBlock* block = func->entry_block; block; block = block->next) {
+        if (count == KRT_KRO_ACYCLIC_BLOCK_LIMIT) {
+            return;
+        }
+        blocks[count++] = block;
+    }
+    for (int b = 0; b < count; b++) {
+        for (int edge = 0; edge < blocks[b]->succ_count; edge++) {
+            int header = storage_block_index(blocks, b + 1, blocks[b]->succs[edge]);
+            if (header >= 0) {
+                ranges[header]++;
+                ranges[b + 1]--;
+            }
+        }
+    }
+    int depth = 0;
+    for (int b = 0; b < count; b++) {
+        depth += ranges[b];
+        if (!depth) {
+            continue;
+        }
+        for (KrtIRInst* inst = blocks[b]->first_inst; inst; inst = inst->next) {
+            for (int k = -1; k < inst->operand_count; k++) {
+                KrtIRValue* value = k < 0 ? &inst->result : &inst->operands[k];
+                int index = -1;
+                if (value->type == KRT_IR_VALUE_ARG && value->data.index < params) {
+                    index = value->data.index;
+                } else if (value->type == KRT_IR_VALUE_VAR) {
+                    KROLocalVar* local = find_local_var(ctx, value->data.name);
+                    if (local) {
+                        index = params + (int)(local - ctx->local_vars);
+                    }
+                }
+                if (index >= 0 && fields[index] && score[index] < 255) {
+                    score[index]++;
+                }
+            }
+        }
+    }
+    for (int k = 0; k < KRT_KRO_PACKED_REG_COUNT; k++) {
+        int best = -1;
+        for (int i = 0; i < total; i++) {
+            if (score[i] && (best < 0 || score[i] > score[best])) {
+                best = i;
+            }
+        }
+        if (best < 0) {
+            break;
+        }
+        allocate_packed_field(ctx, TOKEN_UINT64, fields[best]);
+        score[best] = 0;
+    }
+}
 
 static void plan_function_storage(KROCodegenContext* ctx, KrtIRFunction* func) {
     for (KrtIRBasicBlock* block = func->entry_block; block; block = block->next) {
@@ -541,14 +723,15 @@ static void plan_function_storage(KROCodegenContext* ctx, KrtIRFunction* func) {
     }
     record_function_temporaries(ctx, func);
     plan_tail_calls(ctx, func);
+    prioritize_loop_storage(ctx, func);
     for (int i = 0; i < ctx->current_param_count; i++) {
-        if (!ctx->arg_address_taken[i] && !func->params[i].is_array) {
+        if (!ctx->arg_address_taken[i] && !func->params[i].is_array && !ctx->arg_packed[i].bit_width) {
             allocate_packed_field(ctx, func->params[i].type, &ctx->arg_packed[i]);
         }
     }
     for (int i = 0; i < ctx->local_var_count; i++) {
         KROLocalVar* var = &ctx->local_vars[i];
-        if (!var->address_taken) {
+        if (!var->address_taken && !var->packed.bit_width) {
             allocate_packed_field(ctx, var->type, &var->packed);
         }
         if (var->packed.bit_width) {
