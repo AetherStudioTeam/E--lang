@@ -49,8 +49,6 @@ typedef struct {
 typedef struct {
     KROWriter* writer;
     int optimization_level;
-    FILE* output_file;
-    char output_filename[256];
     int32_t* string_const_sym_indices;
     int string_const_count;
     int is_main_func;
@@ -84,7 +82,7 @@ typedef struct {
     int phi_operand_index;
 } KROCodegenContext;
 
-/** @brief Emit a KRO object for module into output_file; output_filename names diagnostics. */
-void KrtKrtGenerate(FILE* output_file, const char* output_filename, KrtIRModule* module);
+/** @brief Emit a KRO object and report generation or write failures. */
+bool KrtKrtGenerate(FILE* output_file, const char* output_filename, KrtIRModule* module);
 
 #endif

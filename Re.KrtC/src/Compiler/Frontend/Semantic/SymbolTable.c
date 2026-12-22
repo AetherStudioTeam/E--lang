@@ -107,76 +107,65 @@ SymbolTable* symbol_table_create(void) {
     }
 
     table->global_scope->scope_level = 0;
-    table->current_scope = table->global_scope;
+    table->global_scope->owner = table;
+    table->owned_scope = table->current_scope = table->global_scope;
 
     table->parent_table = NULL;
 
     return table;
 }
 
+static void symbol_entry_free(SymbolEntry* sym) {
+    KRT_FREE(sym->class_type_name);
+    KRT_FREE(sym->base_class_name);
+    KRT_FREE(sym->name);
+    KRT_FREE(sym);
+}
+
+static SymbolTable* release_entries(SymbolTable* tail, SymbolEntry* sym) {
+    while (sym) {
+        SymbolEntry* next = sym->scope_next;
+        SymbolTable* nested = sym->nested_table;
+        if (nested && !nested->destroyed) {
+            nested->destroyed = true;
+            tail->destroy_next = nested;
+            tail = nested;
+        }
+        symbol_entry_free(sym);
+        sym = next;
+    }
+    return tail;
+}
+
+/* Keep the table headers alive until every alias (including a class's self
+ * entry) has been visited. Entering a nested scope only borrows its cursor. */
 void symbol_table_destroy(SymbolTable* table) {
-    if (!table) {
+    if (!table || table->destroyed) {
         return;
     }
-
-    SymbolScope* scope = table->current_scope ? table->current_scope : table->global_scope;
-    while (scope) {
-        SymbolScope* next_scope = scope->parent;
-
-        SymbolEntry* sym = scope->symbols;
-        while (sym) {
-            SymbolEntry* next_sym = sym->scope_next;
-            if (sym->nested_table && sym->nested_table != table) {
-                SymbolTable* nested = sym->nested_table;
-                sym->nested_table = NULL;
-                /* Several entries can alias one nested table; only the first
-                 * destroys it. */
-                if (!nested->destroyed) {
-                    nested->destroyed = true;
-                    symbol_table_destroy(nested);
-                }
-            } else {
-                sym->nested_table = NULL;
-            }
-            KRT_FREE(sym->name);
-            KRT_FREE(sym);
-            sym = next_sym;
+    SymbolTable* tail = table;
+    table->destroyed = true;
+    for (SymbolTable* current = table; current; current = current->destroy_next) {
+        tail = release_entries(tail, current->detached_entries);
+        SymbolScope* scope = current->owned_scope;
+        while (scope) {
+            SymbolScope* parent = scope->parent;
+            tail = release_entries(tail, scope->symbols);
+            KRT_FREE(scope->hash_table);
+            KRT_FREE(scope);
+            scope = parent;
         }
-
-        KRT_FREE(scope->hash_table);
-        KRT_FREE(scope);
-        scope = next_scope;
+        KRT_FREE(current->hash_table);
     }
-
-    /* enter_nested_scope may have left current_scope pointing into a nested
-     * table, in which case the global scope is not on the chain above. */
-    if (table->global_scope) {
-        int reachable = 0;
-        for (SymbolScope* s = table->current_scope; s; s = s->parent) {
-            if (s == table->global_scope) {
-                reachable = 1;
-                break;
-            }
-        }
-        if (!reachable) {
-            SymbolEntry* sym = table->global_scope->symbols;
-            while (sym) {
-                SymbolEntry* next_sym = sym->scope_next;
-                KRT_FREE(sym->name);
-                KRT_FREE(sym);
-                sym = next_sym;
-            }
-            KRT_FREE(table->global_scope->hash_table);
-            KRT_FREE(table->global_scope);
-        }
+    while (table) {
+        SymbolTable* next = table->destroy_next;
+        KRT_FREE(table);
+        table = next;
     }
-
-    KRT_FREE(table->hash_table);
-    KRT_FREE(table);
 }
 
 void symbol_table_push_scope(SymbolTable* table) {
-    if (!table) {
+    if (!table || !table->current_scope) {
         return;
     }
 
@@ -186,48 +175,42 @@ void symbol_table_push_scope(SymbolTable* table) {
     }
 
     new_scope->parent = table->current_scope;
-    new_scope->scope_level = table->current_scope->scope_level + 1;
+    new_scope->owner = new_scope->parent->owner;
+    new_scope->scope_level = new_scope->parent->scope_level + 1;
+    new_scope->owner->owned_scope = new_scope->owner->current_scope = new_scope;
     table->current_scope = new_scope;
 }
 
 void symbol_table_pop_scope(SymbolTable* table) {
-    if (!table || !table->current_scope || table->current_scope == table->global_scope) {
+    if (!table || !table->current_scope || !table->current_scope->parent) {
         return;
     }
 
     SymbolScope* old_scope = table->current_scope;
     table->current_scope = old_scope->parent;
+    table = old_scope->owner;
+    table->owned_scope = table->current_scope = old_scope->parent;
 
     SymbolEntry* sym = old_scope->symbols;
     while (sym) {
         SymbolEntry* next_sym = sym->scope_next;
 
         unsigned int hash = hash_string(sym->name, table->hash_size);
-        SymbolEntry* entry = table->hash_table[hash];
-        SymbolEntry* prev = NULL;
-
-        bool found = false;
-        while (entry) {
-            if (entry == sym) {
-                if (prev) {
-                    prev->next = entry->next;
-                } else {
-                    table->hash_table[hash] = entry->next;
-                }
-                found = true;
-                break;
-            }
-            prev = entry;
-            entry = entry->next;
+        SymbolEntry** link = &table->hash_table[hash];
+        while (*link && *link != sym) {
+            link = &(*link)->next;
         }
-
-        if (!found) {
-            /* Not in the table-level index (scope-only entry): release it. */
+        if (*link) {
+            *link = sym->next;
             table->symbol_count--;
         }
-        KRT_FREE(sym->name);
-        KRT_FREE(sym);
-
+        if (sym->nested_table && sym->nested_table != table) {
+            /* Another scope may still name this table. Release all aliases together. */
+            sym->scope_next = table->detached_entries;
+            table->detached_entries = sym;
+        } else {
+            symbol_entry_free(sym);
+        }
         sym = next_sym;
     }
 
@@ -253,6 +236,7 @@ SymbolEntry* symbol_table_declare(SymbolTable* table, const char* name, SymbolTy
     }
 
     SymbolScope* scope = table->current_scope;
+    table = scope->owner;
     if (((size_t)scope->symbol_count + 1) * 4 >= (size_t)scope->hash_size * 3 && !grow_scope_index(scope)) {
         return NULL;
     }
@@ -280,8 +264,8 @@ SymbolEntry* symbol_table_declare(SymbolTable* table, const char* name, SymbolTy
     sym->next = table->hash_table[hash];
     table->hash_table[hash] = sym;
 
-    sym->scope_next = table->current_scope->symbols;
-    table->current_scope->symbols = sym;
+    sym->scope_next = scope->symbols;
+    scope->symbols = sym;
     unsigned scope_hash = hash_string(name, scope->hash_size);
     sym->scope_hash_next = scope->hash_table[scope_hash];
     scope->hash_table[scope_hash] = sym;
@@ -377,6 +361,10 @@ SymbolEntry* symbol_table_lookup(SymbolTable* table, const char* name) {
     return NULL;
 }
 
+SymbolEntry* KrtSymbolTableLookupMember(SymbolTable* table, const char* name) {
+    return table && name ? lookup_in_scope(table->global_scope, name) : NULL;
+}
+
 SymbolEntry* symbol_table_lookup_current_scope(SymbolTable* table, const char* name) {
     if (!table || !table->current_scope || !name) {
         return NULL;
@@ -423,11 +411,6 @@ bool symbol_table_query_var_type(SymbolTable* table, const char* name, KrtTokenT
     return true;
 }
 
-
-
-
-
-
 const char* symbol_type_to_string(SymbolType type) {
     switch (type) {
     case SYMBOL_VARIABLE:
@@ -464,7 +447,6 @@ const char* symbol_state_to_string(SymbolState state) {
     }
 }
 
-
 void symbol_table_add_error(SymbolTable* table, const char* format, ...) {
     if (!table || !format) {
         return;
@@ -484,9 +466,6 @@ void symbol_table_add_error(SymbolTable* table, const char* format, ...) {
     KrtError("符号表错误: %s", buffer);
     table->error_count++;
 }
-
-
-
 
 struct SymbolScope* symbol_table_enter_nested_scope(SymbolTable* table, SymbolEntry* entry) {
     if (!table || !entry) {

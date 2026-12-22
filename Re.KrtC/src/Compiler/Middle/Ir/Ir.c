@@ -1531,17 +1531,23 @@ void KrtIrBuilderDestroy(KrtIRBuilder* builder) {
     KRT_FREE(builder);
 }
 
-void KrtIrRegisterClassLayout(KrtIRBuilder* builder, const char* class_name, ASTNode* class_body, bool is_struct) {
-    if (!builder || !class_name) {
-        return;
-    }
-    for (int i = 0; i < builder->layout_count; i++) {
-        if (!strcmp(builder->layouts[i].class_name, class_name)) {
-            return;
+int KrtIrLayoutFindIndex(const KrtIRBuilder* builder, const char* class_name) {
+    if (builder && class_name) {
+        for (int i = 0; i < builder->layout_count; i++) {
+            if (!strcmp(builder->layouts[i].class_name, class_name)) {
+                return i;
+            }
         }
     }
+    return -1;
+}
 
-    KrtIRClassLayout layout = {0};
+void KrtIrRegisterClassLayout(KrtIRBuilder* builder, const char* class_name, ASTNode* class_body, bool is_struct) {
+    if (!builder || !class_name || KrtIrLayoutFindIndex(builder, class_name) >= 0) {
+        return;
+    }
+
+    KrtIRClassLayout layout = {.base_index = -1};
     layout.class_name = KRT_STRDUP(class_name);
     layout.is_struct = is_struct ? 1 : 0;
     layout.field_capacity = 8;
@@ -1608,65 +1614,42 @@ allocation_failed:
     KRT_COMPILE_ERROR("Unable to allocate IR class layout for '%s'", class_name);
 }
 
-int KrtIrLayoutGetOffset(KrtIRBuilder* builder, const char* class_name, const char* field_name) {
-    if (!builder || !class_name || !field_name) {
-        return -1;
+static const KrtIRFieldOffset* ir_layout_find_field(const KrtIRBuilder* builder, const char* class_name,
+                                                    const char* field_name) {
+    if (!field_name) {
+        return NULL;
     }
-
-    for (int i = 0; i < builder->layout_count; i++) {
-        if (strcmp(builder->layouts[i].class_name, class_name) == 0) {
-            for (int j = 0; j < builder->layouts[i].field_count; j++) {
-                if (strcmp(builder->layouts[i].fields[j].name, field_name) == 0) {
-                    return builder->layouts[i].fields[j].offset;
-                }
+    int index = KrtIrLayoutFindIndex(builder, class_name);
+    while (index >= 0) {
+        const KrtIRClassLayout* layout = &builder->layouts[index];
+        for (int i = 0; i < layout->field_count; i++) {
+            if (!strcmp(layout->fields[i].name, field_name)) {
+                return &layout->fields[i];
             }
         }
+        index = layout->base_index;
     }
-    return -1;
+    return NULL;
+}
+
+int KrtIrLayoutGetOffset(KrtIRBuilder* builder, const char* class_name, const char* field_name) {
+    const KrtIRFieldOffset* field = ir_layout_find_field(builder, class_name, field_name);
+    return field ? field->offset : -1;
 }
 
 int KrtIrLayoutIsStruct(KrtIRBuilder* builder, const char* class_name) {
-    if (!builder || !class_name) {
-        return 0;
-    }
-
-    for (int i = 0; i < builder->layout_count; i++) {
-        if (strcmp(builder->layouts[i].class_name, class_name) == 0) {
-            return builder->layouts[i].is_struct;
-        }
-    }
-    return 0;
+    int index = KrtIrLayoutFindIndex(builder, class_name);
+    return index >= 0 && builder->layouts[index].is_struct;
 }
 
 KrtTokenType KrtIrLayoutGetType(KrtIRBuilder* builder, const char* class_name, const char* field_name) {
-    if (!builder || !class_name || !field_name) {
-        return TOKEN_EOF;
-    }
-    for (int i = 0; i < builder->layout_count; i++) {
-        if (strcmp(builder->layouts[i].class_name, class_name) != 0) {
-            continue;
-        }
-        for (int j = 0; j < builder->layouts[i].field_count; j++) {
-            KrtIRFieldOffset* field = &builder->layouts[i].fields[j];
-            if (strcmp(field->name, field_name) == 0) {
-                return field->type;
-            }
-        }
-    }
-    return TOKEN_EOF;
+    const KrtIRFieldOffset* field = ir_layout_find_field(builder, class_name, field_name);
+    return field ? field->type : TOKEN_EOF;
 }
 
 int KrtIrLayoutGetSize(KrtIRBuilder* builder, const char* class_name) {
-    if (!builder || !class_name) {
-        return 0;
-    }
-
-    for (int i = 0; i < builder->layout_count; i++) {
-        if (strcmp(builder->layouts[i].class_name, class_name) == 0) {
-            return builder->layouts[i].size;
-        }
-    }
-    return 0;
+    int index = KrtIrLayoutFindIndex(builder, class_name);
+    return index >= 0 ? builder->layouts[index].size : 0;
 }
 
 static const char* ir_opcode_names[] = {"load",

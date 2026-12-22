@@ -2,6 +2,7 @@
 #define KRT_IR_MEMORY_H
 
 #include "../../../Core/Utils/KrtCommon.h"
+#include "../../../Core/Memory/Size.h"
 #include <time.h>
 
 #define KRT_DEFAULT_POOL_SIZE (4 * 1024)
@@ -47,7 +48,7 @@ typedef enum {
 
 typedef struct KrtPoolNode {
     struct KrtPoolNode* next;
-    _Alignas(max_align_t) char data[];
+    _Alignas(KrtMaxAlign) char data[];
 } KrtPoolNode;
 
 typedef struct {

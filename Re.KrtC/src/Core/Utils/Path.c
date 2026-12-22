@@ -11,6 +11,9 @@
 #else
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 #ifndef KRT_MAX_PATH
@@ -144,6 +147,14 @@ int KrtGetExecutableDirectory(char* result, size_t size) {
     strcpy(result, path);
     return 0;
 #else
+#ifdef __APPLE__
+    char executable[PATH_MAX], path[PATH_MAX];
+    uint32_t length = sizeof(executable);
+    if (_NSGetExecutablePath(executable, &length) != 0 || !realpath(executable, path)) {
+        KrtError("Cannot resolve the executable path");
+        return -1;
+    }
+#else
     char path[1024];
     ssize_t len = readlink("/proc/self/exe", path, sizeof(path) - 1);
     if (len <= 0 || (size_t)len >= sizeof(path) - 1) {
@@ -151,6 +162,7 @@ int KrtGetExecutableDirectory(char* result, size_t size) {
         return -1;
     }
     path[len] = '\0';
+#endif
 
     char* last_slash = strrchr(path, '/');
     if (last_slash) {

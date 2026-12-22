@@ -81,6 +81,7 @@ static int preprocessor_test(int benchmark) {
 }
 
 static int symbols_test(int benchmark) {
+    size_t baseline = KrtMemoryGetBlockCount();
     SymbolTable* table = symbol_table_create();
     CHECK(table);
     SymbolEntry* outer = symbol_table_define(table, "shadow", SYMBOL_VARIABLE, 1, NULL);
@@ -97,6 +98,7 @@ static int symbols_test(int benchmark) {
     CHECK(symbol_table_lookup_current_scope(table, "symbol_0") == NULL);
     CHECK(symbol_table_lookup_scope_chain(table, "symbol_0") != NULL);
     symbol_table_pop_scope(table);
+    CHECK(table->symbol_count == 4001);
     CHECK(symbol_table_lookup_scope_chain(table, "shadow") == outer);
     if (benchmark) {
         double start = now_seconds();
@@ -113,25 +115,91 @@ static int symbols_test(int benchmark) {
     SymbolEntry* ns = symbol_table_define(table, "Nested", SYMBOL_NAMESPACE, 0, NULL);
     CHECK(ns);
     SymbolScope* saved = symbol_table_enter_nested_scope(table, ns);
-    CHECK(symbol_table_define(table, "member", SYMBOL_VARIABLE, 0, NULL));
-    CHECK(symbol_table_lookup_scope_chain(ns->nested_table, "member"));
+    SymbolEntry* member = symbol_table_define(table, "member", SYMBOL_VARIABLE, 0, NULL);
+    CHECK(saved && member);
+    CHECK(symbol_table_lookup_scope_chain(ns->nested_table, "member") == member);
+    CHECK(symbol_table_lookup(ns->nested_table, "member") == member);
+    symbol_table_push_scope(table);
+    CHECK(symbol_table_define(table, "member", SYMBOL_VARIABLE, 0, NULL) != member);
+    CHECK(KrtSymbolTableLookupMember(ns->nested_table, "member") == member);
+    symbol_table_pop_scope(table);
     symbol_table_exit_nested_scope(table, saved);
     CHECK(symbol_table_lookup_current_scope(table, "member") == NULL);
+    CHECK(symbol_table_lookup(table, "member") == NULL);
+    SymbolEntry* alias = symbol_table_define(table, "Alias", SYMBOL_NAMESPACE, 0, NULL);
+    CHECK(alias);
+    alias->nested_table = ns->nested_table;
+    symbol_table_push_scope(table);
+    SymbolEntry* first_alias = symbol_table_define(table, "A", SYMBOL_NAMESPACE, 0, NULL);
+    SymbolEntry* second_alias = symbol_table_define(table, "B", SYMBOL_NAMESPACE, 0, NULL);
+    CHECK(first_alias && second_alias);
+    first_alias->nested_table = second_alias->nested_table = ns->nested_table;
+    symbol_table_pop_scope(table);
+    CHECK(KrtSymbolTableLookupMember(ns->nested_table, "member") == member);
+    symbol_table_push_scope(table);
+    SymbolEntry* local = symbol_table_define(table, "local", SYMBOL_VARIABLE, 0, NULL);
+    CHECK(local);
+    local->class_type_name = KRT_STRDUP("SomeType");
+    CHECK(symbol_table_enter_nested_scope(table, ns));
     symbol_table_destroy(table);
+    CHECK(KrtMemoryGetBlockCount() == baseline);
+
+    table = symbol_table_create();
+    CHECK(table);
+    symbol_table_push_scope(table);
+    CHECK(symbol_table_define(table, "incomplete", SYMBOL_VARIABLE, 0, NULL));
+    symbol_table_destroy(table);
+    CHECK(KrtMemoryGetBlockCount() == baseline);
     return 0;
 }
 
 static int parse_main(KrtCompilePipeline* pipeline, const char* input) {
     KrtCompilePipelineReset(pipeline);
-    pipeline->input_file = input;
+    pipeline->input_file = KRT_STRDUP(input);
     return KrtCompilePipelineReadSource(pipeline) && KrtCompilePipelinePreprocess(pipeline) &&
            KrtCompilePipelineLex(pipeline) && KrtCompilePipelineParse(pipeline);
+}
+
+static int output_test(const char* directory) {
+    char input[1024], folder[1024], output[1024];
+    CHECK(!strcmp(KrtConfigGetLinkerConfig(KRT_CONFIG_PLATFORM_WINDOWS)->entry_point, "_start"));
+    snprintf(input, sizeof(input), "%s/Main.krt", directory);
+    CHECK(write_source(input, "int main() { return 42; }"));
+    snprintf(folder, sizeof(folder), "%s/%0120d", directory, 1);
+    CHECK(mkdir(folder, 0700) == 0);
+    snprintf(folder, sizeof(folder), "%s/%0120d/%0120d", directory, 1, 2);
+    CHECK(mkdir(folder, 0700) == 0);
+    int targets[] = {KRT_TARGET_KRO, KRT_TARGET_ARM64};
+    for (int i = 0; i < 2; i++) {
+        KrtConfig config = {0};
+        config.target_type = targets[i];
+        KrtCompilePipeline* pipeline = KrtCompilePipelineCreate(&config, NULL);
+        CHECK(pipeline);
+        snprintf(output, sizeof(output), "%s/%0120d/%0120d/object%d.kro", directory, 1, 2, i);
+        CHECK(strlen(output) > 255);
+        CHECK(KrtCompilePipelineExecute(pipeline, input, output));
+        struct stat info;
+        CHECK(stat(output, &info) == 0 && info.st_size > 0);
+        KrtCompilePipelineReset(pipeline);
+        CHECK(!KrtCompilePipelineExecute(pipeline, input, folder));
+        CHECK(!KrtCompilePipelineGetSuccess(pipeline));
+#ifdef __linux__
+        if (access("/dev/full", W_OK) == 0) {
+            KrtCompilePipelineReset(pipeline);
+            CHECK(!KrtCompilePipelineExecute(pipeline, input, "/dev/full"));
+            CHECK(!KrtCompilePipelineGetSuccess(pipeline));
+        }
+#endif
+        KrtCompilePipelineDestroy(pipeline);
+    }
+    return 0;
 }
 
 typedef struct {
     const char* input;
     const char* directory;
     int result;
+    int clear;
 } CacheWorker;
 
 static void* cache_worker(void* pointer) {
@@ -140,9 +208,13 @@ static void* cache_worker(void* pointer) {
     KrtCompilePipeline* pipeline = KrtCompilePipelineCreate(&config, NULL);
     worker->result = 1;
     for (int i = 0; i < 12; i++) {
+        if (worker->clear) {
+            KrtStdlibCacheClear();
+        }
         if (!pipeline || !parse_main(pipeline, worker->input) ||
             !KrtCompilePipelineLoadStandardLibrary(pipeline, worker->directory) ||
-            pipeline->ast->data.block.statement_count != 2) {
+            pipeline->ast->data.block.statement_count != 2 || KrtStdlibCacheLastError() ||
+            strcmp(pipeline->ast->data.block.statements[1]->data.function_decl.name, "CachedValue")) {
             worker->result = 0;
             break;
         }
@@ -201,7 +273,7 @@ static int cache_test(const char* directory, int benchmark) {
         CHECK(strcmp(function->data.function_decl.parameters[0], "input") == 0);
         CHECK(function->data.function_decl.parameter_types[0] == TOKEN_INT32);
         CHECK(function->data.function_decl.body->data.block.statements[0]->data.return_stmt.value->integer_value == 7);
-        pipeline->output_file = output;
+        pipeline->output_file = KRT_STRDUP(output);
         CHECK(KrtCompilePipelineSemantic(pipeline));
         CHECK(KrtCompilePipelineCodegen(pipeline));
         CHECK(write_source(library, "int32 CachedValue(int32 input) { return 8; }"));
@@ -212,7 +284,7 @@ static int cache_test(const char* directory, int benchmark) {
         pthread_t threads[4];
         CacheWorker workers[4];
         for (int i = 0; i < 4; i++) {
-            workers[i] = (CacheWorker){input, directory, 0};
+            workers[i] = (CacheWorker){input, directory, 0, 0};
             CHECK(pthread_create(&threads[i], NULL, cache_worker, &workers[i]) == 0);
         }
         for (int i = 0; i < 4; i++) {
@@ -222,17 +294,43 @@ static int cache_test(const char* directory, int benchmark) {
         unsigned long long hits, misses;
         KrtStdlibCacheGetStats(&hits, &misses);
         CHECK(hits >= 49 && misses == 2);
-        KrtArena* raw_arena = KrtArenaCreate(KRT_ARENA_DEFAULT_BLOCK_SIZE);
+        KrtArena* raw_arena = KrtArenaCreateLocal(KRT_ARENA_DEFAULT_BLOCK_SIZE);
         CHECK(raw_arena);
         CHECK(KrtStdlibCacheClone(library, raw_arena, false));
         CHECK(KrtStdlibCacheClone(library, raw_arena, false));
         KrtStdlibCacheGetStats(&hits, &misses);
         CHECK(hits >= 50 && misses == 3);
+        CHECK(!KrtStdlibCacheClone(NULL, raw_arena, false));
+        CHECK(KrtStdlibCacheLastError());
+        for (int i = 0; i < 4; i++) {
+            workers[i] = (CacheWorker){input, directory, 0, 1};
+            CHECK(pthread_create(&threads[i], NULL, cache_worker, &workers[i]) == 0);
+        }
+        for (int i = 0; i < 4; i++) {
+            pthread_join(threads[i], NULL);
+            CHECK(workers[i].result);
+        }
+        CHECK(KrtStdlibCacheLastError());
+        CHECK(KrtStdlibCacheClone(library, raw_arena, false));
+        CHECK(!KrtStdlibCacheLastError());
+        CHECK(write_source(library, "int32 Factory() { var f = function (Box b) => 1; return 0; }"));
+        ASTNode* original = KrtStdlibCacheClone(library, raw_arena, false);
+        CHECK(original);
+        ASTNode* body = original->data.block.statements[0]->data.function_decl.body;
+        ASTNode* lambda = body->data.block.statements[0]->data.variable_decl.value;
+        CHECK(lambda && lambda->type == AST_LAMBDA_EXPRESSION);
+        lambda->data.lambda_expr.parameter_types[0].type_name[0] = 'X';
+        ASTNode* fresh = KrtStdlibCacheClone(library, raw_arena, false);
+        CHECK(fresh);
+        body = fresh->data.block.statements[0]->data.function_decl.body;
+        lambda = body->data.block.statements[0]->data.variable_decl.value;
+        KrtStdlibCacheClear();
+        CHECK(!strcmp(lambda->data.lambda_expr.parameter_types[0].type_name, "Box"));
         KrtArenaDestroy(raw_arena);
         CHECK(write_source(library, "int*? CachedPointer(fn(int*) -> int*? callback, int* p) { "
                                     "unsafe(using krt.mem;) { let q: int*? = callback(p); "
                                     "if (q is int* hit) { *hit = 7; } } return p; }"));
-        raw_arena = KrtArenaCreate(KRT_ARENA_DEFAULT_BLOCK_SIZE);
+        raw_arena = KrtArenaCreateLocal(KRT_ARENA_DEFAULT_BLOCK_SIZE);
         CHECK(raw_arena);
         ASTNode* pointer_ast = KrtStdlibCacheClone(library, raw_arena, false);
         CHECK(pointer_ast);
@@ -245,7 +343,7 @@ static int cache_test(const char* directory, int benchmark) {
         ASTNode* pattern = unsafe_node->data.unsafe_call.expression->data.block.statements[1]->data.if_stmt.condition;
         pattern->data.is_expr.binding_name[0] = 'X';
         KrtArenaDestroy(raw_arena);
-        raw_arena = KrtArenaCreate(KRT_ARENA_DEFAULT_BLOCK_SIZE);
+        raw_arena = KrtArenaCreateLocal(KRT_ARENA_DEFAULT_BLOCK_SIZE);
         CHECK(raw_arena);
         pointer_ast = KrtStdlibCacheClone(library, raw_arena, false);
         CHECK(pointer_ast);
@@ -270,11 +368,11 @@ static int cache_test(const char* directory, int benchmark) {
     return 0;
 }
 
-static int parallel_test(const char* directory, int large) {
+static int parallel_test(const char* directory, int large, int workers) {
     KrtConfig config = {0};
     config.target_type = KRT_TARGET_IR;
     config.platform = KRT_CONFIG_PLATFORM_LINUX;
-    ParallelCompiler* compiler = ParallelCompilerCreate(4, &config);
+    ParallelCompiler* compiler = ParallelCompilerCreate(workers, &config);
     CHECK(compiler && !compiler->thread_pool);
     for (int i = 0; i < 8; i++) {
         char input[1024], output[1024];
@@ -293,7 +391,7 @@ static int parallel_test(const char* directory, int large) {
     }
     CHECK(ParallelCompilerExecute(compiler) == 0);
     CHECK(compiler->stats.succeeded == 8 && compiler->stats.failed == 0);
-    CHECK((compiler->thread_pool != NULL) == (large != 0));
+    CHECK((compiler->thread_pool != NULL) == (workers > 1));
     for (int i = 0; i < 8; i++) {
         char path[1024], expected[64], data[4096];
         snprintf(path, sizeof(path), "%s/output%d.ir", directory, i);
@@ -355,6 +453,9 @@ int main(int argc, char** argv) {
     if (strcmp(argv[1], "cache") == 0) {
         return cache_test(argv[2], 0);
     }
+    if (strcmp(argv[1], "output") == 0) {
+        return output_test(argv[2]);
+    }
     if (strcmp(argv[1], "bench_cache") == 0) {
         return cache_test(argv[2], 1);
     }
@@ -362,10 +463,11 @@ int main(int argc, char** argv) {
         return parallel_benchmark(argv[2]);
     }
     if (strcmp(argv[1], "parallel_small") == 0) {
-        return parallel_test(argv[2], 0);
+        CHECK(parallel_test(argv[2], 0, 1) == 0);
+        return parallel_test(argv[2], 0, 4);
     }
     if (strcmp(argv[1], "parallel_large") == 0) {
-        return parallel_test(argv[2], 1);
+        return parallel_test(argv[2], 1, 4);
     }
     return 2;
 }

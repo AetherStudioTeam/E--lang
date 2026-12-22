@@ -44,7 +44,7 @@
 static const int g_packed_regs[KRT_KRO_PACKED_REG_COUNT] = {KRT_REG_RBX, KRT_REG_R12, KRT_REG_R13, KRT_REG_R14,
                                                             KRT_REG_R15};
 
-#ifdef __linux__
+#ifndef _WIN32
 static const int g_arg_regs[] = {KRT_REG_RDI, KRT_REG_RSI, KRT_REG_RDX, KRT_REG_RCX, KRT_REG_R8, KRT_REG_R9};
 static const int g_syscall_arg_regs[] = {KRT_REG_RDI, KRT_REG_RSI, KRT_REG_RDX, KRT_REG_R10, KRT_REG_R8, KRT_REG_R9};
 static const int g_arg_reg_count = 6;
@@ -499,16 +499,25 @@ static bool prepare_temporary_storage(KROCodegenContext* ctx, KrtIRFunction* fun
             for (int operand = 0; operand < inst->operand_count; operand++) {
                 references += inst->operands[operand].type == KRT_IR_VALUE_TEMP;
             }
-            if (references > KRT_KRO_MAX_TEMP_STORAGE) { return false; }
+            if (references > KRT_KRO_MAX_TEMP_STORAGE) {
+                return false;
+            }
         }
     }
-    if (!references) { references = 1; }
+    if (!references) {
+        references = 1;
+    }
     release_temporary_storage(ctx);
     int index_size = 2;
-    while ((size_t)index_size < references * 2) { index_size *= 2; }
+    while ((size_t)index_size < references * 2) {
+        index_size *= 2;
+    }
     ctx->temp_slots = KRT_CALLOC(references, sizeof(*ctx->temp_slots));
     ctx->temp_index = KRT_CALLOC(index_size, sizeof(*ctx->temp_index));
-    if (!ctx->temp_slots || !ctx->temp_index) { release_temporary_storage(ctx); return false; }
+    if (!ctx->temp_slots || !ctx->temp_index) {
+        release_temporary_storage(ctx);
+        return false;
+    }
     ctx->temp_slot_capacity = (int)references;
     ctx->temp_index_size = index_size;
     return true;
@@ -1294,33 +1303,31 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
      * target.  Buffer layout matches KRT_JMP_BUF_* in IrGen.c. */
     if (func->name && strcmp(func->name, "__krt_setjmp") == 0) {
 #ifdef _WIN32
-        static const uint8_t krt_setjmp[] = {0x48, 0x89, 0x19, 0x48, 0x89, 0x69, 0x08, 0x48, 0x89, 0x71, 0x10,
-                                             0x48, 0x89, 0x79, 0x18, 0x4C, 0x89, 0x61, 0x20, 0x4C, 0x89, 0x69, 0x28,
-                                             0x4C, 0x89, 0x71, 0x30, 0x4C, 0x89, 0x79, 0x38, 0x48, 0x8D, 0x44, 0x24,
-                                             0x08, 0x48, 0x89, 0x41, 0x40, 0x48, 0x8B, 0x44, 0x24, 0x00, 0x48, 0x89,
-                                             0x41, 0x48, 0x31, 0xC0, 0xC3};
+        static const uint8_t krt_setjmp[] = {
+            0x48, 0x89, 0x19, 0x48, 0x89, 0x69, 0x08, 0x48, 0x89, 0x71, 0x10, 0x48, 0x89, 0x79, 0x18, 0x4C, 0x89, 0x61,
+            0x20, 0x4C, 0x89, 0x69, 0x28, 0x4C, 0x89, 0x71, 0x30, 0x4C, 0x89, 0x79, 0x38, 0x48, 0x8D, 0x44, 0x24, 0x08,
+            0x48, 0x89, 0x41, 0x40, 0x48, 0x8B, 0x44, 0x24, 0x00, 0x48, 0x89, 0x41, 0x48, 0x31, 0xC0, 0xC3};
 #else
         static const uint8_t krt_setjmp[] = {0x48, 0x89, 0x1F, 0x48, 0x89, 0x6F, 0x08, 0x4C, 0x89, 0x67, 0x10,
-                                             0x4C, 0x89, 0x6F, 0x18, 0x4C, 0x89, 0x77, 0x20, 0x4C, 0x89, 0x7F, 0x28,
-                                             0x48, 0x8D, 0x44, 0x24, 0x08, 0x48, 0x89, 0x47, 0x60, 0x48, 0x8B, 0x04,
-                                             0x24, 0x48, 0x89, 0x47, 0x38, 0x31, 0xC0, 0xC3};
+                                             0x4C, 0x89, 0x6F, 0x18, 0x4C, 0x89, 0x77, 0x20, 0x4C, 0x89, 0x7F,
+                                             0x28, 0x48, 0x8D, 0x44, 0x24, 0x08, 0x48, 0x89, 0x47, 0x60, 0x48,
+                                             0x8B, 0x04, 0x24, 0x48, 0x89, 0x47, 0x38, 0x31, 0xC0, 0xC3};
 #endif
         emit_bytes(ctx, krt_setjmp, sizeof(krt_setjmp));
         return true;
     }
     if (func->name && strcmp(func->name, "__krt_longjmp") == 0) {
 #ifdef _WIN32
-        static const uint8_t krt_longjmp[] = {0x48, 0x8B, 0x19, 0x48, 0x8B, 0x69, 0x08, 0x48, 0x8B, 0x71, 0x10,
-                                              0x48, 0x8B, 0x79, 0x18, 0x4C, 0x8B, 0x61, 0x20, 0x4C, 0x8B, 0x69, 0x28,
-                                              0x4C, 0x8B, 0x71, 0x30, 0x4C, 0x8B, 0x79, 0x38, 0x4C, 0x8B, 0x41, 0x48,
-                                              0x48, 0x8B, 0x41, 0x40, 0x48, 0x89, 0xC4, 0x48, 0x89, 0xD0, 0x48, 0x85,
-                                              0xD2, 0x75, 0x05, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x41, 0xFF, 0xE0};
+        static const uint8_t krt_longjmp[] = {0x48, 0x8B, 0x19, 0x48, 0x8B, 0x69, 0x08, 0x48, 0x8B, 0x71, 0x10, 0x48,
+                                              0x8B, 0x79, 0x18, 0x4C, 0x8B, 0x61, 0x20, 0x4C, 0x8B, 0x69, 0x28, 0x4C,
+                                              0x8B, 0x71, 0x30, 0x4C, 0x8B, 0x79, 0x38, 0x4C, 0x8B, 0x41, 0x48, 0x48,
+                                              0x8B, 0x41, 0x40, 0x48, 0x89, 0xC4, 0x48, 0x89, 0xD0, 0x48, 0x85, 0xD2,
+                                              0x75, 0x05, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x41, 0xFF, 0xE0};
 #else
-        static const uint8_t krt_longjmp[] = {0x48, 0x8B, 0x1F, 0x48, 0x8B, 0x6F, 0x08, 0x4C, 0x8B, 0x67, 0x10,
-                                              0x4C, 0x8B, 0x6F, 0x18, 0x4C, 0x8B, 0x77, 0x20, 0x4C, 0x8B, 0x7F, 0x28,
-                                              0x4C, 0x8B, 0x47, 0x38, 0x48, 0x8B, 0x47, 0x60, 0x48, 0x89, 0xC4, 0x48,
-                                              0x89, 0xF0, 0x48, 0x85, 0xF6, 0x75, 0x05, 0xB8, 0x01, 0x00, 0x00, 0x00,
-                                              0x41, 0xFF, 0xE0};
+        static const uint8_t krt_longjmp[] = {
+            0x48, 0x8B, 0x1F, 0x48, 0x8B, 0x6F, 0x08, 0x4C, 0x8B, 0x67, 0x10, 0x4C, 0x8B, 0x6F, 0x18, 0x4C, 0x8B,
+            0x77, 0x20, 0x4C, 0x8B, 0x7F, 0x28, 0x4C, 0x8B, 0x47, 0x38, 0x48, 0x8B, 0x47, 0x60, 0x48, 0x89, 0xC4,
+            0x48, 0x89, 0xF0, 0x48, 0x85, 0xF6, 0x75, 0x05, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x41, 0xFF, 0xE0};
 #endif
         emit_bytes(ctx, krt_longjmp, sizeof(krt_longjmp));
         return true;
@@ -1330,8 +1337,7 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
         return false;
     }
     if (func->param_count > 0 && !func->params) {
-        KrtError("KRO function %s declares %d parameters but has no parameter table", func->name,
-                 func->param_count);
+        KrtError("KRO function %s declares %d parameters but has no parameter table", func->name, func->param_count);
         return false;
     }
 
@@ -1456,15 +1462,15 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
     return true;
 }
 
-static void generate_data_section(KROCodegenContext* ctx, KrtIRModule* module) {
+static bool generate_data_section(KROCodegenContext* ctx, KrtIRModule* module) {
     if (!module || !ctx || !ctx->writer) {
-        return;
+        return false;
     }
 
     if (module->string_const_count > 0 && module->string_constants) {
         ctx->string_const_sym_indices = (int32_t*)KRT_MALLOC(module->string_const_count * sizeof(int32_t));
         if (!ctx->string_const_sym_indices) {
-            return;
+            return false;
         }
         ctx->string_const_count = module->string_const_count;
 
@@ -1478,7 +1484,10 @@ static void generate_data_section(KROCodegenContext* ctx, KrtIRModule* module) {
             /* The lexer already decoded escapes. Reinterpreting them here
              * corrupts literal backslashes (including embedded source text). */
             size_t len = strlen(str);
-            if (len >= UINT32_MAX) { KrtError("KRO string constant exceeds object storage limit"); return; }
+            if (len >= UINT32_MAX) {
+                KrtError("KRO string constant exceeds object storage limit");
+                return false;
+            }
             kro_write_rodata(ctx->writer, str, (uint32_t)len + 1);
 
             char sym_name[64];
@@ -1512,34 +1521,32 @@ static void generate_data_section(KROCodegenContext* ctx, KrtIRModule* module) {
 
         kro_add_symbol(ctx->writer, global->name, KRO_SYM_OBJECT, KRO_BIND_GLOBAL, KRO_SEC_DATA, data_offset);
     }
+    return true;
 }
 
-void KrtKrtGenerate(FILE* output_file, const char* output_filename, KrtIRModule* module) {
-    if (!output_file || !module) {
-        return;
+bool KrtKrtGenerate(FILE* output_file, const char* output_filename, KrtIRModule* module) {
+    (void)output_file;
+    if (!module) {
+        return false;
     }
 
     KROCodegenContext ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.optimization_level = module->optimization_level;
-    ctx.output_file = output_file;
-    if (output_filename) {
-        size_t len = strlen(output_filename);
-        if (len >= sizeof(ctx.output_filename)) {
-            len = sizeof(ctx.output_filename) - 1;
-        }
-        memcpy(ctx.output_filename, output_filename, len);
-        ctx.output_filename[len] = '\0';
-    } else {
-        memcpy(ctx.output_filename, "output.kro", 11);
+    if (!output_filename) {
+        output_filename = "output.kro";
     }
     ctx.writer = kro_writer_create(KRO_ARCH_X86_64);
 
     if (!ctx.writer) {
-        return;
+        return false;
     }
 
-    generate_data_section(&ctx, module);
+    if (!generate_data_section(&ctx, module)) {
+        KRT_FREE(ctx.string_const_sym_indices);
+        kro_writer_destroy(ctx.writer);
+        return false;
+    }
 
     int func_count = 0;
     KrtIRFunction* temp_func = module->functions;
@@ -1550,12 +1557,10 @@ void KrtKrtGenerate(FILE* output_file, const char* output_filename, KrtIRModule*
 
     if (func_count == 0) {
         /* Globals and string constants still require a valid object without a text section. */
-        kro_write_file(ctx.writer, ctx.output_filename);
+        bool ok = kro_write_file(ctx.writer, output_filename);
         kro_writer_destroy(ctx.writer);
-        if (ctx.string_const_sym_indices) {
-            KRT_FREE(ctx.string_const_sym_indices);
-        }
-        return;
+        KRT_FREE(ctx.string_const_sym_indices);
+        return ok;
     }
 
     int* sym_indices = (int*)KRT_MALLOC(func_count * sizeof(int));
@@ -1564,7 +1569,7 @@ void KrtKrtGenerate(FILE* output_file, const char* output_filename, KrtIRModule*
         if (ctx.string_const_sym_indices) {
             KRT_FREE(ctx.string_const_sym_indices);
         }
-        return;
+        return false;
     }
 
     int func_idx = 0;
@@ -1608,7 +1613,7 @@ void KrtKrtGenerate(FILE* output_file, const char* output_filename, KrtIRModule*
             KRT_FREE(sym_indices);
             KRT_FREE(ctx.string_const_sym_indices);
             kro_writer_destroy(ctx.writer);
-            return;
+            return false;
         }
         func = func->next;
         func_idx++;
@@ -1659,11 +1664,8 @@ void KrtKrtGenerate(FILE* output_file, const char* output_filename, KrtIRModule*
         }
     }
 
-    if (!kro_write_file(ctx.writer, ctx.output_filename)) {
-    }
-
-    if (ctx.string_const_sym_indices) {
-        KRT_FREE(ctx.string_const_sym_indices);
-    }
+    bool ok = kro_write_file(ctx.writer, output_filename);
+    KRT_FREE(ctx.string_const_sym_indices);
     kro_writer_destroy(ctx.writer);
+    return ok;
 }

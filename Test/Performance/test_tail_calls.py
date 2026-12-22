@@ -237,9 +237,9 @@ int64 Observe(int32 n) {
     return Observe(n-1) + counter;
 }
 int8 Shrink(int32 n) { if (n == 0) { return 1; } return (int8)(Shrink(n-1) + 127); }
-int32 Implicit(int32 n) { if (n > 0) { return n + Implicit(n-1); } }
+int32 Sum(int32 n) { if (n > 0) { return n + Sum(n-1); } return 0; }
 int32 main() {
-    if (Observe(4) != 17 || counter != 4 || Shrink(10) != -9 || Implicit(10) != 55) { return 1; }
+    if (Observe(4) != 17 || counter != 4 || Shrink(10) != -9 || Sum(10) != 55) { return 1; }
     return 0;
 }
 """)

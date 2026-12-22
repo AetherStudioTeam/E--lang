@@ -381,8 +381,7 @@ struct KrtIRBuilder {
     /* Borrowed only during program IR generation, for main's entry block. */
     ASTNode* initializer_program;
     /* Captures of the lambda whose body is being generated: name -> slot. */
-    char** capture_names;
-    int capture_count;
+    ASTNode* current_lambda;
     struct KrtIrVarType {
         const char* name;
         const char* ir_name;
@@ -517,6 +516,8 @@ typedef struct KrtIRFieldOffset {
 
 typedef struct KrtIRClassLayout {
     char* class_name;
+    const ASTNode* declaration;
+    int base_index;
     KrtIRFieldOffset* fields;
     int field_count;
     int field_capacity;
@@ -528,6 +529,8 @@ typedef struct KrtIRClassLayout {
  * @note Allocation failure reports a fatal compilation error; no partial layout is registered.
  */
 void KrtIrRegisterClassLayout(KrtIRBuilder* builder, const char* class_name, ASTNode* class_body, bool is_struct);
+/** @brief Return the class index in this compilation, or -1 if unavailable. */
+int KrtIrLayoutFindIndex(const KrtIRBuilder* builder, const char* class_name);
 int KrtIrLayoutGetOffset(KrtIRBuilder* builder, const char* class_name, const char* field_name);
 int KrtIrLayoutIsStruct(KrtIRBuilder* builder, const char* class_name);
 /** @brief Look up a field's storage type, returning TOKEN_EOF when unavailable. */

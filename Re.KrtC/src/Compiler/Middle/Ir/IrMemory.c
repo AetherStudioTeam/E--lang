@@ -5,7 +5,7 @@
 
 #include "../../../Core/Memory/Size.h"
 
-#define KRT_MIN_ALIGNMENT _Alignof(max_align_t)
+#define KRT_MIN_ALIGNMENT _Alignof(KrtMaxAlign)
 
 static KrtIRMemoryPool* create_pool(size_t size) {
     KrtIRMemoryPool* pool = (KrtIRMemoryPool*)KRT_MALLOC(sizeof(KrtIRMemoryPool));

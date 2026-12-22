@@ -180,8 +180,7 @@ static ASTNode* parser_parse_interpolated_string(Parser* parser, int line, int c
             part[part_len] = '\0';
             if (count >= capacity) {
                 int new_capacity = capacity * 2;
-                char** new_parts =
-                    (char**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)new_capacity * sizeof(char*));
+                char** new_parts = (char**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)new_capacity * sizeof(char*));
                 ASTNode** new_exprs =
                     (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)new_capacity * sizeof(ASTNode*));
                 if (!new_parts || !new_exprs) {
@@ -235,8 +234,7 @@ static ASTNode* parser_parse_interpolated_string(Parser* parser, int line, int c
     if (count >= capacity) {
         int new_capacity = capacity * 2;
         char** new_parts = (char**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)new_capacity * sizeof(char*));
-        ASTNode** new_exprs =
-            (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)new_capacity * sizeof(ASTNode*));
+        ASTNode** new_exprs = (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)new_capacity * sizeof(ASTNode*));
         if (!new_parts || !new_exprs) {
             return NULL;
         }
@@ -801,6 +799,7 @@ ASTNode* parser_parse_primary(Parser* parser) {
                 return NULL;
             }
             node->data.cast_expr.target_type = type;
+            node->declared_type.token = type;
             node->data.cast_expr.expression = expr;
             return node;
         }
@@ -1053,8 +1052,13 @@ static ASTNode* parser_parse_binary_operation_inner(Parser* parser, int preceden
         }
         if (op == TOKEN_IS) {
             ASTNode* node = KRT_PARSER_CREATE_NODE(AST_IS_EXPRESSION, op_line, op_col);
+            if (!node) {
+                ast_destroy_node(left);
+                return NULL;
+            }
             node->data.is_expr.expression = left;
             if (!KrtParseSourceType(parser, &node->declared_type)) {
+                ast_destroy_node(node);
                 return NULL;
             }
             if (parser->current_token.type == TOKEN_IDENTIFIER) {
@@ -1131,15 +1135,13 @@ ASTNode* parser_parse_postfix_expression(Parser* parser) {
         } else if (parser->current_token.type == TOKEN_DOT) {
             parser_advance(parser);
             if (parser->current_token.type == TOKEN_NUMBER && !strchr(parser->current_token.value, '.')) {
-                ASTNode* element =
-                    KrtParserCreateNode(parser, AST_TUPLE_ELEMENT_ACCESS, primary->line, primary->col);
+                ASTNode* element = KrtParserCreateNode(parser, AST_TUPLE_ELEMENT_ACCESS, primary->line, primary->col);
                 if (!element) {
                     ast_destroy_node(primary);
                     return NULL;
                 }
                 element->data.tuple_element_access.tuple = primary;
-                element->data.tuple_element_access.index =
-                    (int)strtoull(parser->current_token.value, NULL, 10);
+                element->data.tuple_element_access.index = (int)strtoull(parser->current_token.value, NULL, 10);
                 primary = element;
                 parser_advance(parser);
             } else {

@@ -9,7 +9,6 @@
 #include <windows.h>
 #else
 #include <unistd.h>
-#include <sys/stat.h>
 #include <dlfcn.h>
 #endif
 
@@ -76,8 +75,7 @@ KrtArkLinkContext* KrtArkLinkContextCreate(KrtConfig* config) {
     if (linker_config && linker_config->entry_point) {
         arklink_session_set_entry_point(ctx->session, linker_config->entry_point);
     } else {
-        const char* default_entry = (config->platform == KRT_CONFIG_PLATFORM_WINDOWS) ? "_ZN4mainEv" : "main";
-        arklink_session_set_entry_point(ctx->session, default_entry);
+        arklink_session_set_entry_point(ctx->session, "_start");
     }
 
     if (config->platform == KRT_CONFIG_PLATFORM_WINDOWS) {
@@ -320,7 +318,10 @@ int KrtArkLinkLinkObjects(const char** obj_files, int obj_count, const char* out
     }
 
     for (int i = 0; i < obj_count; i++) {
-        KrtArkLinkAddObjectFile(ctx, obj_files[i]);
+        if (KrtArkLinkAddObjectFile(ctx, obj_files[i]) != 0) {
+            KrtArkLinkContextDestroy(ctx);
+            return -1;
+        }
     }
 
     if (KrtArkLinkSetOutput(ctx, output_path) != 0) {
@@ -330,12 +331,6 @@ int KrtArkLinkLinkObjects(const char** obj_files, int obj_count, const char* out
     }
 
     int result = KrtArkLinkLink(ctx);
-
-#ifndef _WIN32
-    if (result == 0 && chmod(output_path, S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH) != 0) {
-        KrtError("无法设置输出文件权限: %s", output_path);
-    }
-#endif
 
     KrtArkLinkContextDestroy(ctx);
 

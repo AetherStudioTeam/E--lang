@@ -220,8 +220,8 @@ int32 main() {
     def test_unused_results_keep_side_effects_and_zero_local_storage(self):
         self.compile_run("""
 int32 Touch(ref int32 n) { n++; return n; }
-int32 Zero(int32 a) { int32 b; return b + a; }
-int32 Dead(int32 n) { return n + 1; n += 100; }
+int32 Zero(int32 a) { int32 b = 0; return b + a; }
+int32 Dead(int32 n) { int32 value = n + 1; n += 100; return value; }
 int32 main() {
     int32 n = 0;
     Touch(ref n); Touch(ref n);

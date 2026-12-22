@@ -10,7 +10,9 @@
 #include <errno.h>
 #include <limits.h>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <io.h>
+#else
 #include <dirent.h>
 #endif
 
@@ -223,6 +225,7 @@ static char* krt_proj_expand(KrtProjEval* ev, const char* s) {
     return buf;
 }
 
+#ifndef _WIN32
 static int krt_glob_match(const char* pat, const char* str) {
     const char *p = pat, *s = str, *star = NULL, *ss = NULL;
     while (*s) {
@@ -247,6 +250,7 @@ static int krt_glob_match(const char* pat, const char* str) {
     }
     return *p == '\0';
 }
+#endif
 
 static int krt_list_add(char*** list, int* count, int* cap, const char* value) {
     if (!value || !*value) {
@@ -275,6 +279,15 @@ static int krt_list_add(char*** list, int* count, int* cap, const char* value) {
     return *count;
 }
 
+static int append_glob_match(const char* directory, const char* filename, char*** list, int* count, int* cap) {
+    char path[KRT_MAX_PATH];
+    if (KrtPathJoin(path, sizeof(path), directory, filename) != 0) {
+        KrtError("project.krt: matched source path is too long");
+        return -1;
+    }
+    return krt_list_add(list, count, cap, path);
+}
+
 static int krt_glob_append(KrtProjEval* ev, const char* base_dir, const char* pattern, char*** list, int* count,
                            int* cap) {
     if (!pattern) {
@@ -296,7 +309,8 @@ static int krt_glob_append(KrtProjEval* ev, const char* base_dir, const char* pa
     if (slash) {
         size_t dlen = (size_t)(slash - pattern);
         if (dlen >= sizeof(dirbuf)) {
-            dlen = sizeof(dirbuf) - 1;
+            KrtError("project.krt: source directory is too long");
+            return -1;
         }
         memcpy(dirbuf, pattern, dlen);
         dirbuf[dlen] = '\0';
@@ -306,36 +320,38 @@ static int krt_glob_append(KrtProjEval* ev, const char* base_dir, const char* pa
         filepat = pattern;
     }
 
-    char dirpath[KRT_MAX_PATH];
-    if (base_dir && base_dir[0] && dirbuf[0]) {
-        snprintf(dirpath, sizeof(dirpath), "%s%c%s", base_dir, KRT_PATH_SEPARATOR, dirbuf);
-    } else if (base_dir && base_dir[0]) {
-        snprintf(dirpath, sizeof(dirpath), "%s", base_dir);
-    } else if (dirbuf[0]) {
-        snprintf(dirpath, sizeof(dirpath), "%s", dirbuf);
-    } else {
-        snprintf(dirpath, sizeof(dirpath), "%s", ".");
+    char joined[KRT_MAX_PATH];
+    const char* dirpath = base_dir && base_dir[0] ? base_dir : ".";
+    if (dirbuf[0]) {
+        if (KrtPathJoin(joined, sizeof(joined), dirpath, dirbuf) != 0) {
+            KrtError("project.krt: source directory is too long");
+            return -1;
+        }
+        dirpath = joined;
     }
 
 #if defined(_WIN32)
     char full_pat[KRT_MAX_PATH];
-    snprintf(full_pat, sizeof(full_pat), "%s%c%s", dirpath, KRT_PATH_SEPARATOR, filepat);
+    int length = snprintf(full_pat, sizeof(full_pat), "%s%c%s", dirpath, KRT_PATH_SEPARATOR, filepat);
+    if (length < 0 || (size_t)length >= sizeof(full_pat)) {
+        KrtError("project.krt: source pattern is too long");
+        ev->has_error = true;
+        return *count;
+    }
     struct _finddata_t fd;
     intptr_t h = _findfirst(full_pat, &fd);
     if (h == -1) {
+        if (errno != ENOENT || !KrtDirectoryExists(dirpath)) {
+            KrtError("project.krt: cannot open source directory '%s'", dirpath);
+            ev->has_error = true;
+        }
         return *count;
     }
     do {
         if (strcmp(fd.name, ".") == 0 || strcmp(fd.name, "..") == 0) {
             continue;
         }
-        char rel[KRT_MAX_PATH];
-        if (dirbuf[0]) {
-            snprintf(rel, sizeof(rel), "%s%c%s", dirbuf, KRT_PATH_SEPARATOR, fd.name);
-        } else {
-            snprintf(rel, sizeof(rel), "%s", fd.name);
-        }
-        if (krt_list_add(list, count, cap, rel) < 0) {
+        if (append_glob_match(dirbuf, fd.name, list, count, cap) < 0) {
             _findclose(h);
             return -1;
         }
@@ -356,13 +372,7 @@ static int krt_glob_append(KrtProjEval* ev, const char* base_dir, const char* pa
         if (!krt_glob_match(filepat, e->d_name)) {
             continue;
         }
-        char rel[KRT_MAX_PATH];
-        if (dirbuf[0]) {
-            snprintf(rel, sizeof(rel), "%s%c%s", dirbuf, KRT_PATH_SEPARATOR, e->d_name);
-        } else {
-            snprintf(rel, sizeof(rel), "%s", e->d_name);
-        }
-        if (krt_list_add(list, count, cap, rel) < 0) {
+        if (append_glob_match(dirbuf, e->d_name, list, count, cap) < 0) {
             closedir(d);
             return -1;
         }
@@ -575,8 +585,7 @@ static int krt_proj_eval_call(KrtProjEval* ev, ASTNode* c) {
         return 0;
     }
 
-    if (strcmp(m, "CompileTogether") == 0 || strcmp(m, "compileTogether") == 0 ||
-        strcmp(m, "compile_together") == 0) {
+    if (strcmp(m, "CompileTogether") == 0 || strcmp(m, "compileTogether") == 0 || strcmp(m, "compile_together") == 0) {
         if (c->data.call.argument_count != 1) {
             KrtError("project.krt: CompileTogether requires one boolean argument");
             return -1;
@@ -972,7 +981,7 @@ int KrtProjectKrtSave(const KrtProjectKrtConfig* config, const char* path) {
     fprintf(fp, ");\n");
     fprintf(fp, "    p.Type(");
     write_krt_string_literal(fp,
-                            type_names[config->type <= KRT_PROJ_TYPE_SYSTEM ? config->type : KRT_PROJ_TYPE_CONSOLE]);
+                             type_names[config->type <= KRT_PROJ_TYPE_SYSTEM ? config->type : KRT_PROJ_TYPE_CONSOLE]);
     fprintf(fp, ");\n");
     fprintf(fp, "    p.CompileTogether(%s);\n", config->compile_together ? "true" : "false");
     if (config->source_count > 0) {

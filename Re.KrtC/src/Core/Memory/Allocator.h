@@ -2,6 +2,7 @@
 #define KRT_MEMORY_H
 
 #include "../Utils/Logger.h"
+#include "../Utils/Attributes.h"
 #include "../Platform/Platform.h"
 #include <stddef.h>
 #include <stdbool.h>
@@ -80,6 +81,7 @@ size_t KrtMemoryGetTotalUsage(void);
 size_t KrtMemoryGetBlockCount(void);
 void KrtMemoryDumpStats(void);
 
+KRT_PRINTF_FORMAT(5, 6)
 void KrtMemoryReportError(const char* error_type, const void* ptr, const char* file, int line, const char* format, ...);
 
 #define KRT_SAFE_MALLOC(size) KrtSafeMalloc(size, __FILE__, __LINE__)

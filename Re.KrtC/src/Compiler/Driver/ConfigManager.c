@@ -15,7 +15,7 @@
 #endif
 
 static const KrtLinkerConfig g_linker_configs[] = {
-    {"mainCRTStartup"},
+    {"_start"},
     {"_start"},
 };
 
@@ -54,14 +54,16 @@ void KrtConfigDestroy(KrtConfig* config) {
     KRT_FREE(config);
 }
 
-void KrtConfigAddImportedFile(KrtConfig* config, const char* file_path) {
+bool KrtConfigAddImportedFile(KrtConfig* config, const char* file_path) {
     if (!config || !file_path) {
-        return;
+        return false;
     }
     if (!krt_string_list_add(&config->imported_files, &config->imported_file_count, &config->imported_file_capacity,
                              file_path)) {
         KrtError("无法记录导入文件: %s", file_path);
+        return false;
     }
+    return true;
 }
 
 KrtPlatformType KrtConfigDetectPlatform(void) {

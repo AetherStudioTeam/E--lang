@@ -1,4 +1,5 @@
 #include "Project.h"
+#include "../../Core/Utils/Path.h"
 #include <time.h>
 #include <errno.h>
 #include <string.h>
@@ -305,25 +306,9 @@ static int resolve_bundled_stdlib(char* result, size_t result_size) {
     }
 
     char exe_dir[KRT_MAX_PATH - 32];
-#ifdef _WIN32
-    GetModuleFileNameA(NULL, exe_dir, sizeof(exe_dir));
-    exe_dir[sizeof(exe_dir) - 1] = '\0';
-    char* last_sep = strrchr(exe_dir, '\\');
-    if (last_sep) {
-        *last_sep = '\0';
-    }
-#else
-    ssize_t len = readlink("/proc/self/exe", exe_dir, sizeof(exe_dir) - 1);
-    if (len < 0) {
-        KrtError("无法解析可执行文件路径: %s", strerror(errno));
+    if (KrtGetExecutableDirectory(exe_dir, sizeof(exe_dir)) != 0) {
         return 0;
     }
-    exe_dir[len] = '\0';
-    char* last_sep = strrchr(exe_dir, '/');
-    if (last_sep) {
-        *last_sep = '\0';
-    }
-#endif
 
     const char* candidates[] = {
         ".." KRT_PATH_SEPARATOR_STR "stdlib",
@@ -344,6 +329,19 @@ static int resolve_bundled_stdlib(char* result, size_t result_size) {
     return 0;
 }
 
+static bool project_timestamp(char* result, size_t capacity) {
+    time_t now = time(NULL);
+    struct tm local;
+#ifdef _WIN32
+    if (localtime_s(&local, &now) != 0) {
+#else
+    if (!localtime_r(&now, &local)) {
+#endif
+        return false;
+    }
+    return strftime(result, capacity, "%Y-%m-%d %H:%M:%S", &local) != 0;
+}
+
 KrtProject* KrtProjCreate(const char* name, KrtProjectType type) {
     if (!name) {
         return NULL;
@@ -361,19 +359,16 @@ KrtProject* KrtProjCreate(const char* name, KrtProjectType type) {
 
     project->sdk_version = KRT_STRDUP("1.0.0");
 
-    time_t now = time(NULL);
     char time_str[64];
-    struct tm local_tm;
-    struct tm* local_time = localtime_r(&now, &local_tm);
-    if (!local_time || strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S", local_time) == 0) {
+    if (!project_timestamp(time_str, sizeof(time_str))) {
         KrtProjDestroy(project);
         return NULL;
     }
     project->created_date = KRT_STRDUP(time_str);
     project->modified_date = KRT_STRDUP(time_str);
 
-    if (!project->name || !project->version || !project->root_namespace ||
-        !project->description || !project->sdk_version || !project->created_date || !project->modified_date) {
+    if (!project->name || !project->version || !project->root_namespace || !project->description ||
+        !project->sdk_version || !project->created_date || !project->modified_date) {
         KrtProjDestroy(project);
         return NULL;
     }
@@ -448,11 +443,8 @@ int KrtProjAddFile(KrtProject* project, const char* file_path, const char* item_
         return 0;
     }
 
-    time_t now = time(NULL);
     char time_str[64];
-    struct tm local_tm;
-    struct tm* local_time = localtime_r(&now, &local_tm);
-    if (!local_time || strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S", local_time) == 0) {
+    if (!project_timestamp(time_str, sizeof(time_str))) {
         KRT_FREE(item->file_path);
         KRT_FREE(item->item_type);
         KRT_FREE(item);

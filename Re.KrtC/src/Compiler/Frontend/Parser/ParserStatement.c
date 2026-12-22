@@ -198,6 +198,9 @@ static ASTNode* parser_parse_function_declaration(Parser* parser) {
     node->data.function_decl.return_type = return_type;
     node->data.function_decl.is_async = 0;
     node->function_type = KrtParserAlloc(parser, sizeof(*node->function_type));
+    if (!node->function_type) {
+        return KrtParserFail(parser, line, col, "out of memory while building a function signature");
+    }
     *node->function_type = (KrtFunctionType){return_source, source_params, param_count};
 
     return node;
@@ -206,6 +209,7 @@ static ASTNode* parser_parse_function_declaration(Parser* parser) {
 static ASTNode* parser_parse_declaration_with_modifiers(Parser* parser) {
     int is_static = 0;
     int is_const = 0;
+    bool is_virtual = false;
     KrtTokenType access = TOKEN_PUBLIC;
     while (parser->current_token.type == TOKEN_PUBLIC || parser->current_token.type == TOKEN_PRIVATE ||
            parser->current_token.type == TOKEN_PROTECTED || parser->current_token.type == TOKEN_STATIC ||
@@ -216,8 +220,10 @@ static ASTNode* parser_parse_declaration_with_modifiers(Parser* parser) {
             is_static = 1;
         } else if (parser->current_token.type == TOKEN_CONST) {
             is_const = 1;
-        } else if (parser->current_token.type == TOKEN_PRIVATE ||
-                   parser->current_token.type == TOKEN_PROTECTED) {
+        } else if (parser->current_token.type == TOKEN_VIRTUAL || parser->current_token.type == TOKEN_OVERRIDE ||
+                   parser->current_token.type == TOKEN_ABSTRACT) {
+            is_virtual = true;
+        } else if (parser->current_token.type == TOKEN_PRIVATE || parser->current_token.type == TOKEN_PROTECTED) {
             access = parser->current_token.type;
         }
         parser_advance(parser);
@@ -237,8 +243,10 @@ static ASTNode* parser_parse_declaration_with_modifiers(Parser* parser) {
     if (declaration) {
         switch (declaration->type) {
         case AST_FUNCTION_DECLARATION:
-        case AST_STATIC_FUNCTION_DECLARATION:
             declaration->data.function_decl.access = access;
+            declaration->data.function_decl.is_virtual |= is_virtual;
+            break;
+        case AST_STATIC_FUNCTION_DECLARATION:
             declaration->data.static_function_decl.access = access;
             break;
         case AST_VARIABLE_DECLARATION:
@@ -1282,10 +1290,34 @@ ASTNode* parser_parse_block(Parser* parser) {
     return node;
 }
 
+static bool parser_find_value_return(ASTNode* node, void* context) {
+    bool* found = context;
+    if (*found || node->type == AST_FUNCTION_DECLARATION || node->type == AST_STATIC_FUNCTION_DECLARATION ||
+        node->type == AST_ASYNC_FUNCTION || node->type == AST_LAMBDA_EXPRESSION ||
+        node->type == AST_CLASS_DECLARATION) {
+        return false;
+    }
+    if (node->type == AST_RETURN_STATEMENT) {
+        *found = node->data.return_stmt.value != NULL;
+        return false;
+    }
+    return true;
+}
+
 static ASTNode* parser_parse_keyword_function_declaration(Parser* parser) {
-    /* The keyword supplies a void result; the remaining grammar is identical. */
+    /* A legacy function with a value return has an implicit int64 result. */
     parser->current_token.type = TOKEN_VOID;
-    return parser_parse_function_declaration(parser);
+    ASTNode* declaration = parser_parse_function_declaration(parser);
+    if (declaration && declaration->type == AST_FUNCTION_DECLARATION) {
+        declaration->data.function_decl.is_virtual = parser->current_class != NULL;
+        bool returns_value = false;
+        KrtAstVisit(declaration->data.function_decl.body, parser_find_value_return, &returns_value);
+        if (returns_value) {
+            declaration->data.function_decl.return_type = TOKEN_INT64;
+            declaration->function_type->result.token = TOKEN_INT64;
+        }
+    }
+    return declaration;
 }
 
 ASTNode* parser_parse_throw_statement(Parser* parser) {
@@ -1321,7 +1353,8 @@ ASTNode* parser_parse_try_statement(Parser* parser) {
 
     ASTNode* try_block = parser_parse_block(parser);
     if (!try_block) {
-        return KrtParserFail(parser, parser->current_token.line, parser->current_token.column, "expected block after 'try'");
+        return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                             "expected block after 'try'");
     }
 
     ASTNode** catch_clauses = NULL;
@@ -1590,6 +1623,9 @@ ASTNode* parser_parse_statement(Parser* parser) {
     case TOKEN_PUBLIC:
     case TOKEN_PRIVATE:
     case TOKEN_PROTECTED:
+    case TOKEN_VIRTUAL:
+    case TOKEN_OVERRIDE:
+    case TOKEN_ABSTRACT:
     case TOKEN_STATIC:
     case TOKEN_CONST:
     case TOKEN_EXTERN:
@@ -1840,8 +1876,7 @@ ASTNode* parser_parse_statement(Parser* parser) {
         int capacity = 4;
         int count = 0;
         char** params = (char**)KrtParserAlloc(parser, (size_t)capacity * sizeof(char*));
-        KrtTokenType* param_types =
-            (KrtTokenType*)KrtParserAlloc(parser, (size_t)capacity * sizeof(KrtTokenType));
+        KrtTokenType* param_types = (KrtTokenType*)KrtParserAlloc(parser, (size_t)capacity * sizeof(KrtTokenType));
         if (!params || !param_types) {
             KRT_FREE(name);
             return NULL;

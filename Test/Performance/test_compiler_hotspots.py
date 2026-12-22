@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -21,9 +22,12 @@ def build_harness(output, replacements=None):
                 "src/Compiler/Driver", "src/Compiler/Frontend/Semantic"]
     command = [os.environ.get("CC", "cc"), "-std=gnu11", "-O2", "-w", "-ffunction-sections", "-fdata-sections"]
     command += ["-I" + str(project / path) for path in includes]
+    library_dir = ROOT / "build/ArkLink"
+    if not (library_dir / "libarklink.a").is_file():
+        library_dir = ROOT / "ArkLink/build"
     command += [str(ROOT / "Test/Performance/test_compiler_hotspots.c"), *sources,
-                "-L" + str(ROOT / "ArkLink/build"), "-larklink", "-lm", "-lpthread",
-                "-Wl,--gc-sections", "-o", str(output)]
+                "-L" + str(library_dir), "-larklink", "-lm", "-lpthread",
+                "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections", "-o", str(output)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=120)
     if result.returncode:
         raise RuntimeError(result.stdout + result.stderr)
@@ -57,7 +61,10 @@ class CompilerHotspots(unittest.TestCase):
     def test_stdlib_cache_isolation_invalidation_and_threads(self):
         self.check_mode("cache")
 
-    def test_small_files_reuse_pipeline_without_starting_threads(self):
+    def test_object_paths_and_write_errors(self):
+        self.check_mode("output")
+
+    def test_small_files_respect_single_and_multi_worker_settings(self):
         self.check_mode("parallel_small")
 
     def test_large_files_use_parallel_batches(self):

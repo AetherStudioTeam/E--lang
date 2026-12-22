@@ -4,9 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#ifndef _WIN32
-#include <sys/stat.h>
-#endif
 
 extern void FindRuntimeObj(const char* obj_name, char* result, size_t size);
 
@@ -48,11 +45,11 @@ int ParallelCompilerLinkResults(ParallelCompiler* compiler, const char* final_ou
         }
     }
 
-    if (success_count == 0) {
+    if (add_failed || missing_file || success_count == 0) {
         if (add_failed > 0) {
             KrtError("%d object file(s) were rejected by the linker", add_failed);
         } else if (missing_file > 0) {
-            KrtError("No object files to link: %d task(s) had no output path", missing_file);
+            KrtError("%d task(s) had no output path", missing_file);
         } else {
             KrtError("No object files to link: %d task(s) produced no object code", no_object_code);
         }
@@ -103,12 +100,6 @@ int ParallelCompilerLinkResults(ParallelCompiler* compiler, const char* final_ou
         KrtError("ArkLink linking failed");
         return -1;
     }
-#ifndef _WIN32
-    if (compiler->config->target_type != KRT_TARGET_KRO && chmod(final_output, 0755) != 0) {
-        KrtError("Failed to make output executable: %s", final_output);
-        return -1;
-    }
-#endif
 
     return 0;
 }

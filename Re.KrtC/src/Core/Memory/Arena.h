@@ -2,6 +2,7 @@
 #define KRT_ARENA_H
 
 #include "../Utils/KrtCommon.h"
+#include "Size.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -12,13 +13,13 @@
 #endif
 
 #define KRT_ARENA_DEFAULT_BLOCK_SIZE (64 * 1024)
-#define KRT_ARENA_ALIGNMENT _Alignof(max_align_t)
+#define KRT_ARENA_ALIGNMENT _Alignof(KrtMaxAlign)
 
 typedef struct KrtArenaBlock {
     struct KrtArenaBlock* next;
     size_t size;
     size_t used;
-    _Alignas(max_align_t) uint8_t data[];
+    _Alignas(KrtMaxAlign) uint8_t data[];
 } KrtArenaBlock;
 
 typedef struct {

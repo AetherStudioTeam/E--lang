@@ -4,16 +4,12 @@
 #include <stdarg.h>
 #include "KrtString.h"
 
-#ifndef _WIN32
-
 KRT_PRINTF_FORMAT(1, 2) void KrtError(const char* format, ...) {
     va_list args;
     va_start(args, format);
     vfprintf(stderr, format, args);
     va_end(args);
 }
-
-#endif
 
 char* KrtStrcpySafe(char* dest, size_t dest_size, const char* src) {
     if (!dest || dest_size == 0) {

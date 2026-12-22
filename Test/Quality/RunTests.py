@@ -22,7 +22,9 @@ def main():
     suites = {
         "test_memory": common,
         "test_ir": common + [prefix + "Compiler/Middle/Ir/" + name for name in ("Ir.c", "IrType.c", "IrOptimizer.c")] + [prefix + "Compiler/Frontend/Lexer/Tokenizer.c"],
-        "test_linker": ["ArkLink/src/Backend/BackendCommon.c", prefix + "Tools/KroWriter.c"],
+        "test_linker": ["ArkLink/src/Backend/BackendCommon.c", "ArkLink/src/Core/HostFiles.c",
+                        "ArkLink/src/Loader/Loader.c", "ArkLink/src/Loader/LoaderKro.c",
+                        prefix + "Tools/KroWriter.c"],
         "test_elf_failure": [],
         "test_backend_allocation": [],
         "test_frontend_allocation": [prefix + name for name in (

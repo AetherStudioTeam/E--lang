@@ -4,6 +4,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "../Utils/Integer.h"
+
+/* Apple arm64 gives __int128 stricter alignment than max_align_t. */
+typedef union {
+    max_align_t standard;
+    KrtUInt128 integer;
+} KrtMaxAlign;
 
 /** Round size up to a power-of-two alignment; leave result unchanged on overflow. */
 static inline bool KrtSizeAlign(size_t size, size_t alignment, size_t* result) {

@@ -9,7 +9,7 @@ static const char* g_register_names[] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi
 
 static int g_register_count = X86_REGISTER_COUNT;
 
-#ifdef __linux__
+#ifndef _WIN32
 static const char* g_arg_regs[] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9"};
 static const int g_arg_reg_count = 6;
 #else
@@ -780,16 +780,16 @@ static void emit_call(Emitter* em, const char* func_name, KrtIRValue* callee, Kr
         emit_load_value(em, callee, "r11");
         fprintf(em->output, "    call r11\n");
     } else {
-    const char* actual_func_name = func_name;
-    if (strcmp(func_name, "print_string") == 0) {
-        actual_func_name = "_print_string";
-    } else if (strcmp(func_name, "println_string") == 0) {
-        actual_func_name = "_println_string";
-    }
-    if (!x86_symbol_is_known(em->ctx, actual_func_name)) {
-        KRT_WARNING("X86 backend: call to unknown symbol '%s'", actual_func_name);
-    }
-    fprintf(em->output, "    call %s\n", actual_func_name);
+        const char* actual_func_name = func_name;
+        if (strcmp(func_name, "print_string") == 0) {
+            actual_func_name = "_print_string";
+        } else if (strcmp(func_name, "println_string") == 0) {
+            actual_func_name = "_println_string";
+        }
+        if (!x86_symbol_is_known(em->ctx, actual_func_name)) {
+            KRT_WARNING("X86 backend: call to unknown symbol '%s'", actual_func_name);
+        }
+        fprintf(em->output, "    call %s\n", actual_func_name);
     }
 
     /* Restore all snapshotted registers except rax, which holds the result. */
@@ -964,9 +964,13 @@ static void emit_instruction(Emitter* em, KrtIRInst* inst) {
             emit_load_value(em, &inst->operands[0], "rcx");
             int offset = (int)inst->operands[1].data.imm;
             if (bits == 8) {
-                fprintf(em->output, is_unsigned ? "    movzx rax, byte ptr [rcx + %d]\n" : "    movsx rax, byte ptr [rcx + %d]\n", offset);
+                fprintf(em->output,
+                        is_unsigned ? "    movzx rax, byte ptr [rcx + %d]\n" : "    movsx rax, byte ptr [rcx + %d]\n",
+                        offset);
             } else if (bits == 16) {
-                fprintf(em->output, is_unsigned ? "    movzx rax, word ptr [rcx + %d]\n" : "    movsx rax, word ptr [rcx + %d]\n", offset);
+                fprintf(em->output,
+                        is_unsigned ? "    movzx rax, word ptr [rcx + %d]\n" : "    movsx rax, word ptr [rcx + %d]\n",
+                        offset);
             } else if (bits == 32) {
                 fprintf(em->output, "    mov eax, dword ptr [rcx + %d]\n", offset);
             } else {
@@ -976,9 +980,11 @@ static void emit_instruction(Emitter* em, KrtIRInst* inst) {
         } else if (inst->operand_count >= 1) {
             emit_load_value(em, &inst->operands[0], "rcx");
             if (bits == 8) {
-                fprintf(em->output, is_unsigned ? "    movzx rax, byte ptr [rcx]\n" : "    movsx rax, byte ptr [rcx]\n");
+                fprintf(em->output,
+                        is_unsigned ? "    movzx rax, byte ptr [rcx]\n" : "    movsx rax, byte ptr [rcx]\n");
             } else if (bits == 16) {
-                fprintf(em->output, is_unsigned ? "    movzx rax, word ptr [rcx]\n" : "    movsx rax, word ptr [rcx]\n");
+                fprintf(em->output,
+                        is_unsigned ? "    movzx rax, word ptr [rcx]\n" : "    movsx rax, word ptr [rcx]\n");
             } else if (bits == 32) {
                 fprintf(em->output, "    mov eax, dword ptr [rcx]\n");
             } else {
@@ -1015,13 +1021,8 @@ static void emit_instruction(Emitter* em, KrtIRInst* inst) {
                 KrtTokenIntegerBits(inst->operands[1].value_type) > 0) {
                 KRT_WARNING("X86 STRCAT expects string operands");
             }
-#ifdef __linux__
-            emit_load_value(em, &inst->operands[0], "rdi");
-            emit_load_value(em, &inst->operands[1], "rsi");
-#else
-            emit_load_value(em, &inst->operands[0], "rcx");
-            emit_load_value(em, &inst->operands[1], "rdx");
-#endif
+            emit_load_value(em, &inst->operands[0], g_arg_regs[0]);
+            emit_load_value(em, &inst->operands[1], g_arg_regs[1]);
             fprintf(em->output, "    call KrtStringConcat\n");
             emit_store_result(em, &inst->result, "rax");
         }
@@ -1033,11 +1034,7 @@ static void emit_instruction(Emitter* em, KrtIRInst* inst) {
             if (inst->operands[0].value_type == TOKEN_FLOAT32 || inst->operands[0].value_type == TOKEN_FLOAT64) {
                 KRT_WARNING("X86 INT_TO_STRING expects an integer operand");
             }
-#ifdef __linux__
-            emit_load_value(em, &inst->operands[0], "rdi");
-#else
-            emit_load_value(em, &inst->operands[0], "rcx");
-#endif
+            emit_load_value(em, &inst->operands[0], g_arg_regs[0]);
             fprintf(em->output, "    call KrtIntToString\n");
             emit_store_result(em, &inst->result, "rax");
         }
@@ -1048,11 +1045,7 @@ static void emit_instruction(Emitter* em, KrtIRInst* inst) {
             if (inst->operands[0].value_type != TOKEN_FLOAT32 && inst->operands[0].value_type != TOKEN_FLOAT64) {
                 KRT_WARNING("X86 DOUBLE_TO_STRING expects a floating-point operand");
             }
-#ifdef __linux__
-            emit_load_value(em, &inst->operands[0], "rdi");
-#else
-            emit_load_value(em, &inst->operands[0], "rcx");
-#endif
+            emit_load_value(em, &inst->operands[0], g_arg_regs[0]);
             fprintf(em->output, "    call KrtDoubleToString\n");
             emit_store_result(em, &inst->result, "rax");
         }
@@ -1105,18 +1098,24 @@ static void emit_instruction(Emitter* em, KrtIRInst* inst) {
             if (source_float || dest_float) {
                 KrtError("X86 backend: floating-point casts are not supported");
             } else if (dest_bits == 8) {
-                fprintf(em->output, KrtTokenIsUnsigned(dest_type) ? "    movzbl %%al, %%rax\n" : "    movsbl %%al, %%rax\n");
+                fprintf(em->output,
+                        KrtTokenIsUnsigned(dest_type) ? "    movzbl %%al, %%rax\n" : "    movsbl %%al, %%rax\n");
             } else if (dest_bits == 16) {
-                fprintf(em->output, KrtTokenIsUnsigned(dest_type) ? "    movzwl %%ax, %%rax\n" : "    movswl %%ax, %%rax\n");
+                fprintf(em->output,
+                        KrtTokenIsUnsigned(dest_type) ? "    movzwl %%ax, %%rax\n" : "    movswl %%ax, %%rax\n");
             } else if (dest_bits == 32) {
-                fprintf(em->output, KrtTokenIsUnsigned(dest_type) ? "    movl %%eax, %%eax\n" : "    movslq %%eax, %%rax\n");
+                fprintf(em->output,
+                        KrtTokenIsUnsigned(dest_type) ? "    movl %%eax, %%eax\n" : "    movslq %%eax, %%rax\n");
             } else if (dest_bits == 64 && source_bits > 0 && source_bits < 64) {
                 if (source_bits == 8) {
-                    fprintf(em->output, KrtTokenIsUnsigned(source->value_type) ? "    movzbl %%al, %%rax\n"                                                                                                     : "    movsbl %%al, %%rax\n");
+                    fprintf(em->output, KrtTokenIsUnsigned(source->value_type) ? "    movzbl %%al, %%rax\n"
+                                                                               : "    movsbl %%al, %%rax\n");
                 } else if (source_bits == 16) {
-                    fprintf(em->output, KrtTokenIsUnsigned(source->value_type) ? "    movzwl %%ax, %%rax\n"                                                                                                     : "    movswl %%ax, %%rax\n");
+                    fprintf(em->output, KrtTokenIsUnsigned(source->value_type) ? "    movzwl %%ax, %%rax\n"
+                                                                               : "    movswl %%ax, %%rax\n");
                 } else if (source_bits == 32) {
-                    fprintf(em->output, KrtTokenIsUnsigned(source->value_type) ? "    movl %%eax, %%eax\n"                                                                                                     : "    movslq %%eax, %%rax\n");
+                    fprintf(em->output, KrtTokenIsUnsigned(source->value_type) ? "    movl %%eax, %%eax\n"
+                                                                               : "    movslq %%eax, %%rax\n");
                 }
             }
             emit_store_result(em, &inst->result, "rax");
@@ -1202,8 +1201,7 @@ static void emit_function_prologue(FILE* output, CodegenContext* ctx) {
     int incoming_stack_offset = 16 + X86_SHADOW_SPACE;
     if (ctx->current_func->param_count > 0 && !ctx->current_func->params) {
         KrtError("X86 function '%s' declares %d parameters without a parameter table",
-                 ctx->current_func->name ? ctx->current_func->name : "<anonymous>",
-                 ctx->current_func->param_count);
+                 ctx->current_func->name ? ctx->current_func->name : "<anonymous>", ctx->current_func->param_count);
     }
     for (int i = 0; i < ctx->current_func->param_count; i++) {
         if (ctx->current_func->params && ctx->current_func->params[i].name) {

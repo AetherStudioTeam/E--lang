@@ -25,7 +25,7 @@ typedef struct {
     bool show_ir;
     /** True when the compiled IR contains functions or data that must participate in linking. */
     bool has_object_code;
-    char output_filename[256];
+    char* output_filename;
 } KrtCompiler;
 
 KrtCompiler* KrtCompilerCreate(const char* output_filename, KrtTargetPlatform target);

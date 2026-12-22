@@ -7,6 +7,10 @@
 #elif defined(__linux__)
 #define KRT_PLATFORM_WINDOWS 0
 #define KRT_PLATFORM_LINUX 1
+#elif defined(__APPLE__)
+#define KRT_PLATFORM_WINDOWS 0
+#define KRT_PLATFORM_LINUX 0
+#define KRT_PLATFORM_MACOS 1
 #else
 #error "Unsupported platform"
 #endif

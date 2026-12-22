@@ -8,7 +8,7 @@
 #define KRT_MEMORY_MAGIC 0xDEADBEEF
 #define KRT_CANARY_VALUE 0xCAFEBABE
 #define KRT_POISON_VALUE 0xDD
-#define KRT_CANARY_PREFIX _Alignof(max_align_t)
+#define KRT_CANARY_PREFIX _Alignof(KrtMaxAlign)
 
 #ifdef _WIN32
 static MemorySafetyManager memory_manager = {.poison_enabled = true, .canary_enabled = true};
@@ -30,7 +30,7 @@ static MemorySafetyManager memory_manager = {
 MemorySafetyManager* g_memory_safety = &memory_manager;
 
 /* Sticky, thread-safe flag: non-zero once any memory-safety error has been reported. */
-int g_krt_memory_error_flag = 0;
+_Atomic int g_krt_memory_error_flag = 0;
 
 void KrtMemorySafetyInit(void) {
 #ifdef _WIN32
@@ -56,7 +56,7 @@ static void memory_unlock(void) {
 }
 
 static size_t pointer_hash(const void* ptr, size_t capacity) {
-    uintptr_t value = (uintptr_t)ptr / _Alignof(max_align_t);
+    uintptr_t value = (uintptr_t)ptr / _Alignof(KrtMaxAlign);
     value ^= value >> 16;
     value *= (uintptr_t)0x9e3779b1U;
     value ^= value >> 16;
@@ -183,7 +183,8 @@ void* KrtSafeMalloc(size_t size, const char* file, int line) {
 
     MemoryBlock* block = __builtin_malloc(sizeof(MemoryBlock));
     if (!block) {
-        KrtMemoryReportError("MALLOC_FAILED", NULL, file, line, "Failed to allocate block metadata for %zu bytes", size);
+        KrtMemoryReportError("MALLOC_FAILED", NULL, file, line, "Failed to allocate block metadata for %zu bytes",
+                             size);
         __builtin_free(actual_ptr);
         return NULL;
     }
@@ -416,8 +417,7 @@ void KrtMemoryReportError(const char* error_type, const void* ptr, const char* f
         detail[0] = '\0';
     }
 
-    /* Reuses the project's atomic helper (Platform.h); safe to call from any thread. */
-    KrtAtomicInc(&g_krt_memory_error_flag);
+    g_krt_memory_error_flag = 1;
 
     /* Written straight to stderr on purpose: routing through the output cache would
      * allocate, and this reporter is itself reached on allocation failure (OOM). */
@@ -461,6 +461,5 @@ size_t KrtMemoryGetBlockCount(void) {
 }
 
 void KrtMemoryDumpStats(void) {
-    fprintf(stderr, "[KrtMemory] total_used=%zu block_count=%zu\n", KrtMemoryGetTotalUsage(),
-            KrtMemoryGetBlockCount());
+    fprintf(stderr, "[KrtMemory] total_used=%zu block_count=%zu\n", KrtMemoryGetTotalUsage(), KrtMemoryGetBlockCount());
 }

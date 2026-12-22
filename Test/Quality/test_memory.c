@@ -8,7 +8,8 @@
 #include <string.h>
 
 static void check_alignment(void* ptr) {
-    assert(ptr && (uintptr_t)ptr % _Alignof(max_align_t) == 0);
+    assert(ptr && (uintptr_t)ptr % _Alignof(KrtMaxAlign) == 0);
+    assert((uintptr_t)ptr % _Alignof(KrtUInt128) == 0);
     *(long double*)ptr = 1.25L;
     assert(*(long double*)ptr == 1.25L);
     *(unsigned __int128*)ptr = (unsigned __int128)1 << 100;
@@ -16,7 +17,7 @@ static void check_alignment(void* ptr) {
 }
 
 static void check_allocations(void) {
-    for (size_t size = sizeof(max_align_t); size < 256; size++) {
+    for (size_t size = sizeof(KrtMaxAlign); size < 256; size++) {
         void* ptr = KRT_MALLOC(size);
         check_alignment(ptr);
         assert(KrtMemoryPtrIsValid(ptr));
@@ -27,6 +28,7 @@ static void check_allocations(void) {
     }
     assert(!KRT_MALLOC(SIZE_MAX));
     assert(!KRT_CALLOC(SIZE_MAX / 2 + 1, 2));
+    assert(g_krt_memory_error_flag != 0);
     char buffer[16];
     assert(KrtBufferCheck(buffer, 8, 8, sizeof(buffer)));
     assert(!KrtBufferCheck(buffer, SIZE_MAX - 3, 8, sizeof(buffer)));
@@ -55,7 +57,7 @@ static void check_arena(void) {
         assert(!strcmp(grown, "alignment"));
         for (int i = 0; i < 1000; i++) {
             assert(KrtArenaAlloc(arena, (size_t)i % 17 + 1));
-            void* ptr = KrtArenaAlloc(arena, sizeof(max_align_t));
+            void* ptr = KrtArenaAlloc(arena, sizeof(KrtMaxAlign));
             check_alignment(ptr);
         }
         assert(arena->blocks && arena->blocks->next && arena->allocation_count == 2001);
@@ -78,7 +80,7 @@ static void check_ir_pool(void) {
     for (int pass = 0; pass < 4; pass++) {
         for (int i = 0; i < 1000; i++) {
             assert(KrtIrArenaAlloc(arena, (size_t)i % 17 + 1));
-            void* ptr = KrtIrArenaAlloc(arena, sizeof(max_align_t));
+            void* ptr = KrtIrArenaAlloc(arena, sizeof(KrtMaxAlign));
             check_alignment(ptr);
             if (!pass && !i) {
                 first = ptr;
@@ -101,7 +103,7 @@ static void check_ir_pool(void) {
         void* objects[200];
         for (int i = 0; i < 200; i++) {
             objects[i] = KrtIrPoolAlloc(&manager, (KrtPoolObjectType)type);
-            assert(objects[i] && (uintptr_t)objects[i] % _Alignof(max_align_t) == 0);
+            assert(objects[i] && (uintptr_t)objects[i] % _Alignof(KrtMaxAlign) == 0);
             memset(objects[i], 0x5a, manager.pools[type].object_size);
         }
         for (int i = 0; i < 200; i++) {

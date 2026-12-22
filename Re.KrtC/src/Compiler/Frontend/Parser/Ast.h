@@ -172,9 +172,9 @@ typedef struct ASTNode {
     bool is_indirect_call;
     bool is_function_reference;
     char* lexical_namespace;
-    char* ir_name; /* codegen-assigned function name (lambdas) */
     bool is_ref_argument;
     bool is_ref_binding;
+    bool is_implicit_field;
     bool is_enum;
     union {
         double number_value;
@@ -195,6 +195,7 @@ typedef struct ASTNode {
             KrtTokenType return_type;
             int is_async;
             KrtTokenType access;
+            bool is_virtual;
         } function_decl;
         struct {
             char* name;
@@ -684,6 +685,7 @@ typedef struct ASTNode {
             char* member_name;
             struct ASTNode* arguments;
             int is_method_call;
+            bool resolved_is_array;
         } null_conditional;
         struct {
             KrtTokenType target_type;

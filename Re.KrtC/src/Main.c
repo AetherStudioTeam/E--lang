@@ -12,6 +12,7 @@
 #define S_IFDIR _S_IFDIR
 #endif
 #else
+#include <strings.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -30,7 +31,6 @@
 #include "Compiler/Compiler.h"
 #include "Compiler/Driver/ConfigManager.h"
 #include "Compiler/Platform/PlatformAbstraction.h"
-#include "Compiler/Build/BuildSystem.h"
 #include "Compiler/Pipeline/CompilerPipeline.h"
 #include "Compiler/Driver/TaskManager.h"
 #include "Compiler/Driver/ConsoleUtils.h"
@@ -138,8 +138,8 @@ static void print_usage(const char* program_name) {
     KrtPrintf("%s--threads%s:%s项目编译线程数，默认 8\n", blue, gray, blue);
     KrtPrintf("-O0 / -O1 / -O2 / -O3: 优化级别，默认 -O2\n");
     KrtPrintf("\n%s=========== %s其他 %s===========\n", gray, gray, gray);
-    KrtPrintf("%starget%s:%s输出类型 %s<%sir%s/%sasm%s/%sexe%s/%skro%s/%sarm64%s>\n", blue, gray, blue, gray, blue, gray,
-              blue, gray, blue, gray, blue, gray, blue, gray);
+    KrtPrintf("%starget%s:%s输出类型 %s<%sir%s/%sasm%s/%sexe%s/%skro%s/%sarm64%s>\n", blue, gray, blue, gray, blue,
+              gray, blue, gray, blue, gray, blue, gray, blue, gray);
     KrtPrintf("%snew%s:%s创建项目 %s<%s类型%s> <%s项目名%s>\n", blue, gray, blue, gray, blue, gray, blue, gray);
     KrtPrintf("%sversion%s:%s %s\n", blue, gray, blue, KRT_COMPILER_VERSION);
     KrtPrintf("%s", reset);
@@ -265,128 +265,164 @@ static KrtCommandLineOptions parse_command_line(int argc, char* argv[]) {
     return options;
 }
 
-/**
- * @brief Derive the .kro path for a .krt source path.
- * @param kro_file_size Size of the kro_file buffer; must be at least KRT_MAX_PATH.
- * @note The output is silently truncated if the buffer is too small; callers
- *       must pass a buffer of KRT_MAX_PATH bytes.
- */
-static void get_kro_filename(const char* krt_file, char* kro_file, int kro_file_size);
-static int link_kro_executable(KrtConfig* config, KrtPlatform* platform, const char* kro_file, const char* exe_output) {
-    if (!KrtPlatformPathExists(platform, kro_file)) {
-        KrtError("KRO 文件不存在: %s", kro_file);
-        return 0;
+typedef struct {
+    char** paths;
+    int count;
+    int capacity;
+    int first_temporary;
+    char directory[KRT_MAX_PATH];
+} KrtLinkInputs;
+
+static bool create_object_directory(KrtLinkInputs* inputs) {
+    char path[KRT_MAX_PATH];
+#ifdef _WIN32
+    char root[KRT_MAX_PATH];
+    DWORD size = GetTempPathA(sizeof(root), root);
+    if (!size || size >= sizeof(root)) {
+        return false;
     }
-
-    /* Automatic stdlib bodies already belong to this optimized IR module. */
-    int import_kro_count = 0;
-    int import_kro_capacity = config->imported_file_count > 0 ? config->imported_file_count : 8;
-    char** import_kro_files = NULL;
-    int imports_ok = 1;
-
-    if (config->imported_file_count > 0) {
-        import_kro_files = (char**)malloc(import_kro_capacity * sizeof(char*));
-        if (import_kro_files) {
-            for (int i = 0; i < config->imported_file_count; i++) {
-                if (!config->imported_files[i]) {
-                    continue;
-                }
-
-                const char* src_path = config->imported_files[i];
-                char kro_path[KRT_MAX_PATH];
-                get_kro_filename(src_path, kro_path, sizeof(kro_path));
-
-                KrtCompilePipeline* import_pipeline = KrtCompilePipelineCreate(config, platform);
-                if (import_pipeline) {
-                    int import_result = KrtCompilePipelineExecute(import_pipeline, src_path, kro_path);
-                    if (import_result && import_pipeline->compiler) {
-                        if (import_pipeline->compiler->has_object_code) {
-                            if (import_kro_count >= import_kro_capacity) {
-                                if (import_kro_capacity > INT_MAX / 2) {
-                                    imports_ok = 0;
-                                    KrtError("导入文件数量超出上限");
-                                    KrtCompilePipelineDestroy(import_pipeline);
-                                    break;
-                                }
-                                import_kro_capacity *= 2;
-                                char** expanded =
-                                    (char**)realloc(import_kro_files, import_kro_capacity * sizeof(char*));
-                                if (!expanded) {
-                                    imports_ok = 0;
-                                    KrtCompilePipelineDestroy(import_pipeline);
-                                    break;
-                                }
-                                import_kro_files = expanded;
-                            }
-                            char* imported_kro = strdup(kro_path);
-                            if (!imported_kro) {
-                                imports_ok = 0;
-                                KrtCompilePipelineDestroy(import_pipeline);
-                                break;
-                            }
-                            import_kro_files[import_kro_count++] = imported_kro;
-                        }
-
-                        int nested_count = 0;
-                        const char* const* nested_files = KrtCompilePipelineGetImportedFiles(import_pipeline, &nested_count);
-                        for (int j = 0; j < nested_count; j++) {
-                            KrtConfigAddImportedFile(config, nested_files[j]);
-                        }
-                    } else {
-                        KrtCompilePipelinePrintErrorReport(import_pipeline);
-                        imports_ok = 0;
-                    }
-                    KrtCompilePipelineDestroy(import_pipeline);
-                } else {
-                    imports_ok = 0;
-                }
-            }
-        } else {
-            imports_ok = 0;
+    for (int attempt = 0;; ++attempt) {
+        int n = snprintf(path, sizeof(path), "%skrtc-%lu-%d", root, (unsigned long)GetCurrentProcessId(), attempt);
+        if (n < 0 || (size_t)n >= sizeof(path) || attempt >= 128) {
+            return false;
+        }
+        if (_mkdir(path) == 0) {
+            break;
+        }
+        if (errno != EEXIST) {
+            return false;
         }
     }
+#else
+    const char* root = getenv("TMPDIR");
+    int n = snprintf(path, sizeof(path), "%s/krtc-XXXXXX", root && root[0] ? root : "/tmp");
+    if (n < 0 || (size_t)n >= sizeof(path) || !mkdtemp(path)) {
+        return false;
+    }
+#endif
+    inputs->first_temporary = inputs->count;
+    memcpy(inputs->directory, path, strlen(path) + 1);
+    return true;
+}
 
-    int total_obj_count = 1 + import_kro_count;
-    const char** obj_files = (const char**)malloc(total_obj_count * sizeof(const char*));
-    int result = 0;
-    if (!obj_files) {
-        KrtError("Failed to allocate memory for object files");
+static void release_link_inputs(KrtLinkInputs* inputs) {
+    for (int i = 0; i < inputs->count; ++i) {
+        if (inputs->directory[0] && i >= inputs->first_temporary) {
+            remove(inputs->paths[i]);
+        }
+        KRT_FREE(inputs->paths[i]);
+    }
+    KRT_FREE(inputs->paths);
+    if (inputs->directory[0]) {
+        KrtRemoveDirectory(inputs->directory);
+    }
+}
+
+static const char* reserve_object_path(KrtLinkInputs* inputs, const char* source, bool keep) {
+    char path[KRT_MAX_PATH];
+    int length;
+    if (keep) {
+        size_t stem = strlen(source);
+        if (stem >= 4 && strcmp(source + stem - 4, ".krt") == 0) {
+            stem -= 4;
+        }
+        if (stem >= sizeof(path)) {
+            return NULL;
+        }
+        length = snprintf(path, sizeof(path), "%.*s.kro", (int)stem, source);
     } else {
-        int obj_count = 0;
-        obj_files[obj_count++] = kro_file;
-
-        for (int i = 0; i < import_kro_count; i++) {
-            if (import_kro_files[i] && KrtPlatformPathExists(platform, import_kro_files[i])) {
-                obj_files[obj_count++] = import_kro_files[i];
-            }
+        if (!inputs->directory[0] && !create_object_directory(inputs)) {
+            return NULL;
         }
-
-        if (!imports_ok) {
-            KrtError("依赖编译失败");
-            KrtTaskReport("link", kro_file, KRT_TASK_RESULT_FAILED, 0.0, KrtGetGlobalTaskStats());
-            result = 0;
-        } else if (KrtArkLinkLinkObjects(obj_files, obj_count, exe_output, config) == 0) {
-            KrtTaskReport("link", kro_file, KRT_TASK_RESULT_EXECUTED, 0.0, KrtGetGlobalTaskStats());
-            result = 1;
-        } else {
-            KrtError("ArkLink 链接失败");
-            KrtTaskReport("link", kro_file, KRT_TASK_RESULT_FAILED, 0.0, KrtGetGlobalTaskStats());
-            result = 0;
-        }
-
-        free(obj_files);
+        length = snprintf(path, sizeof(path), "%s%c%d.kro", inputs->directory, KRT_PATH_SEPARATOR, inputs->count);
     }
-
-    if (import_kro_files) {
-        for (int i = 0; i < import_kro_count; i++) {
-            if (import_kro_files[i]) {
-                free(import_kro_files[i]);
-            }
-        }
-        free(import_kro_files);
+    int index = inputs->count;
+    if (length < 0 || (size_t)length >= sizeof(path) ||
+        !krt_string_list_add(&inputs->paths, &inputs->count, &inputs->capacity, path) || inputs->count == index) {
+        return NULL;
     }
+    return inputs->paths[index];
+}
 
-    return result;
+static bool collect_imports(KrtConfig* config, KrtCompilePipeline* pipeline) {
+    int count = 0;
+    const char* const* files = KrtCompilePipelineGetImportedFiles(pipeline, &count);
+    for (int i = 0; i < count; ++i) {
+        if (!KrtConfigAddImportedFile(config, files[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool same_source_file(const char* left, const char* right) {
+#ifdef _WIN32
+    char a[KRT_MAX_PATH], b[KRT_MAX_PATH];
+    return _fullpath(a, left, sizeof(a)) && _fullpath(b, right, sizeof(b)) && _stricmp(a, b) == 0;
+#else
+    struct stat a, b;
+    return stat(left, &a) == 0 && stat(right, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+#endif
+}
+
+static bool link_objects(KrtConfig* config, KrtPlatform* platform, KrtLinkInputs* inputs, const char* const* sources,
+                         int source_count, const char* output) {
+    /* Imported modules can themselves register dependencies. */
+    for (int i = 0; i < config->imported_file_count; ++i) {
+        const char* source = config->imported_files[i];
+        bool compiled = false;
+        for (int j = 0; j < source_count && !compiled; ++j) {
+            compiled = same_source_file(source, sources[j]);
+        }
+        for (int j = 0; j < i && !compiled; ++j) {
+            compiled = same_source_file(source, config->imported_files[j]);
+        }
+        if (compiled) {
+            continue;
+        }
+        const char* object = reserve_object_path(inputs, source, config->keep_temp_files);
+        if (!object) {
+            KrtError("Cannot create intermediate output for: %s", source);
+            return false;
+        }
+        KrtCompilePipeline* pipeline = KrtCompilePipelineCreate(config, platform);
+        if (!pipeline) {
+            return false;
+        }
+        bool ok = KrtCompilePipelineExecute(pipeline, source, object) && pipeline->compiler &&
+                  collect_imports(config, pipeline);
+        if (!ok) {
+            KrtCompilePipelinePrintErrorReport(pipeline);
+        } else if (!pipeline->compiler->has_object_code) {
+            if (!config->keep_temp_files) {
+                remove(object);
+            }
+            inputs->count--;
+            KRT_FREE(inputs->paths[inputs->count]);
+        }
+        KrtCompilePipelineDestroy(pipeline);
+        if (!ok) {
+            KrtError("Failed to compile imported file: %s", source);
+            return false;
+        }
+    }
+    for (int i = 0; i < inputs->count; ++i) {
+        if (!KrtPlatformPathExists(platform, inputs->paths[i])) {
+            KrtError("Missing compiled object: %s", inputs->paths[i]);
+            return false;
+        }
+    }
+    return KrtArkLinkLinkObjects((const char**)inputs->paths, inputs->count, output, config) == 0;
+}
+
+static bool link_kro_executable(KrtConfig* config, KrtPlatform* platform, KrtCompilePipeline* pipeline,
+                                const char* source, const char* object, const char* output) {
+    KrtLinkInputs inputs = {0};
+    bool ok = krt_string_list_add(&inputs.paths, &inputs.count, &inputs.capacity, object) &&
+              collect_imports(config, pipeline) && link_objects(config, platform, &inputs, &source, 1, output);
+    KrtTaskReport("link", object, ok ? KRT_TASK_RESULT_EXECUTED : KRT_TASK_RESULT_FAILED, 0.0, KrtGetGlobalTaskStats());
+    release_link_inputs(&inputs);
+    return ok;
 }
 
 static int compiler_output_name(const char* input, const char* suffix, char* output, size_t capacity) {
@@ -477,8 +513,8 @@ static int compile_single_file(const char* input_file, const char* output_file, 
 
     const char* compile_output = output_file;
     char temp_kro[KRT_MAX_PATH];
-    if (target_type == KRT_TARGET_CMD_EXE || target_type == KRT_TARGET_CMD_BUILD ||
-        target_type == KRT_TARGET_CMD_KRO || target_type == KRT_TARGET_CMD_ARM64) {
+    if (target_type == KRT_TARGET_CMD_EXE || target_type == KRT_TARGET_CMD_BUILD || target_type == KRT_TARGET_CMD_KRO ||
+        target_type == KRT_TARGET_CMD_ARM64) {
         if (compiler_output_name(input_file, ".kro", temp_kro, sizeof(temp_kro)) != 0) {
             KrtCompilePipelineDestroy(pipeline);
             KrtPlatformDestroy(platform);
@@ -498,38 +534,12 @@ static int compile_single_file(const char* input_file, const char* output_file, 
                 pipeline->compiler = NULL;
             }
 
-#ifdef __linux__
-            {
-                int import_count = 0;
-                const char* const* import_files = KrtCompilePipelineGetImportedFiles(pipeline, &import_count);
-                for (int i = 0; i < import_count; i++) {
-                    KrtConfigAddImportedFile(config, import_files[i]);
-                }
-            }
-
-            if (link_kro_executable(config, platform, compile_output, output_file)) {
+            if (link_kro_executable(config, platform, pipeline, input_file, compile_output, output_file)) {
                 KrtTaskReport("build", input_file, KRT_TASK_RESULT_EXECUTED, total_duration, KrtGetGlobalTaskStats());
             } else {
                 KrtTaskReport("build", input_file, KRT_TASK_RESULT_FAILED, total_duration, KrtGetGlobalTaskStats());
                 result = 0;
             }
-#else
-            KrtBuildContext* build_ctx = KrtBuildContextCreate(config, platform);
-            if (build_ctx) {
-                if (KrtBuildExecute(build_ctx, temp_kro, output_file)) {
-                    KrtTaskReport("build", input_file, KRT_TASK_RESULT_EXECUTED, total_duration,
-                                  KrtGetGlobalTaskStats());
-                } else {
-                    KrtError("构建失败：%s", KrtBuildGetError(build_ctx));
-                    KrtTaskReport("build", input_file, KRT_TASK_RESULT_FAILED, total_duration, KrtGetGlobalTaskStats());
-                    result = 0;
-                }
-                KrtBuildContextDestroy(build_ctx);
-            } else {
-                KrtError("Failed to create build context");
-                result = 0;
-            }
-#endif
         } else if (target_type == KRT_TARGET_CMD_KRO || target_type == KRT_TARGET_CMD_ARM64) {
             if (pipeline->compiler) {
                 KrtCompilerDestroy(pipeline->compiler);
@@ -537,18 +547,7 @@ static int compile_single_file(const char* input_file, const char* output_file, 
             }
             KrtTaskReport("compile", input_file, KRT_TASK_RESULT_EXECUTED, total_duration, KrtGetGlobalTaskStats());
 
-            const char* kro_file = compile_output;
-            const char* exe_output = output_file;
-
-            {
-                int import_count = 0;
-                const char* const* import_files = KrtCompilePipelineGetImportedFiles(pipeline, &import_count);
-                for (int i = 0; i < import_count; i++) {
-                    KrtConfigAddImportedFile(config, import_files[i]);
-                }
-            }
-
-            if (!link_kro_executable(config, platform, kro_file, exe_output)) {
+            if (!link_kro_executable(config, platform, pipeline, input_file, compile_output, output_file)) {
                 result = 0;
             }
         } else {
@@ -564,18 +563,6 @@ static int compile_single_file(const char* input_file, const char* output_file, 
     KrtConfigDestroy(config);
 
     return result ? 0 : 1;
-}
-
-static void get_kro_filename(const char* krt_file, char* kro_file, int kro_file_size) {
-    strncpy(kro_file, krt_file, kro_file_size - 1);
-    kro_file[kro_file_size - 1] = '\0';
-
-    size_t len = strlen(kro_file);
-    if (len >= 4 && strcmp(kro_file + len - 4, ".krt") == 0) {
-        memcpy(kro_file + len - 4, ".kro", 4);
-    } else if (len + 4 < (size_t)kro_file_size) {
-        snprintf(kro_file + len, (size_t)kro_file_size - len, ".kro");
-    }
 }
 
 typedef struct {
@@ -600,8 +587,8 @@ static int compile_multiple_files(const char** input_files, int input_count, con
 
     /* This path links one KRO module per input.  Do not silently turn an
      * unsupported request such as `target ir` into an executable build. */
-    if (target_type != KRT_TARGET_CMD_EXE && target_type != KRT_TARGET_CMD_BUILD &&
-        target_type != KRT_TARGET_CMD_KRO && target_type != KRT_TARGET_CMD_ARM64) {
+    if (target_type != KRT_TARGET_CMD_EXE && target_type != KRT_TARGET_CMD_BUILD && target_type != KRT_TARGET_CMD_KRO &&
+        target_type != KRT_TARGET_CMD_ARM64) {
         KrtError("Multiple source files support only executable, kro or arm64 targets");
         return 1;
     }
@@ -646,18 +633,9 @@ static int compile_multiple_files(const char** input_files, int input_count, con
         output_file = default_output;
     }
 
-    char** kro_files = (char**)calloc(input_count, sizeof(char*));
-    if (!kro_files) {
-        KrtError("Failed to allocate memory");
-        KrtConfigDestroy(config);
-        KrtPlatformDestroy(platform);
-        return 1;
-    }
-
     ParsedFile* parsed_files = (ParsedFile*)calloc(input_count, sizeof(ParsedFile));
     if (!parsed_files) {
         KrtError("Failed to allocate memory");
-        free(kro_files);
         KrtConfigDestroy(config);
         KrtPlatformDestroy(platform);
         return 1;
@@ -735,7 +713,6 @@ static int compile_multiple_files(const char** input_files, int input_count, con
     if (parsed_count == 0) {
         KrtError("All files failed to parse");
         free(parsed_files);
-        free(kro_files);
         KrtConfigDestroy(config);
         KrtPlatformDestroy(platform);
         return 1;
@@ -749,7 +726,6 @@ static int compile_multiple_files(const char** input_files, int input_count, con
         }
         KrtError("Build preparation failed: %d of %d source files parsed", parsed_count, input_count);
         free(parsed_files);
-        free(kro_files);
         KrtConfigDestroy(config);
         KrtPlatformDestroy(platform);
         return 1;
@@ -763,7 +739,6 @@ static int compile_multiple_files(const char** input_files, int input_count, con
             parser_destroy(parsed_files[i].parser);
         }
         free(parsed_files);
-        free(kro_files);
         KrtConfigDestroy(config);
         KrtPlatformDestroy(platform);
         return 1;
@@ -776,68 +751,30 @@ static int compile_multiple_files(const char** input_files, int input_count, con
         semantic_analyzer_collect_exports(shared_analyzer, parsed_files[i].ast);
     }
 
+    KrtLinkInputs inputs = {0};
     int success_count = 0;
-
     for (int i = 0; i < input_count; i++) {
         const char* input_file = input_files[i];
-
-        char file_dir[KRT_MAX_PATH];
-        int directory_length = snprintf(file_dir, sizeof(file_dir), "%s", input_file);
-        if (directory_length < 0 || (size_t)directory_length >= sizeof(file_dir)) {
-            KrtError("Input path is too long: %s", input_file);
-            continue;
+        const char* object = reserve_object_path(&inputs, input_file, keep_temp);
+        if (!object) {
+            KrtError("Cannot create intermediate output for: %s", input_file);
+            break;
         }
-        char* last_slash = strrchr(file_dir, '/');
-        if (last_slash) {
-            *last_slash = '\0';
-        } else {
-            strcpy(file_dir, ".");
-        }
-
-        char file_base[KRT_MAX_PATH];
-        if (KrtPathGetFilename(input_file, file_base, sizeof(file_base)) != 0) {
-            continue;
-        }
-        KrtPathRemoveExtension(file_base, file_base, sizeof(file_base));
-
-        kro_files[i] = (char*)malloc(KRT_MAX_PATH);
-        if (!kro_files[i]) {
-            KrtError("Cannot allocate intermediate output path for: %s", input_file);
-            continue;
-        }
-
-        int output_length = snprintf(kro_files[i], KRT_MAX_PATH, "%s/%s.kro", file_dir, file_base);
-        if (output_length < 0 || (size_t)output_length >= KRT_MAX_PATH) {
-            KrtError("Intermediate output path is too long for: %s", input_file);
-            free(kro_files[i]);
-            kro_files[i] = NULL;
-            continue;
-        }
-
         KrtCompilePipeline* pipeline = KrtCompilePipelineCreate(config, platform);
         if (!pipeline) {
             KrtError("Failed to create compiler pipeline for: %s", input_file);
-            free(kro_files[i]);
-            kro_files[i] = NULL;
-            continue;
+            break;
         }
-
         semantic_analyzer_set_input_file(shared_analyzer, input_file);
         KrtCompilePipelineSetSemanticAnalyzer(pipeline, shared_analyzer);
-
-        int result = KrtCompilePipelineExecute(pipeline, input_file, kro_files[i]);
-        if (!result) {
-            KrtCompilePipelinePrintErrorReport(pipeline);
-        }
-        KrtCompilePipelineDestroy(pipeline);
-
-        if (result) {
+        bool ok = KrtCompilePipelineExecute(pipeline, input_file, object) && collect_imports(config, pipeline);
+        if (ok) {
             success_count++;
         } else {
+            KrtCompilePipelinePrintErrorReport(pipeline);
             KrtError("Failed to compile: %s", input_file);
-            free(kro_files[i]);
-            kro_files[i] = NULL;
         }
+        KrtCompilePipelineDestroy(pipeline);
     }
 
     semantic_analyzer_destroy(shared_analyzer);
@@ -848,103 +785,57 @@ static int compile_multiple_files(const char** input_files, int input_count, con
     }
     free(parsed_files);
 
-    if (success_count != input_count || parsed_count != input_count) {
+    bool ok = false;
+    if (success_count != input_count) {
         KrtError("Build failed: %d of %d files compiled; linking cancelled", success_count, input_count);
-        for (int i = 0; i < input_count; i++) {
-            free(kro_files[i]);
-        }
-        free(kro_files);
-        KrtConfigDestroy(config);
-        KrtPlatformDestroy(platform);
-        return 1;
-    }
-
-    int total_obj_count = success_count;
-    if ((size_t)total_obj_count > SIZE_MAX / sizeof(const char*)) {
-        KrtError("Too many object files to link");
-        for (int i = 0; i < input_count; i++) {
-            free(kro_files[i]);
-        }
-        free(kro_files);
-        KrtConfigDestroy(config);
-        KrtPlatformDestroy(platform);
-        return 1;
-    }
-    const char** obj_files = (const char**)malloc((size_t)total_obj_count * sizeof(const char*));
-    if (!obj_files) {
-        for (int i = 0; i < input_count; i++) {
-            if (kro_files[i]) {
-                free(kro_files[i]);
-            }
-        }
-        free(kro_files);
-        KrtConfigDestroy(config);
-        KrtPlatformDestroy(platform);
-        return 1;
-    }
-
-    int obj_idx = 0;
-    for (int i = 0; i < input_count; i++) {
-        if (kro_files[i] && KrtPlatformPathExists(platform, kro_files[i])) {
-            obj_files[obj_idx++] = kro_files[i];
-        }
-    }
-    if (obj_idx != success_count) {
-        KrtError("Build failed: one or more compiled object files are missing");
-        for (int i = 0; i < input_count; i++) {
-            if (kro_files[i]) {
-                free(kro_files[i]);
-            }
-        }
-        free(kro_files);
-        free(obj_files);
-        KrtConfigDestroy(config);
-        KrtPlatformDestroy(platform);
-        return 1;
-    }
-
-    char exe_output[KRT_MAX_PATH];
-    /* `-o` is a complete output path, not a basename.  In particular, do
-     * not discard its directory or invent a platform extension here. */
-    int exe_length = snprintf(exe_output, sizeof(exe_output), "%s", output_file);
-    if (exe_length < 0 || (size_t)exe_length >= sizeof(exe_output)) {
+    } else if (strlen(output_file) >= KRT_MAX_PATH) {
         KrtError("Executable output path is too long");
-        for (int i = 0; i < input_count; i++) {
-            free(kro_files[i]);
-        }
-        free(kro_files);
-        free(obj_files);
-        KrtConfigDestroy(config);
-        KrtPlatformDestroy(platform);
-        return 1;
-    }
-
-    int link_result = obj_idx == success_count ? 0 : -1;
-    if (link_result == 0 && obj_idx > 0) {
-        link_result = KrtArkLinkLinkObjects(obj_files, obj_idx, exe_output, config);
-    }
-
-    for (int i = 0; i < input_count; i++) {
-        if (kro_files[i]) {
-            if (!keep_temp) {
-                KrtDeleteFile(kro_files[i]);
-            }
-            free(kro_files[i]);
+    } else {
+        ok = link_objects(config, platform, &inputs, input_files, input_count, output_file);
+        if (ok) {
+            fprintf(stderr, "BUILD SUCCESSFUL: %s -> %s (%d files compiled, %d linked)\n", input_files[0], output_file,
+                    success_count, inputs.count);
+        } else {
+            KrtError("Linking failed");
         }
     }
-    free(kro_files);
-    free(obj_files);
+    release_link_inputs(&inputs);
     KrtConfigDestroy(config);
     KrtPlatformDestroy(platform);
+    return ok ? 0 : 1;
+}
 
-    if (link_result != 0) {
-        KrtError("Linking failed (result %d)", link_result);
-        return 1;
+/* Reserve names against the planned tasks, not leftover objects on disk. */
+static bool project_object_path(const ParallelCompiler* compiler, const char* directory, char separator,
+                                const char* source, char* output, size_t size) {
+    char filename[KRT_MAX_PATH], stem[KRT_MAX_PATH];
+    if (KrtPathGetFilename(source, filename, sizeof(filename)) ||
+        KrtPathRemoveExtension(filename, stem, sizeof(stem))) {
+        return false;
     }
-
-    fprintf(stderr, "BUILD SUCCESSFUL: %s -> %s (%d files compiled, %d linked)\n", input_files[0], exe_output,
-            success_count, obj_idx);
-    return 0;
+    int length = snprintf(output, size, "%s%c%s.kro", directory, separator, stem);
+    int suffix = compiler->task_count;
+    while (length >= 0 && (size_t)length < size) {
+        bool taken = false;
+        for (int i = 0; i < compiler->task_count; i++) {
+            const char* other = compiler->tasks[i]->output_file;
+#ifdef _WIN32
+            taken = _stricmp(output, other) == 0;
+#elif defined(__APPLE__)
+            taken = strcasecmp(output, other) == 0;
+#else
+            taken = strcmp(output, other) == 0;
+#endif
+            if (taken) {
+                break;
+            }
+        }
+        if (!taken) {
+            return true;
+        }
+        length = snprintf(output, size, "%s%c%s.%d.kro", directory, separator, stem, suffix++);
+    }
+    return false;
 }
 
 static int build_project_independent(const char* project_file, const char* output_path, int keep_temp,
@@ -1001,6 +892,7 @@ static int build_project_independent(const char* project_file, const char* outpu
     KrtPlatformPathJoin(platform, obj_dir, sizeof(obj_dir), project_root, "obj");
     if (KrtEnsureDirectoryRecursive(obj_dir) != 0) {
         KrtError("无法创建项目对象目录: %s", obj_dir);
+        ParallelCompilerDestroy(parallel_compiler);
         KrtProjectKrtDestroy(project);
         KrtConfigDestroy(config);
         KrtPlatformDestroy(platform);
@@ -1030,36 +922,16 @@ static int build_project_independent(const char* project_file, const char* outpu
             return 1;
         }
 
-        char file_name[KRT_MAX_PATH];
-        if (KrtPathGetFilename(source_path, file_name, sizeof(file_name)) != 0) {
-            ParallelCompilerDestroy(parallel_compiler);
-            KrtProjectKrtDestroy(project);
-            KrtConfigDestroy(config);
-            KrtPlatformDestroy(platform);
-            return 1;
-        }
-        char file_name_no_ext[KRT_MAX_PATH];
-        KrtPathRemoveExtension(file_name, file_name_no_ext, sizeof(file_name_no_ext));
-
         char intermediate_obj[KRT_MAX_PATH];
-
-        if (strlen(obj_dir) >= 500 || strlen(file_name_no_ext) >= 500) {
-            KrtError("项目对象路径过长: %s", obj_dir);
+        if (!project_object_path(parallel_compiler, obj_dir, KrtPlatformGetSeparator(platform), source_path,
+                                 intermediate_obj, sizeof(intermediate_obj))) {
+            KrtError("项目对象路径过长: %s", source_path);
             ParallelCompilerDestroy(parallel_compiler);
             KrtProjectKrtDestroy(project);
             KrtConfigDestroy(config);
             KrtPlatformDestroy(platform);
             return 1;
         }
-
-        char obj_dir_truncated[500];
-        strncpy(obj_dir_truncated, obj_dir, sizeof(obj_dir_truncated) - 1);
-        obj_dir_truncated[sizeof(obj_dir_truncated) - 1] = '\0';
-        char file_name_truncated[500];
-        strncpy(file_name_truncated, file_name_no_ext, sizeof(file_name_truncated) - 1);
-        file_name_truncated[sizeof(file_name_truncated) - 1] = '\0';
-        snprintf(intermediate_obj, sizeof(intermediate_obj), "%s%c%s.kro", obj_dir_truncated,
-                 KrtPlatformGetSeparator(platform), file_name_truncated);
 
         if (ParallelCompilerAddFile(parallel_compiler, source_path, intermediate_obj, NULL, KRT_TARGET_KRO, 0) != 0) {
             KrtError("添加编译任务失败: %s", source_path);
@@ -1106,6 +978,7 @@ static int build_project_independent(const char* project_file, const char* outpu
 
         if (KrtEnsureDirectoryRecursive(bin_dir) != 0) {
             KrtError("无法创建项目输出目录: %s", bin_dir);
+            ParallelCompilerDestroy(parallel_compiler);
             KrtProjectKrtDestroy(project);
             KrtConfigDestroy(config);
             KrtPlatformDestroy(platform);
@@ -1148,9 +1021,8 @@ static int build_project_independent(const char* project_file, const char* outpu
     return 0;
 }
 
-
 static int compile_project_sources_together(const char** sources, int source_count, const char* object_dir,
-                                           const char* output, int keep_temp, int optimization_level) {
+                                            const char* output, int keep_temp, int optimization_level) {
 #ifdef _WIN32
     long process_id = (long)GetCurrentProcessId();
 #else
@@ -1210,8 +1082,7 @@ static int compile_project_sources_together(const char** sources, int source_cou
         return 1;
     }
 
-    int result = compile_single_file(aggregate_path, output, KRT_TARGET_CMD_EXE, 0, keep_temp,
-                                    optimization_level);
+    int result = compile_single_file(aggregate_path, output, KRT_TARGET_CMD_EXE, 0, keep_temp, optimization_level);
     KrtDeleteFile(aggregate_path);
     if (!keep_temp) {
         KrtDeleteFile(aggregate_kro);
@@ -1344,8 +1215,8 @@ static int build_project(const char* project_file, const char* output_path, int 
         return 1;
     }
 
-    int result = compile_project_sources_together(source_paths, project->source_count, obj_dir,
-                                                  project_output_path, keep_temp, optimization_level);
+    int result = compile_project_sources_together(source_paths, project->source_count, obj_dir, project_output_path,
+                                                  keep_temp, optimization_level);
     for (int i = 0; i < project->source_count; i++) {
         free((void*)source_paths[i]);
     }
@@ -1565,8 +1436,9 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    int result = run_compiler(options.input_files, options.input_file_count, options.output_file, options.target_type,
-                              options.show_ir, options.keep_temp_files, options.optimization_level, options.max_threads);
+    int result =
+        run_compiler(options.input_files, options.input_file_count, options.output_file, options.target_type,
+                     options.show_ir, options.keep_temp_files, options.optimization_level, options.max_threads);
 
     KrtBuildSummarySetDuration(KrtGetTime() - total_start);
     if (result != 0) {

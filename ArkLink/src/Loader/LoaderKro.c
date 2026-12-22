@@ -52,8 +52,8 @@ typedef struct {
 #define KRO_MAGIC 0x004F524B
 
 static bool kro_layout_matches(const KroHeader* header, size_t header_size, uint64_t file_size) {
-    uint64_t relocations = (uint64_t)header->text_reloc_count + header->rodata_reloc_count +
-                           header->data_reloc_count + header->bss_reloc_count;
+    uint64_t relocations = (uint64_t)header->text_reloc_count + header->rodata_reloc_count + header->data_reloc_count +
+                           header->bss_reloc_count;
     if (relocations != header->total_reloc_count) {
         return false;
     }
@@ -242,7 +242,7 @@ ArkLinkResult ark_link_load_kro(const char* path, ArkLinkUnit** unit) {
         desc.name = ".bss";
         desc.data = NULL;
         desc.size = (size_t)header.bss_size;
-        desc.alignment = 16;
+        desc.alignment = header.bss_align > 16 ? header.bss_align : 16;
         desc.flags = ARK_SECTION_READ | ARK_SECTION_WRITE;
 
         ArkLinkSection* sec = ark_link_unit_add_section(new_unit, &desc);
@@ -298,10 +298,10 @@ ArkLinkResult ark_link_load_kro(const char* path, ArkLinkUnit** unit) {
                 kro_to_actual[2] = (uint32_t)(s + 1);
             } else if (strcmp(sec->name, ".data") == 0) {
                 kro_to_actual[3] = (uint32_t)(s + 1);
+            } else if (strcmp(sec->name, ".bss") == 0) {
+                kro_to_actual[4] = (uint32_t)(s + 1);
             }
         }
-
-        kro_to_actual[4] = 0;
 
         for (size_t i = 0; i < (size_t)header.sym_count; i++) {
             const char* sym_name = kro_string_at(string_table, (size_t)string_table_size, kro_syms[i].name_offset);
@@ -318,7 +318,23 @@ ArkLinkResult ark_link_load_kro(const char* path, ArkLinkUnit** unit) {
             sym_desc.size = kro_syms[i].size;
             sym_desc.binding = (ArkSymbolBinding)kro_syms[i].binding;
             sym_desc.type = (ArkSymbolType)kro_syms[i].type;
-            sym_desc.visibility = (ArkSymbolVisibility)kro_syms[i].flags;
+            /* Re.KrtC's extended v2 header uses flags on an undefined symbol
+             * as the string-table offset of its import module. */
+            if (header_size == sizeof(header) && !kro_syms[i].section && kro_syms[i].flags) {
+                sym_desc.import_module = kro_string_at(string_table, (size_t)string_table_size, kro_syms[i].flags);
+                if (!sym_desc.import_module || !sym_desc.import_module[0] || !sym_name || !sym_name[0]) {
+                    free(kro_syms);
+                    free(string_table);
+                    ark_link_unit_destroy(new_unit);
+                    fclose(file);
+                    return ARK_LINK_ERR_FORMAT;
+                }
+                if (sym_desc.type == ARK_SYM_NOTYPE) {
+                    sym_desc.type = ARK_SYM_FUNC;
+                }
+            } else {
+                sym_desc.visibility = (ArkSymbolVisibility)kro_syms[i].flags;
+            }
 
             if (!ark_link_unit_add_symbol(new_unit, &sym_desc)) {
                 free(kro_syms);

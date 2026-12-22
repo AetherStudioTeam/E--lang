@@ -37,6 +37,7 @@ static const char** krt_ir_get_namespace_path(KrtIRBuilder* builder, int* out_co
 #define KRT_IRGEN_SYSCALL_MMAP 9
 #define KRT_IRGEN_SYSCALL_MUNMAP 11
 #define KRT_IRGEN_EXIT_CODE_BOUNDS 70
+#define KRT_IRGEN_EXIT_CODE_NULL_RECEIVER 126
 #define KRT_IRGEN_MMAP_SHARED 3
 #define KRT_IRGEN_MMAP_ANONYMOUS 0x22
 
@@ -299,7 +300,6 @@ static const char* irgen_get_builtin_func(IrGenBuiltinFunction func_id) {
     return NULL;
 }
 
-
 static KrtIRValue irgen_call_builtin_1arg(KrtIRBuilder* builder, IrGenBuiltinFunction func_id, KrtIRValue arg0) {
     KrtIRValue args[1] = {arg0};
     return KrtIrCall(builder, irgen_get_builtin_func(func_id), args, 1);
@@ -325,10 +325,10 @@ static KrtIRValue irgen_call_builtin_4args(KrtIRBuilder* builder, IrGenBuiltinFu
 
 static KrtIRValue irgen_allocate_memory(KrtIRBuilder* builder, KrtIRValue size_val);
 static void irgen_ensure_exception_runtime(KrtIRBuilder* builder);
-static void irgen_collect_classes(ASTNode* node);
 static char* krt_ir_mangle_call_function_name(KrtIRBuilder* builder, const char** ns_path, const char* base_name,
                                               ASTNode** call_args, int arg_count);
-static int irgen_class_id(const char* name);
+static char* krt_ir_mangle_class_method_name(const char* class_name, const char* method_name, KrtTokenType* param_types,
+                                             int param_count);
 static KrtIRValue irgen_expr_member_access(KrtIRBuilder* builder, ASTNode* expr);
 static KrtIRValue irgen_mark_array_length(KrtIRBuilder* builder, KrtIRValue array, KrtIRValue length);
 
@@ -395,10 +395,12 @@ static KrtIRValue irgen_allocate_memory(KrtIRBuilder* builder, KrtIRValue size_v
     KrtIrStore(builder, result_name, KrtIrImm(builder, 0));
 
     KrtIRValue total_size = KrtIrAdd(builder, size_val, KrtIrImm(builder, header_size));
-    KrtIRValue mmap_args[6] = {KrtIrImm(builder, 0),  total_size,
+    KrtIRValue mmap_args[6] = {KrtIrImm(builder, 0),
+                               total_size,
                                KrtIrImm(builder, KRT_IRGEN_MMAP_SHARED),
                                KrtIrImm(builder, KRT_IRGEN_MMAP_ANONYMOUS),
-                               KrtIrImm(builder, -1), KrtIrImm(builder, 0)};
+                               KrtIrImm(builder, -1),
+                               KrtIrImm(builder, 0)};
     KrtIRValue allocation = KrtIrSyscall(builder, KrtIrImm(builder, KRT_IRGEN_SYSCALL_MMAP), mmap_args, 6);
 
     KrtIRBasicBlock* success_block = KrtIrBlockCreate(builder, success_label);
@@ -461,8 +463,6 @@ static void irgen_free_memory(KrtIRBuilder* builder, KrtIRValue ptr_val) {
     KrtIrBlockSetCurrent(builder, end_block);
 }
 
-
-
 static KrtIRValue irgen_load_field(KrtIRBuilder* builder, KrtIRValue base, const char* class_name, const char* member) {
     KrtTokenType type = KrtIrLayoutGetType(builder, class_name, member);
     int offset = KrtIrLayoutGetOffset(builder, class_name, member);
@@ -487,182 +487,183 @@ static void irgen_store_field(KrtIRBuilder* builder, KrtIRValue base, const char
     KrtIrStorePtrSized(builder, base, offset < 0 ? 0 : offset, value, KrtTokenIntegerBits(type) > 64 ? 16 : 8);
 }
 
-
-
-/* ---- class hierarchy registry (built from the AST) ------------------------
- * The first header word is a class/box tag or an array length. The second
- * always holds the mapping size needed by delete.
- * A virtual call compares the id with every class that can be behind the
- * static type and calls the matching implementation. */
-
-typedef struct {
-    const char* name;
-    const char* base;
-    int kind;
-    int id;
-} IrgenClassInfo;
-
-static IrgenClassInfo g_irgen_classes[512];
-static int g_irgen_class_count;
-
-static void irgen_collect_classes(ASTNode* node) {
+/* Layout indices are the runtime class tags for this compilation. The first
+ * header word holds the tag. The second holds the allocation size for delete. */
+static void irgen_collect_classes(KrtIRBuilder* builder, ASTNode* node) {
     if (!node) {
         return;
     }
     if (node->type == AST_PROGRAM || node->type == AST_BLOCK) {
         for (int i = 0; i < node->data.block.statement_count; i++) {
-            irgen_collect_classes(node->data.block.statements[i]);
+            irgen_collect_classes(builder, node->data.block.statements[i]);
         }
-        return;
-    }
-    if (node->type == AST_NAMESPACE_DECLARATION) {
-        irgen_collect_classes(node->data.namespace_decl.body);
-        return;
-    }
-    if (node->type == AST_CLASS_DECLARATION && g_irgen_class_count < 512) {
-        IrgenClassInfo* info = &g_irgen_classes[g_irgen_class_count];
-        info->name = node->data.class_decl.name;
-        info->kind = node->data.class_decl.declaration_kind;
-        info->base = NULL;
-        if (node->data.class_decl.base_class &&
-            node->data.class_decl.base_class->type == AST_IDENTIFIER) {
-            info->base = node->data.class_decl.base_class->data.identifier_name;
+    } else if (node->type == AST_NAMESPACE_DECLARATION) {
+        irgen_collect_classes(builder, node->data.namespace_decl.body);
+    } else if (node->type == AST_ACCESS_MODIFIER) {
+        irgen_collect_classes(builder, node->data.access_modifier.member);
+    } else if (node->type == AST_CLASS_DECLARATION) {
+        int index = builder->layout_count;
+        KrtIrRegisterClassLayout(builder, node->data.class_decl.name, node->data.class_decl.body,
+                                 node->data.class_decl.declaration_kind == 1);
+        if (builder->layout_count > index) {
+            builder->layouts[index].declaration = node;
+            irgen_collect_classes(builder, node->data.class_decl.body);
         }
-        info->id = g_irgen_class_count;
-                g_irgen_class_count++;
     }
 }
 
-static int irgen_class_id(const char* name) {
-    if (!name) {
-        return -1;
+static bool irgen_resolve_base(KrtIRBuilder* builder, int index, int depth) {
+    KrtIRClassLayout* layout = &builder->layouts[index];
+    const ASTNode* base = layout->declaration ? layout->declaration->data.class_decl.base_class : NULL;
+    if (!base || base->type != AST_IDENTIFIER || layout->base_index >= 0) {
+        return true;
     }
-    for (int i = 0; i < g_irgen_class_count; i++) {
-        if (g_irgen_classes[i].name && strcmp(g_irgen_classes[i].name, name) == 0) {
-            return g_irgen_classes[i].id;
-        }
+    if (depth >= builder->layout_count || depth >= 64) {
+        KrtError("Cyclic or excessively deep class hierarchy for '%s'", layout->class_name);
+        return false;
     }
-    return -1;
+    int parent = KrtIrLayoutFindIndex(builder, base->data.identifier_name);
+    if (parent < 0) {
+        return true;
+    }
+    if (!irgen_resolve_base(builder, parent, depth + 1)) {
+        return false;
+    }
+    layout->base_index = parent;
+    layout->size = builder->layouts[parent].size;
+    for (int i = 0; i < layout->field_count; i++) {
+        KrtIRFieldOffset* field = &layout->fields[i];
+        int size = KrtTokenIntegerBits(field->type) > 64 ? 16 : 8;
+        layout->size = (layout->size + size - 1) & ~(size - 1);
+        field->offset = layout->size;
+        layout->size += size;
+    }
+    return true;
 }
 
-static bool irgen_class_derives_from(const char* derived, const char* base) {
-    const char* current = derived;
-    for (int depth = 0; current && depth < 64; depth++) {
-        if (strcmp(current, base) == 0) {
+static bool irgen_class_derives_from(const KrtIRBuilder* builder, int index, int root) {
+    for (; index >= 0; index = builder->layouts[index].base_index) {
+        if (index == root) {
             return true;
         }
-        const char* next = NULL;
-        for (int i = 0; i < g_irgen_class_count; i++) {
-            if (g_irgen_classes[i].name && strcmp(g_irgen_classes[i].name, current) == 0) {
-                next = g_irgen_classes[i].base;
-                break;
-            }
-        }
-        current = next;
     }
     return false;
 }
 
-/* True when `name` is `root` or inherits from it, and the hierarchy is worth a
- * dispatch chain. */
-static bool irgen_class_is_in_hierarchy(const char* name, const char* root) {
-    return name && root && irgen_class_derives_from(name, root);
+static const ASTNode* irgen_find_method(const KrtIRClassLayout* layout, const char* owner, const char* method,
+                                        const char* resolved, int arity) {
+    const ASTNode* body = layout->declaration ? layout->declaration->data.class_decl.body : NULL;
+    if (!body || body->type != AST_BLOCK) {
+        return NULL;
+    }
+    for (int i = 0; i < body->data.block.statement_count; i++) {
+        const ASTNode* member = body->data.block.statements[i];
+        if (member && member->type == AST_ACCESS_MODIFIER) {
+            member = member->data.access_modifier.member;
+        }
+        if (!member || member->type != AST_FUNCTION_DECLARATION ||
+            member->data.function_decl.parameter_count != arity || strcmp(member->data.function_decl.name, method)) {
+            continue;
+        }
+        char* name = krt_ir_mangle_class_method_name(owner, method, member->data.function_decl.parameter_types, arity);
+        bool matches = name && !strcmp(name, resolved);
+        KRT_IRGEN_FREE(name);
+        if (matches) {
+            return member;
+        }
+    }
+    return NULL;
 }
 
-/* Emits a class-id dispatch chain for an instance call.  The candidates are
- * the static class and every class that inherits from it; the most derived
- * wins.  Returns false when the hierarchy is flat and a direct call is enough. */
 static bool irgen_emit_virtual_dispatch(KrtIRBuilder* builder, const char* class_name, const char* method_name,
                                         const char* resolved_mangled, KrtIRValue* iargs, int ac,
                                         KrtIRValue* out_result) {
-    int candidates[512];
-    int depths[512];
-    int count = 0;
-    for (int i = 0; i < g_irgen_class_count && count < 512; i++) {
-        const char* name = g_irgen_classes[i].name;
-        if (!irgen_class_is_in_hierarchy(name, class_name)) {
-            continue;
-        }
-        int depth = 0;
-        for (const char* cur = name; cur && depth < 64; depth++) {
-            if (strcmp(cur, class_name) == 0) {
-                break;
-            }
-            const char* next = NULL;
-            for (int j = 0; j < g_irgen_class_count; j++) {
-                if (g_irgen_classes[j].name && strcmp(g_irgen_classes[j].name, cur) == 0) {
-                    next = g_irgen_classes[j].base;
-                    break;
-                }
-            }
-            cur = next;
-        }
-        candidates[count] = i;
-        depths[count] = depth;
-        count++;
-    }
-    if (count <= 1) {
+    int root = KrtIrLayoutFindIndex(builder, class_name);
+    if (root < 0 || !resolved_mangled) {
         return false;
     }
-    /* Most derived first. */
-    for (int i = 1; i < count; i++) {
-        int key = candidates[i];
-        int key_depth = depths[i];
-        int j = i - 1;
-        while (j >= 0 && depths[j] < key_depth) {
-            candidates[j + 1] = candidates[j];
-            depths[j + 1] = depths[j];
-            j--;
-        }
-        candidates[j + 1] = key;
-        depths[j + 1] = key_depth;
+    const KrtIRClassLayout* owner = &builder->layouts[root];
+    const ASTNode* method = irgen_find_method(owner, class_name, method_name, resolved_mangled, ac);
+    if (!method ||
+        (!method->data.function_decl.is_virtual && owner->declaration->data.class_decl.declaration_kind != 2)) {
+        return false;
     }
 
-    KrtIRValue tag = KrtIrLoadPtrSized(builder, iargs[0], -KRT_IRGEN_HEAP_HEADER_SIZE, 8);
-        char slot_name[64];
-    snprintf(slot_name, sizeof(slot_name), "__krt_virt_%d", builder->label_counter++);
-    KrtIrAlloc(builder, slot_name);
+    KrtIRBasicBlock* valid = KrtIrBlockCreate(builder, "virt_receiver");
+    KrtIRBasicBlock* fail = KrtIrBlockCreate(builder, "virt_null");
+    KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_NE, iargs[0], KRT_IMM_ZERO(builder)), valid, fail);
+    KrtIrBlockSetCurrent(builder, fail);
+    KrtIRValue status = KrtIrImm(builder, KRT_IRGEN_EXIT_CODE_NULL_RECEIVER);
+    KrtIrSyscall(builder, KrtIrImm(builder, KRT_IRGEN_SYSCALL_EXIT), &status, 1);
+    KrtIrJump(builder, fail);
+    KrtIrBlockSetCurrent(builder, valid);
 
-    KrtIRBasicBlock* end_block = KrtIrBlockCreate(builder, "virt_end");
-    KrtIRBasicBlock* next_block = KrtIrBlockCreate(builder, "virt_next");
-
-    for (int i = 0; i < count; i++) {
-        IrgenClassInfo* info = &g_irgen_classes[candidates[i]];
-        char* mangled = NULL;
-        const char* fn = NULL;
-        if (info->name && strcmp(info->name, class_name) == 0) {
-            fn = resolved_mangled;
-        } else {
-            const char* ns_path[2] = {info->name, NULL};
-            mangled = krt_ir_mangle_call_function_name(builder, ns_path, method_name, NULL, 0);
-            if (mangled) {
-                fn = mangled;
-            }
-        }
-        if (!fn) {
-            KRT_IRGEN_FREE(mangled);
+    char slot[64];
+    KrtTokenType result_type = method->data.function_decl.return_type;
+    KrtIRBasicBlock* end = NULL;
+    KrtIRValue tag = {0};
+    KrtIRValue* args = NULL;
+    for (int i = 0; i < builder->layout_count; i++) {
+        if (i == root || !irgen_class_derives_from(builder, i, root)) {
             continue;
         }
-        KrtIRValue cond = KrtIrCompare(builder, KRT_IR_EQ, tag, KrtIrInteger((KrtUInt128)info->id, TOKEN_INT64));
-        KrtIRBasicBlock* call_block = KrtIrBlockCreate(builder, "virt_call");
-        KrtIrBranch(builder, cond, call_block, next_block);
-
-        KrtIrBlockSetCurrent(builder, call_block);
-        KrtIRValue call_result = KrtIrCall(builder, fn, iargs, ac + 1);
-        KrtIrStore(builder, slot_name, call_result);
-        KrtIrJump(builder, end_block);
-        KRT_IRGEN_FREE(mangled);
-
-        KrtIrBlockSetCurrent(builder, next_block);
-        next_block = KrtIrBlockCreate(builder, "virt_next");
+        /* A leaf may inherit the nearest override without declaring its own. */
+        int index = i;
+        const ASTNode* implementation = NULL;
+        while (index != root) {
+            implementation = irgen_find_method(&builder->layouts[index], class_name, method_name, resolved_mangled, ac);
+            if (implementation && implementation->data.function_decl.body) {
+                break;
+            }
+            index = builder->layouts[index].base_index;
+        }
+        if (index == root) {
+            continue;
+        }
+        char* name = krt_ir_mangle_class_method_name(builder->layouts[index].class_name, method_name,
+                                                     implementation->data.function_decl.parameter_types, ac);
+        if (!name) {
+            KRT_COMPILE_ERROR("Unable to resolve method '%s'", method_name);
+        }
+        if (!end) {
+            args = KRT_IRGEN_ALLOC_ARGS(ac + 1);
+            if (!args) {
+                KRT_COMPILE_ERROR("Unable to allocate arguments for '%s'", method_name);
+            }
+            tag = KrtIrLoadPtr(builder, iargs[0], -KRT_IRGEN_HEAP_HEADER_SIZE);
+            snprintf(slot, sizeof(slot), "__krt_virt_%d", builder->label_counter++);
+            if (result_type != TOKEN_VOID) {
+                KrtIrAlloc(builder, slot);
+                KrtIrVarTypePush(builder, slot, result_type, 0);
+            }
+            end = KrtIrBlockCreate(builder, "virt_end");
+        }
+        KrtIRBasicBlock* call = KrtIrBlockCreate(builder, "virt_call");
+        KrtIRBasicBlock* next = KrtIrBlockCreate(builder, "virt_next");
+        KrtIRValue id = KrtIrInteger((KrtUInt128)i, TOKEN_INT64);
+        KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_EQ, tag, id), call, next);
+        KrtIrBlockSetCurrent(builder, call);
+        /* KrtIrCall converts arguments in place. Each arm needs the original values. */
+        memcpy(args, iargs, (size_t)(ac + 1) * sizeof(*args));
+        KrtIRValue result = KrtIrCall(builder, name, args, ac + 1);
+        KRT_IRGEN_FREE(name);
+        if (result_type != TOKEN_VOID) {
+            KrtIrStore(builder, slot, result);
+        }
+        KrtIrJump(builder, end);
+        KrtIrBlockSetCurrent(builder, next);
     }
-
+    if (!end) {
+        return false;
+    }
+    KRT_IRGEN_FREE(args);
     KrtIRValue fallback = KrtIrCall(builder, resolved_mangled, iargs, ac + 1);
-    KrtIrStore(builder, slot_name, fallback);
-    KrtIrJump(builder, end_block);
-
-    KrtIrBlockSetCurrent(builder, end_block);
-    *out_result = KrtIrLoad(builder, slot_name);
+    if (result_type != TOKEN_VOID) {
+        KrtIrStore(builder, slot, fallback);
+    }
+    KrtIrJump(builder, end);
+    KrtIrBlockSetCurrent(builder, end);
+    *out_result = result_type == TOKEN_VOID ? void_val_return() : KrtIrLoad(builder, slot);
     return true;
 }
 
@@ -674,112 +675,83 @@ static int irgen_builtin_tag(KrtTokenType token) {
     return KRT_IRGEN_BUILTIN_TAG_BASE + (int)token;
 }
 
-static KrtIRValue irgen_box_value(KrtIRBuilder* builder, KrtIRValue value) {
-    KrtIRValue box = irgen_allocate_memory(builder, KrtIrImm(builder, (double)KRT_IRGEN_POINTER_SIZE));
-    KrtIrStorePtrSized(builder, box, 0, value, KRT_IRGEN_POINTER_SIZE);
+static bool irgen_is_scalar(KrtSourceType type) {
+    return !KrtSourceIsPointer(type) &&
+           (KrtTokenIntegerBits(type.token) || type.token == TOKEN_BOOL || type.token == TOKEN_CHAR ||
+            type.token == TOKEN_FLOAT32 || type.token == TOKEN_FLOAT64);
+}
+
+static KrtIRValue irgen_box_if_needed(KrtIRBuilder* builder, KrtTokenType target, ASTNode* source, KrtIRValue value) {
+    if (target != TOKEN_OBJECT || !source || !irgen_is_scalar(source->resolved_type) ||
+        irgen_array_expression_element_type(builder, source) != TOKEN_EOF) {
+        return value;
+    }
+    KrtTokenType token = source->resolved_type.token;
+    int size = KrtTokenIntegerBits(token) > 64 ? 16 : KRT_IRGEN_POINTER_SIZE;
+    KrtIRValue box = irgen_allocate_memory(builder, KrtIrImm(builder, size));
+    KrtIrStorePtrSized(builder, box, 0, value, size);
+    KrtIrStorePtr(builder, box, -KRT_IRGEN_HEAP_HEADER_SIZE,
+                  KrtIrInteger((KrtUInt128)irgen_builtin_tag(token), TOKEN_INT64));
     return box;
 }
 
-/* Tags the box with the value's builtin type. */
-static KrtIRValue irgen_box_typed(KrtIRBuilder* builder, KrtIRValue value, KrtTokenType token) {
-        KrtIRValue box = irgen_box_value(builder, value);
-    KrtIrStorePtrSized(builder, box, -KRT_IRGEN_HEAP_HEADER_SIZE,
-                       KrtIrInteger((KrtUInt128)irgen_builtin_tag(token), TOKEN_INT64), 8);
-    return box;
+static KrtIRValue irgen_value_for_type(KrtIRBuilder* builder, ASTNode* source, KrtTokenType target) {
+    return irgen_box_if_needed(builder, target, source, krt_ir_generate_expression(builder, source));
 }
 
-/* True when `obj` is non-null and its runtime type is `class_name` (or a
- * derivative) or, when class_name is NULL, a box tagged with `builtin_token`.
- * Class instances carry their class id in the header; boxes carry a builtin
- * tag there, so one check covers both. */
-static KrtIRValue irgen_type_matches(KrtIRBuilder* builder, KrtIRValue obj, const char* class_name,
-                                     KrtTokenType builtin_token) {
-    char slot_name[64];
-    snprintf(slot_name, sizeof(slot_name), "__krt_match_%d", builder->label_counter++);
-    KrtIrAlloc(builder, slot_name);
-    KrtIrStore(builder, slot_name, KRT_IMM_ZERO(builder));
+/* Type tests, safe casts and unboxing share the same null and tag checks.
+ * Read a scalar payload only after confirming the box's exact type. */
+static KrtIRValue irgen_checked_cast(KrtIRBuilder* builder, KrtIRValue object, KrtSourceType target, bool test,
+                                     const char* binding) {
+    char slot[64];
+    snprintf(slot, sizeof(slot), "__krt_match_%d", builder->label_counter++);
+    KrtIrAlloc(builder, slot);
+    KrtIrVarTypePush(builder, slot, test ? TOKEN_BOOL : KrtSourceStorage(target), 0);
+    KrtIrStore(builder, slot, KRT_IMM_ZERO(builder));
 
-    KrtIRBasicBlock* end_block = KrtIrBlockCreate(builder, "match_end");
-    KrtIRBasicBlock* next_block = KrtIrBlockCreate(builder, "match_next");
-    KrtIRBasicBlock* non_null_block = KrtIrBlockCreate(builder, "match_nonnull");
-    KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_NE, obj, KRT_IMM_ZERO(builder)), non_null_block, end_block);
-    KrtIrBlockSetCurrent(builder, non_null_block);
-
-    KrtIRValue tag = KrtIrLoadPtrSized(builder, obj, -KRT_IRGEN_HEAP_HEADER_SIZE, 8);
-
-    if (class_name) {
-        for (int i = 0; i < g_irgen_class_count; i++) {
-            if (!irgen_class_is_in_hierarchy(g_irgen_classes[i].name, class_name)) {
-                continue;
-            }
-            KrtIRBasicBlock* hit_block = KrtIrBlockCreate(builder, "match_hit");
-            KrtIrBranch(builder,
-                        KrtIrCompare(builder, KRT_IR_EQ, tag,
-                                     KrtIrInteger((KrtUInt128)g_irgen_classes[i].id, TOKEN_INT64)),
-                        hit_block, next_block);
-            KrtIrBlockSetCurrent(builder, hit_block);
-            KrtIrStore(builder, slot_name, KrtIrImm(builder, 1));
-            KrtIrJump(builder, end_block);
-            KrtIrBlockSetCurrent(builder, next_block);
-            next_block = KrtIrBlockCreate(builder, "match_next");
-        }
-        KrtIrJump(builder, end_block);
+    KrtIRBasicBlock* end = KrtIrBlockCreate(builder, "match_end");
+    KrtIRBasicBlock* hit = KrtIrBlockCreate(builder, "match_hit");
+    KrtIRValue present = KrtIrCompare(builder, KRT_IR_NE, object, KRT_IMM_ZERO(builder));
+    if (target.token == TOKEN_OBJECT || KrtSourceIsPointer(target)) {
+        KrtIrBranch(builder, present, hit, end);
     } else {
-        KrtIRBasicBlock* hit_block = KrtIrBlockCreate(builder, "match_hit");
-        KrtIrBranch(builder,
-                    KrtIrCompare(builder, KRT_IR_EQ, tag,
-                                 KrtIrInteger((KrtUInt128)irgen_builtin_tag(builtin_token), TOKEN_INT64)),
-                    hit_block, end_block);
-        KrtIrBlockSetCurrent(builder, hit_block);
-        KrtIrStore(builder, slot_name, KrtIrImm(builder, 1));
-        KrtIrJump(builder, end_block);
-    }
-
-    KrtIrBlockSetCurrent(builder, end_block);
-    return KrtIrLoad(builder, slot_name);
-}
-
-/* `x as T`: the value when x's runtime class is T or derives from T, null
- * otherwise.  The class id lives in the object header at obj-16. */
-static KrtIRValue irgen_as_instance(KrtIRBuilder* builder, KrtIRValue obj, const char* type_name) {
-    if (!type_name || irgen_class_id(type_name) < 0) {
-        return obj;
-    }
-
-    char slot_name[64];
-    snprintf(slot_name, sizeof(slot_name), "__krt_as_%d", builder->label_counter++);
-    KrtIrAlloc(builder, slot_name);
-    KrtIrStore(builder, slot_name, KRT_IMM_ZERO(builder));
-
-    KrtIRBasicBlock* end_block = KrtIrBlockCreate(builder, "as_end");
-    KrtIRBasicBlock* next_block = KrtIrBlockCreate(builder, "as_next");
-
-    /* A null operand is a null result; never dereference it. */
-    KrtIRBasicBlock* non_null_block = KrtIrBlockCreate(builder, "as_nonnull");
-    KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_NE, obj, KRT_IMM_ZERO(builder)), non_null_block, end_block);
-    KrtIrBlockSetCurrent(builder, non_null_block);
-
-    KrtIRValue tag = KrtIrLoadPtrSized(builder, obj, -KRT_IRGEN_HEAP_HEADER_SIZE, 8);
-
-    for (int i = 0; i < g_irgen_class_count; i++) {
-        if (!irgen_class_is_in_hierarchy(g_irgen_classes[i].name, type_name)) {
-            continue;
+        KrtIRBasicBlock* check = KrtIrBlockCreate(builder, "match_tag");
+        KrtIrBranch(builder, present, check, end);
+        KrtIrBlockSetCurrent(builder, check);
+        KrtIRValue tag = KrtIrLoadPtr(builder, object, -KRT_IRGEN_HEAP_HEADER_SIZE);
+        if (target.type_name) {
+            int root = KrtIrLayoutFindIndex(builder, target.type_name);
+            for (int i = 0; i < builder->layout_count; i++) {
+                if (!irgen_class_derives_from(builder, i, root)) {
+                    continue;
+                }
+                KrtIRBasicBlock* next = KrtIrBlockCreate(builder, "match_next");
+                KrtIRValue id = KrtIrInteger((KrtUInt128)i, TOKEN_INT64);
+                KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_EQ, tag, id), hit, next);
+                KrtIrBlockSetCurrent(builder, next);
+            }
+            KrtIrJump(builder, end);
+        } else {
+            KrtIRValue id = KrtIrInteger((KrtUInt128)irgen_builtin_tag(target.token), TOKEN_INT64);
+            KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_EQ, tag, id), hit, end);
         }
-        KrtIRValue cond = KrtIrCompare(builder, KRT_IR_EQ, tag, KrtIrInteger((KrtUInt128)g_irgen_classes[i].id, TOKEN_INT64));
-        KrtIRBasicBlock* match_block = KrtIrBlockCreate(builder, "as_match");
-        KrtIrBranch(builder, cond, match_block, next_block);
-
-        KrtIrBlockSetCurrent(builder, match_block);
-        KrtIrStore(builder, slot_name, obj);
-        KrtIrJump(builder, end_block);
-
-        KrtIrBlockSetCurrent(builder, next_block);
-        next_block = KrtIrBlockCreate(builder, "as_next");
     }
 
-    KrtIrJump(builder, end_block);
-    KrtIrBlockSetCurrent(builder, end_block);
-    return KrtIrLoad(builder, slot_name);
+    KrtIrBlockSetCurrent(builder, hit);
+    KrtIRValue value = object;
+    if ((!test || binding) && irgen_is_scalar(target)) {
+        int size = KrtTokenIntegerBits(target.token) > 64 ? 16 : KRT_IRGEN_POINTER_SIZE;
+        value = KrtIrTyped(builder, KrtIrLoadPtrSized(builder, object, 0, size), target.token);
+    }
+    if (binding) {
+        KrtIrVarTypePush(builder, binding, KrtSourceStorage(target), 0);
+        KrtIrStore(builder, KrtIrVarTypeResolveIRName(builder, binding), value);
+    }
+    KrtIrStore(builder, slot, test ? KrtIrImm(builder, 1) : value);
+    KrtIrJump(builder, end);
+
+    KrtIrBlockSetCurrent(builder, end);
+    return KrtIrLoad(builder, slot);
 }
 
 static KrtIRValue irgen_linq_where(KrtIRBuilder* builder, KrtIRValue source, KrtIRValue predicate) {
@@ -808,77 +780,44 @@ static KrtIRValue irgen_await_task(KrtIRBuilder* builder, KrtIRValue task) {
     return task;
 }
 
-static KrtIRValue irgen_null_coalesce(KrtIRBuilder* builder, KrtIRValue left, KrtIRValue right) {
-    /* `left ?? right`: keep left unless it is a null reference.  The ARM64
-     * backend has no SSA phi nodes, so the two arms merge through a slot. */
+/* Evaluate the receiver once. For obj?.field ?? fallback, a zero scalar field
+ * is present, whereas a null reference field still needs the fallback. */
+static KrtIRValue irgen_nullable_value(KrtIRBuilder* builder, ASTNode* left, ASTNode* fallback) {
+    bool guarded = left->type == AST_NULL_CONDITIONAL;
+    ASTNode* receiver = guarded ? left->data.null_conditional.expression : left;
+    KrtIRValue value = krt_ir_generate_expression(builder, receiver);
     char slot_name[64];
-    snprintf(slot_name, sizeof(slot_name), "__krt_coalesce_%d", builder->label_counter++);
+    snprintf(slot_name, sizeof(slot_name), "__krt_nullable_%d", builder->label_counter++);
     KrtIrAlloc(builder, slot_name);
-
-    char labels[2][32];
-    int id = builder->label_counter++;
-    snprintf(labels[0], sizeof(labels[0]), "coalesce_has_%d", id);
-    snprintf(labels[1], sizeof(labels[1]), "coalesce_null_%d", id);
-    KrtIRBasicBlock* has_block = KrtIrBlockCreate(builder, labels[0]);
-    KrtIRBasicBlock* null_block = KrtIrBlockCreate(builder, labels[1]);
-    KrtIRBasicBlock* end_block = KrtIrBlockCreate(builder, "coalesce_end");
-
-    KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_NE, left, KRT_IMM_ZERO(builder)), has_block, null_block);
-
-    KrtIrBlockSetCurrent(builder, has_block);
-    KrtIrStore(builder, slot_name, left);
-    KrtIrJump(builder, end_block);
-
-    KrtIrBlockSetCurrent(builder, null_block);
-    KrtIrStore(builder, slot_name, right);
-    KrtIrJump(builder, end_block);
-
-    KrtIrBlockSetCurrent(builder, end_block);
-    return KrtIrLoad(builder, slot_name);
-}
-
-/* `obj?.Member`: null when obj is null, otherwise the ordinary member load.
- * The owning class comes from the semantic pass via resolved_type.type_name. */
-static KrtIRValue irgen_null_conditional(KrtIRBuilder* builder, ASTNode* expr) {
-    ASTNode* object = expr->data.null_conditional.expression;
-    const char* class_name = expr->resolved_type.type_name;
-    if (!class_name || !object || object->type != AST_IDENTIFIER) {
-        return KRT_IMM_ZERO(builder);
+    KrtSourceType result = left->resolved_type;
+    if (fallback && result.token == TOKEN_NULL) {
+        result = fallback->resolved_type;
     }
+    KrtIrVarTypePush(builder, slot_name, KrtSourceStorage(result), 0);
+    KrtIRBasicBlock* present = KrtIrBlockCreate(builder, "nullable_present");
+    KrtIRBasicBlock* missing = KrtIrBlockCreate(builder, "nullable_missing");
+    KrtIRBasicBlock* end = KrtIrBlockCreate(builder, "nullable_end");
+    KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_NE, value, KRT_IMM_ZERO(builder)), present, missing);
 
-    ASTNode member_expr = *expr;
-    member_expr.type = AST_MEMBER_ACCESS;
-    member_expr.data.member_access.object = object;
-    member_expr.data.member_access.member_name = (char*)expr->data.null_conditional.member_name;
-    member_expr.data.member_access.resolved_class_name = (char*)class_name;
-    member_expr.data.member_access.resolved_builtin_member = KRT_BUILTIN_MEMBER_NONE;
+    KrtIrBlockSetCurrent(builder, present);
+    if (guarded) {
+        value = irgen_load_field(builder, value, receiver->resolved_type.type_name,
+                                 left->data.null_conditional.member_name);
+        if (fallback && (!irgen_is_scalar(result) || left->data.null_conditional.resolved_is_array)) {
+            KrtIRBasicBlock* non_null = KrtIrBlockCreate(builder, "nullable_field");
+            KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_NE, value, KRT_IMM_ZERO(builder)), non_null, missing);
+            KrtIrBlockSetCurrent(builder, non_null);
+        }
+    }
+    KrtIrStore(builder, slot_name, value);
+    KrtIrJump(builder, end);
 
-    KrtIRValue obj = krt_ir_generate_expression(builder, object);
+    KrtIrBlockSetCurrent(builder, missing);
+    KrtIrStore(builder, slot_name,
+               fallback ? irgen_value_for_type(builder, fallback, result.token) : KRT_IMM_ZERO(builder));
+    KrtIrJump(builder, end);
 
-    char slot_name[64];
-    snprintf(slot_name, sizeof(slot_name), "__krt_nullcond_%d", builder->label_counter++);
-    KrtIrAlloc(builder, slot_name);
-
-    char labels[2][32];
-    int id = builder->label_counter++;
-    snprintf(labels[0], sizeof(labels[0]), "nullcond_value_%d", id);
-    snprintf(labels[1], sizeof(labels[1]), "nullcond_null_%d", id);
-    KrtIRBasicBlock* value_block = KrtIrBlockCreate(builder, labels[0]);
-    KrtIRBasicBlock* null_block = KrtIrBlockCreate(builder, labels[1]);
-    KrtIRBasicBlock* end_block = KrtIrBlockCreate(builder, "nullcond_end");
-
-    KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_NE, obj, KRT_IMM_ZERO(builder)), value_block, null_block);
-
-    KrtIrBlockSetCurrent(builder, value_block);
-    KrtIRValue member = irgen_expr_member_access(builder, &member_expr);
-    KrtIrStore(builder, slot_name, member);
-    KrtIrJump(builder, end_block);
-
-    KrtIrBlockSetCurrent(builder, null_block);
-    KrtIrStore(builder, slot_name, KRT_IMM_ZERO(builder));
-    KrtIrJump(builder, end_block);
-
-    KrtIrBlockSetCurrent(builder, end_block);
+    KrtIrBlockSetCurrent(builder, end);
     return KrtIrLoad(builder, slot_name);
 }
 
@@ -923,8 +862,7 @@ static int irgen_expr_is_float(KrtIRBuilder* builder, ASTNode* node) {
     if (!builder || !node) {
         return 0;
     }
-    if (KrtSourceIsPointer(node->resolved_type) ||
-        irgen_array_expression_element_type(builder, node) != TOKEN_EOF) {
+    if (KrtSourceIsPointer(node->resolved_type) || irgen_array_expression_element_type(builder, node) != TOKEN_EOF) {
         return 0;
     }
     if (node->type == AST_ARRAY_ACCESS) {
@@ -1038,10 +976,18 @@ static KrtTokenType krt_ir_infer_mangle_type(KrtIRBuilder* builder, ASTNode* arg
     case AST_TERNARY_OPERATION: {
         KrtTokenType left = krt_ir_infer_mangle_type(builder, arg->data.ternary_op.true_value);
         KrtTokenType right = krt_ir_infer_mangle_type(builder, arg->data.ternary_op.false_value);
-        if (left == right || right == TOKEN_NULL) { return left; }
-        if (left == TOKEN_NULL) { return right; }
-        if (left == TOKEN_FLOAT64 || right == TOKEN_FLOAT64) { return TOKEN_FLOAT64; }
-        if (left == TOKEN_FLOAT32 || right == TOKEN_FLOAT32) { return TOKEN_FLOAT32; }
+        if (left == right || right == TOKEN_NULL) {
+            return left;
+        }
+        if (left == TOKEN_NULL) {
+            return right;
+        }
+        if (left == TOKEN_FLOAT64 || right == TOKEN_FLOAT64) {
+            return TOKEN_FLOAT64;
+        }
+        if (left == TOKEN_FLOAT32 || right == TOKEN_FLOAT32) {
+            return TOKEN_FLOAT32;
+        }
         return KrtTokenIntegerCommon(left, right);
     }
     case AST_IDENTIFIER:
@@ -1576,21 +1522,24 @@ static KrtIRValue irgen_function_value(KrtIRBuilder* builder, ASTNode* symbol) {
     return closure;
 }
 
+static int irgen_capture_size(KrtSourceType type) {
+    return KrtTokenIntegerBits(KrtSourceStorage(type)) > 64 ? 16 : KRT_IRGEN_POINTER_SIZE;
+}
+
 static KrtIRValue irgen_expr_identifier(KrtIRBuilder* builder, ASTNode* expr) {
     const char* var_name = expr->data.identifier_name;
 
-    /* Inside a lambda, a captured name is loaded from the closure environment
-     * that the generated function receives as its first parameter. */
-    if (var_name && builder->capture_count > 0) {
-        for (int i = 0; i < builder->capture_count; i++) {
-            if (builder->capture_names[i] && strcmp(builder->capture_names[i], var_name) == 0) {
-                int env_slot = builder->current_function->param_count - 1;
-                if (env_slot < 0) {
-                    env_slot = 0;
-                }
-                KrtIRValue env = KrtIrArg(builder, env_slot);
-                return KrtIrLoadPtrSized(builder, env, (i + 1) * KRT_IRGEN_POINTER_SIZE, KRT_IRGEN_POINTER_SIZE);
+    ASTNode* lambda = builder->current_lambda;
+    if (lambda && var_name) {
+        int offset = KRT_IRGEN_POINTER_SIZE;
+        for (int i = 0; i < lambda->data.lambda_expr.capture_count; i++) {
+            KrtSourceType type = lambda->data.lambda_expr.capture_types[i];
+            int size = irgen_capture_size(type);
+            if (!strcmp(lambda->data.lambda_expr.captures[i], var_name)) {
+                KrtIRValue env = KrtIrArg(builder, builder->current_function->param_count - 1);
+                return KrtIrTyped(builder, KrtIrLoadPtrSized(builder, env, offset, size), KrtSourceStorage(type));
             }
+            offset += size;
         }
     }
 
@@ -1614,12 +1563,10 @@ static KrtIRValue irgen_expr_identifier(KrtIRBuilder* builder, ASTNode* expr) {
     }
 
     const char* current_class = krt_ir_current_class_context(builder);
-    if (current_class && var_name) {
-        int field_offset = KrtIrLayoutGetOffset(builder, current_class, var_name);
-        if (field_offset >= 0) {
-            KrtIRValue this_val = KrtIrArg(builder, 0);
-            return irgen_load_field(builder, this_val, current_class, var_name);
-        }
+    if (current_class && expr->is_implicit_field) {
+        return irgen_load_field(builder, KrtIrArg(builder, 0), current_class, var_name);
+    }
+    if (current_class && var_name && !KrtIrVarTypeFind(builder, var_name, NULL, NULL)) {
         char* mangled = krt_ir_mangle_static_member(current_class, var_name);
         if (mangled) {
             KrtIRGlobal* global = KrtIrModuleFindGlobal(builder->module, mangled);
@@ -1661,10 +1608,10 @@ static KrtIRValue irgen_expr_new_expression(KrtIRBuilder* builder, ASTNode* expr
     double alloc_size = (double)layout_size;
 
     KrtIRValue obj = irgen_allocate_memory(builder, KrtIrImm(builder, alloc_size));
-    int class_id = irgen_class_id(class_name);
+    int class_id = KrtIrLayoutFindIndex(builder, class_name);
     if (class_id >= 0) {
-        KrtIrStorePtrSized(builder, obj, -KRT_IRGEN_HEAP_HEADER_SIZE,
-                           KrtIrInteger((KrtUInt128)class_id, TOKEN_INT64), 8);
+        KrtIrStorePtrSized(builder, obj, -KRT_IRGEN_HEAP_HEADER_SIZE, KrtIrInteger((KrtUInt128)class_id, TOKEN_INT64),
+                           8);
     }
 
     int ac = expr->data.new_expr.argument_count;
@@ -1735,7 +1682,6 @@ static KrtIRValue irgen_expr_logical_operation(KrtIRBuilder* builder, ASTNode* l
     return KrtIrLoad(builder, res_name);
 }
 
-
 static KrtIRValue irgen_capture(KrtIRBuilder* builder, KrtIRValue value) {
     return value.type == KRT_IR_VALUE_VAR || value.type == KRT_IR_VALUE_ARG
                ? KrtIrCast(builder, value, value.value_type)
@@ -1792,10 +1738,13 @@ static KrtIRValue irgen_typed_call_argument(KrtIRBuilder* builder, ASTNode* call
         (!is_array && (KrtTokenIntegerBits(type) || irgen_is_float_token(type)))) {
         return KrtIrCast(builder, value, type);
     }
-    return value;
+    return irgen_box_if_needed(builder, type, argument, value);
 }
 
 static KrtIRValue irgen_expr_binary_operation(KrtIRBuilder* builder, ASTNode* expr) {
+    if (expr->data.binary_op.operator == TOKEN_NULL_COALESCING) {
+        return irgen_nullable_value(builder, expr->data.binary_op.left, expr->data.binary_op.right);
+    }
     if (expr->data.binary_op.operator == TOKEN_AND || expr->data.binary_op.operator == TOKEN_OR) {
         return irgen_expr_logical_operation(builder, expr->data.binary_op.left, expr->data.binary_op.right,
                                             expr->data.binary_op.operator == TOKEN_OR);
@@ -1833,6 +1782,8 @@ static KrtIRValue irgen_expr_binary_operation(KrtIRBuilder* builder, ASTNode* ex
     }
     switch (expr->data.binary_op.operator) {
     case TOKEN_ASSIGN: {
+        rhs = irgen_box_if_needed(builder, KrtSourceStorage(expr->data.binary_op.left->resolved_type),
+                                  expr->data.binary_op.right, rhs);
         if (expr->data.binary_op.left->type == AST_IDENTIFIER) {
             const char* name = expr->data.binary_op.left->data.identifier_name;
             if (expr->data.binary_op.left->is_ref_binding) {
@@ -1841,16 +1792,11 @@ static KrtIRValue irgen_expr_binary_operation(KrtIRBuilder* builder, ASTNode* ex
                                    KrtIrCast(builder, rhs, type), irgen_size_from_token(type));
                 return rhs;
             }
-            const char* current_class = krt_ir_current_class_context(builder);
-            if (current_class) {
-                int field_offset = KrtIrLayoutGetOffset(builder, current_class, name);
-                if (field_offset >= 0) {
-                    KrtIRValue this_val = KrtIrArg(builder, 0);
-                    irgen_store_field(builder, this_val, current_class, name, rhs);
-                    return rhs;
-                }
+            if (expr->data.binary_op.left->is_implicit_field) {
+                irgen_store_field(builder, KrtIrArg(builder, 0), krt_ir_current_class_context(builder), name, rhs);
+            } else {
+                KrtIrStore(builder, KrtIrVarTypeResolveIRName(builder, name), rhs);
             }
-            KrtIrStore(builder, name, rhs);
             return rhs;
         }
         if (expr->data.binary_op.left->type == AST_MEMBER_ACCESS) {
@@ -1969,8 +1915,6 @@ static KrtIRValue irgen_expr_binary_operation(KrtIRBuilder* builder, ASTNode* ex
             return KrtIrCompare(builder, KRT_IR_FNE, lhs, rhs);
         }
         return KrtIrCompare(builder, KRT_IR_NE, lhs, rhs);
-    case TOKEN_NULL_COALESCING:
-        return irgen_null_coalesce(builder, lhs, rhs);
     default:
         return lhs;
     }
@@ -1979,7 +1923,8 @@ static KrtIRValue irgen_expr_unary_operation(KrtIRBuilder* builder, ASTNode* exp
     ASTNode* target = expr->data.unary_op.operand;
     bool memory_update =
         (expr->data.unary_op.operator == TOKEN_INCREMENT || expr->data.unary_op.operator == TOKEN_DECREMENT) &&
-        (target->type == AST_POINTER_DEREFERENCE || target->type == AST_ARRAY_ACCESS || target->is_ref_binding);
+        (target->type == AST_POINTER_DEREFERENCE || target->type == AST_ARRAY_ACCESS ||
+         target->type == AST_MEMBER_ACCESS || target->is_implicit_field || target->is_ref_binding);
     KrtIRValue address = {0};
     KrtIRValue operand;
     if (memory_update) {
@@ -2091,17 +2036,11 @@ static KrtIRValue irgen_expr_member_access(KrtIRBuilder* builder, ASTNode* expr)
 }
 static KrtIRValue irgen_expr_call(KrtIRBuilder* builder, ASTNode* expr) {
     if (expr->is_indirect_call) {
-                KrtIRValue closure = expr->data.call.object
-                                 ? krt_ir_generate_expression(builder, expr->data.call.object)
-                                 : KrtIrLoad(builder, KrtIrVarTypeResolveIRName(builder, expr->data.call.name));
-        if (!expr->data.call.object && builder->current_function &&
-            !strcmp(KrtIrVarTypeResolveIRName(builder, expr->data.call.name), expr->data.call.name)) {
-            for (int i = 0; i < builder->current_function->param_count; i++) {
-                if (!strcmp(builder->current_function->params[i].name, expr->data.call.name)) {
-                    closure = KrtIrArg(builder, i);
-                }
-            }
-        }
+        ASTNode callee = {.type = AST_IDENTIFIER};
+        callee.data.identifier_name = expr->data.call.name;
+        KrtIRValue closure = expr->data.call.object ? krt_ir_generate_expression(builder, expr->data.call.object)
+                                                    : irgen_expr_identifier(builder, &callee);
+        closure = irgen_capture(builder, closure);
         /* The closure pointer is the hidden environment argument; the code
          * pointer lives in its first word. */
         KrtIRValue code = KrtIrLoadPtrSized(builder, closure, 0, KRT_IRGEN_POINTER_SIZE);
@@ -2128,9 +2067,10 @@ static KrtIRValue irgen_expr_call(KrtIRBuilder* builder, ASTNode* expr) {
         return void_val_return();
     }
 
-    if (expr->data.call.object) {
-        if (expr->data.call.object->type == AST_IDENTIFIER) {
-            const char* class_name = expr->data.call.object->data.identifier_name;
+    if (expr->data.call.object || expr->data.call.is_instance_call) {
+        if (expr->data.call.is_instance_call || expr->data.call.object->type == AST_IDENTIFIER) {
+            const char* class_name = expr->data.call.is_instance_call ? expr->data.call.resolved_class_name
+                                                                      : expr->data.call.object->data.identifier_name;
 
             char* fallback_mangled = NULL;
             const char* call_func_name = expr->data.call.resolved_mangled_name;
@@ -2142,7 +2082,9 @@ static KrtIRValue irgen_expr_call(KrtIRBuilder* builder, ASTNode* expr) {
             }
 
             if (expr->data.call.is_instance_call) {
-                KrtIRValue this_val = krt_ir_generate_expression(builder, expr->data.call.object);
+                KrtIRValue this_val = expr->data.call.object
+                                          ? krt_ir_generate_expression(builder, expr->data.call.object)
+                                          : KrtIrArg(builder, 0);
                 int ac = expr->data.call.argument_count;
                 KrtIRValue* iargs = KRT_IRGEN_ALLOC_ARGS(ac + 1);
                 KRT_IRGEN_CHECK_ALLOC(iargs, void_val_return());
@@ -2154,7 +2096,7 @@ static KrtIRValue irgen_expr_call(KrtIRBuilder* builder, ASTNode* expr) {
                 const char* owner_class =
                     expr->data.call.resolved_class_name ? expr->data.call.resolved_class_name : class_name;
                 if (irgen_emit_virtual_dispatch(builder, owner_class, func_name, call_func_name, iargs, ac,
-                                               &dispatched)) {
+                                                &dispatched)) {
                     if (expr->function_type) {
                         dispatched = KrtIrTyped(builder, dispatched, KrtSourceStorage(expr->function_type->result));
                     }
@@ -2243,8 +2185,12 @@ static KrtIRValue irgen_expr_call(KrtIRBuilder* builder, ASTNode* expr) {
     } else if (!strcmp(func_name, "__krt_platform_write") && expr->data.call.argument_count == 3) {
         result = KrtIrSyscall(builder, KrtIrImm(builder, 1), args, 3);
     } else if (!strcmp(func_name, "__krt_platform_map") && expr->data.call.argument_count == 1) {
-        KrtIRValue map_args[] = {KrtIrImm(builder, 0), args[0], KrtIrImm(builder, KRT_IRGEN_MMAP_SHARED),
-                                 KrtIrImm(builder, KRT_IRGEN_MMAP_ANONYMOUS), KrtIrImm(builder, -1), KrtIrImm(builder, 0)};
+        KrtIRValue map_args[] = {KrtIrImm(builder, 0),
+                                 args[0],
+                                 KrtIrImm(builder, KRT_IRGEN_MMAP_SHARED),
+                                 KrtIrImm(builder, KRT_IRGEN_MMAP_ANONYMOUS),
+                                 KrtIrImm(builder, -1),
+                                 KrtIrImm(builder, 0)};
         KrtIRValue address = KrtIrSyscall(builder, KrtIrImm(builder, KRT_IRGEN_SYSCALL_MMAP), map_args, 6);
         /* The platform API uses null for all mmap failures. */
         result = KrtIrMul(builder, address, KrtIrCompare(builder, KRT_IR_GE, address, KrtIrImm(builder, 0)));
@@ -2347,7 +2293,7 @@ static KrtIRValue irgen_typed_array_literal(KrtIRBuilder* builder, ASTNode* expr
     KrtIRValue array_ptr = irgen_allocate_memory(builder, total_size);
 
     for (int i = 0; i < element_count; i++) {
-        KrtIRValue elem_val = krt_ir_generate_expression(builder, expr->data.array_literal.elements[i]);
+        KrtIRValue elem_val = irgen_value_for_type(builder, expr->data.array_literal.elements[i], element_type);
         if (KrtTokenIntegerBits(element_type) || irgen_is_float_token(element_type)) {
             elem_val = KrtIrCast(builder, elem_val, element_type);
         }
@@ -2374,58 +2320,37 @@ static KrtIRValue irgen_expr_array_access(KrtIRBuilder* builder, ASTNode* expr) 
     offset = KrtIrCast(builder, offset, TOKEN_UINT64);
     KrtIRValue address = KrtIrAdd(builder, base, offset);
     KrtTokenType element_type = irgen_array_element_type(builder, expr->data.array_access.array);
-    if (!KrtTokenIntegerBits(element_type) && !irgen_is_float_token(element_type) &&
-        element_type != TOKEN_BOOL && element_type != TOKEN_CHAR) {
+    if (!KrtTokenIntegerBits(element_type) && !irgen_is_float_token(element_type) && element_type != TOKEN_BOOL &&
+        element_type != TOKEN_CHAR) {
         /* Class and string array elements are full-width references. */
         element_type = TOKEN_UINT64;
     }
     return KrtIrTyped(builder, KrtIrLoadPtrSized(builder, address, 0, element_size), element_type);
 }
 static KrtIRValue irgen_expr_lambda_expression(KrtIRBuilder* builder, ASTNode* expr) {
-    char lambda_name[256];
-    if (expr->ir_name) {
-        snprintf(lambda_name, sizeof(lambda_name), "%s", expr->ir_name);
-    } else {
-        snprintf(lambda_name, sizeof(lambda_name), "__lambda_%d", builder->label_counter++);
-    }
-
-    int param_count = expr->data.lambda_expr.parameter_count;
+    char name[64];
+    snprintf(name, sizeof(name), "__lambda_%d", builder->label_counter++);
+    int count = expr->data.lambda_expr.parameter_count;
     int capture_count = expr->data.lambda_expr.capture_count;
-    KrtIRParam* params = (KrtIRParam*)KRT_CALLOC((size_t)(param_count + 1), sizeof(KrtIRParam));
+    KrtIRParam* params = KRT_CALLOC((size_t)count + 1, sizeof(*params));
     KRT_IRGEN_CHECK_ALLOC(params, void_val_return());
-    for (int i = 0; i < param_count; i++) {
-        params[i].name = KRT_STRDUP(expr->data.lambda_expr.parameters[i]);
-        params[i].type = TOKEN_INT32;
+    for (int i = 0; i < count; i++) {
+        params[i].name = expr->data.lambda_expr.parameters[i];
+        params[i].type = KrtSourceAbiStorage(expr->data.lambda_expr.parameter_types[i]);
     }
-    params[param_count].name = "__krt_env";
-    params[param_count].type = TOKEN_UINT64;
-    KrtTokenType lambda_result = TOKEN_INT32;
-    if (expr->resolved_type.function && expr->resolved_type.function->result.token) {
-        lambda_result = expr->resolved_type.function->result.token;
-    }
-
-    KrtIRFunction* lambda_func =
-        KrtIrFunctionCreate(builder, lambda_name, params, param_count + 1, lambda_result);
-    if (params) {
-        for (int i = 0; i < param_count; i++) {
-            KRT_FREE(params[i].name);
-        }
-        KRT_IRGEN_FREE(params);
-    }
-    if (!lambda_func) {
-        return void_val_return();
-    }
+    params[count].name = "__krt_env";
+    params[count].type = TOKEN_UINT64;
+    KrtTokenType result = KrtSourceStorage(expr->resolved_type.function->result);
+    KrtIRFunction* function = KrtIrFunctionCreate(builder, name, params, count + 1, result);
+    KRT_FREE(params);
+    KRT_IRGEN_CHECK_ALLOC(function, void_val_return());
 
     KrtIRFunction* saved_func = builder->current_function;
     KrtIRBasicBlock* saved_block = builder->current_block;
-    char** saved_capture_names = builder->capture_names;
-    int saved_capture_count = builder->capture_count;
-    builder->current_function = lambda_func;
-    builder->capture_names = (char**)expr->data.lambda_expr.captures;
-    builder->capture_count = capture_count;
-    KrtIRBasicBlock* lambda_entry = KrtIrBlockCreate(builder, "entry");
-    KrtIrBlockSetCurrent(builder, lambda_entry);
-
+    ASTNode* saved_lambda = builder->current_lambda;
+    int saved_vars = builder->var_type_count;
+    builder->current_lambda = expr;
+    KrtIrFunctionSetEntry(builder, function);
     if (expr->data.lambda_expr.expression) {
         KrtIrReturn(builder, krt_ir_generate_expression(builder, expr->data.lambda_expr.expression));
     } else if (expr->data.lambda_expr.body) {
@@ -2434,26 +2359,37 @@ static KrtIRValue irgen_expr_lambda_expression(KrtIRBuilder* builder, ASTNode* e
             KrtIrReturn(builder, KRT_IMM_ZERO(builder));
         }
     }
-
+    KrtIrVarTypeTruncate(builder, saved_vars);
     builder->current_function = saved_func;
     builder->current_block = saved_block;
-    builder->capture_names = saved_capture_names;
-    builder->capture_count = saved_capture_count;
+    builder->current_lambda = saved_lambda;
 
-    /* The value is a closure object: word 0 is the code pointer, the rest are
-     * the captured values (evaluated here, in the enclosing scope). */
-    KrtIRValue closure =
-        irgen_allocate_memory(builder, KrtIrImm(builder, (double)(KRT_IRGEN_POINTER_SIZE * (capture_count + 1))));
-    KrtIrStorePtrSized(builder, closure, 0, KrtIrLoad(builder, lambda_name), KRT_IRGEN_POINTER_SIZE);
+    /* Word zero is a code address, followed by the captured values in declaration order. */
+    int bytes = KRT_IRGEN_POINTER_SIZE;
+    for (int i = 0; i < capture_count; i++) {
+        int size = irgen_capture_size(expr->data.lambda_expr.capture_types[i]);
+        if (bytes > INT_MAX - size) {
+            KRT_COMPILE_ERROR("Closure exceeds the supported size");
+        }
+        bytes += size;
+    }
+    KrtIRValue closure = irgen_allocate_memory(builder, KrtIrImm(builder, bytes));
+    KrtIRValue address = {.type = KRT_IR_VALUE_FUNCTION, .value_type = TOKEN_UINT64};
+    address.data.function_name = function->name;
+    KrtIrStorePtrSized(builder, closure, 0, address, KRT_IRGEN_POINTER_SIZE);
+    int offset = KRT_IRGEN_POINTER_SIZE;
     for (int i = 0; i < capture_count; i++) {
         ASTNode ref = {.type = AST_IDENTIFIER, .line = expr->line, .col = expr->col};
-        ref.data.identifier_name = (char*)expr->data.lambda_expr.captures[i];
-        KrtIRValue captured = krt_ir_generate_expression(builder, &ref);
-        KrtIrStorePtrSized(builder, closure, (i + 1) * KRT_IRGEN_POINTER_SIZE, captured,
-                           KRT_IRGEN_POINTER_SIZE);
+        ref.data.identifier_name = expr->data.lambda_expr.captures[i];
+        ref.resolved_type = expr->data.lambda_expr.capture_types[i];
+        ref.is_ref_binding = ref.resolved_type.is_ref;
+        int size = irgen_capture_size(ref.resolved_type);
+        KrtIrStorePtrSized(builder, closure, offset, irgen_expr_identifier(builder, &ref), size);
+        offset += size;
     }
     return closure;
 }
+
 static KrtIRValue irgen_expr_linq_query(KrtIRBuilder* builder, ASTNode* expr) {
     ASTNode* from_clause = expr->data.linq_query.from_clause;
     if (!from_clause || from_clause->type != AST_LINQ_FROM) {
@@ -2531,8 +2467,8 @@ static KrtIRValue irgen_expr_interpolated_string(KrtIRBuilder* builder, ASTNode*
             expr_idx++;
         }
         if (part_idx < part_count && expr->data.interpolated_string.string_parts[part_idx]) {
-            result = irgen_synth_strcat(builder, result,
-                                         KrtIrStringConst(builder, expr->data.interpolated_string.string_parts[part_idx]));
+            result = irgen_synth_strcat(
+                builder, result, KrtIrStringConst(builder, expr->data.interpolated_string.string_parts[part_idx]));
             part_idx++;
         }
     }
@@ -2549,37 +2485,17 @@ static KrtIRValue irgen_expr_tuple_expression(KrtIRBuilder* builder, ASTNode* ex
 }
 /* Unboxing: a cast from object to a scalar checks the box tag and loads the
  * payload; a mismatched box yields zero. */
-static KrtIRValue irgen_unbox_value(KrtIRBuilder* builder, KrtIRValue box, KrtTokenType target) {
-        KrtIRValue tag = KrtIrLoadPtrSized(builder, box, -KRT_IRGEN_HEAP_HEADER_SIZE, 8);
-    KrtIRValue payload = KrtIrLoadPtrSized(builder, box, 0, KRT_IRGEN_POINTER_SIZE);
-
-    char slot_name[64];
-    snprintf(slot_name, sizeof(slot_name), "__krt_unbox_%d", builder->label_counter++);
-    KrtIrAlloc(builder, slot_name);
-    KrtIrStore(builder, slot_name, KRT_IMM_ZERO(builder));
-
-    KrtIRBasicBlock* ok_block = KrtIrBlockCreate(builder, "unbox_ok");
-    KrtIRBasicBlock* end_block = KrtIrBlockCreate(builder, "unbox_end");
-    KrtIrBranch(builder,
-                KrtIrCompare(builder, KRT_IR_EQ, tag, KrtIrInteger((KrtUInt128)irgen_builtin_tag(target), TOKEN_INT64)),
-                ok_block, end_block);
-
-    KrtIrBlockSetCurrent(builder, ok_block);
-    KrtIrStore(builder, slot_name, payload);
-    KrtIrJump(builder, end_block);
-
-    KrtIrBlockSetCurrent(builder, end_block);
-    return KrtIrCast(builder, KrtIrLoad(builder, slot_name), target);
-}
-
 static KrtIRValue irgen_expr_cast_expression(KrtIRBuilder* builder, ASTNode* expr) {
     KrtIRValue val = krt_ir_generate_expression(builder, expr->data.cast_expr.expression);
     if (!expr->data.cast_expr.target_is_pointer &&
         expr->data.cast_expr.expression->resolved_type.token == TOKEN_OBJECT) {
-        return irgen_unbox_value(builder, val, expr->data.cast_expr.target_type);
+        return irgen_checked_cast(builder, val, expr->declared_type, false, NULL);
     }
     if (expr->data.cast_expr.target_is_pointer) {
         return KrtIrCast(builder, val, expr->declared_type.pointer_depth ? TOKEN_UINT64 : TOKEN_EOF);
+    }
+    if (expr->data.cast_expr.target_type == TOKEN_OBJECT) {
+        return irgen_box_if_needed(builder, TOKEN_OBJECT, expr->data.cast_expr.expression, val);
     }
     return KrtIrCast(builder, val, expr->data.cast_expr.target_type);
 }
@@ -2645,6 +2561,9 @@ static KrtIRValue irgen_address(KrtIRBuilder* builder, ASTNode* operand) {
         }
     }
     const char* name = operand->data.identifier_name;
+    if (operand->is_implicit_field) {
+        return irgen_field_address(builder, KrtIrArg(builder, 0), krt_ir_current_class_context(builder), name);
+    }
     if (operand->is_function_reference && operand->resolved_type.function) {
         KrtFunctionType* signature = operand->resolved_type.function;
         KrtTokenType* types = KrtIrArenaAlloc(builder->arena, (signature->parameter_count + 1) * sizeof(*types));
@@ -2792,24 +2711,13 @@ static KrtIRValue krt_ir_generate_expression(KrtIRBuilder* builder, ASTNode* exp
     case AST_DEFAULT_EXPRESSION:
         return KRT_IMM_ZERO(builder);
 
-    case AST_IS_EXPRESSION: {
-        KrtIRValue value = krt_ir_generate_expression(builder, expr->data.is_expr.expression);
-        KrtIRValue matches = value;
-        if (expr->data.is_expr.expression->resolved_type.token == TOKEN_OBJECT) {
-            KrtSourceType target = expr->declared_type;
-            matches = irgen_type_matches(builder, value, target.type_name,
-                                         target.type_name ? (KrtTokenType)0 : target.token);
-        }
-        if (expr->data.is_expr.binding_name) {
-            KrtIrVarTypePush(builder, expr->data.is_expr.binding_name, TOKEN_UINT64, 0);
-            KrtIrStore(builder, KrtIrVarTypeResolveIRName(builder, expr->data.is_expr.binding_name), value);
-        }
-        return KrtIrCompare(builder, KRT_IR_NE, matches, KrtIrInteger(0, TOKEN_UINT64));
-    }
+    case AST_IS_EXPRESSION:
+        return irgen_checked_cast(builder, krt_ir_generate_expression(builder, expr->data.is_expr.expression),
+                                  expr->declared_type, true, expr->data.is_expr.binding_name);
 
     case AST_AS_EXPRESSION:
-        return irgen_as_instance(builder, krt_ir_generate_expression(builder, expr->data.as_expr.expression),
-                                 expr->data.as_expr.type_name);
+        return irgen_checked_cast(builder, krt_ir_generate_expression(builder, expr->data.as_expr.expression),
+                                  expr->declared_type, false, NULL);
 
     case AST_SIZEOF_EXPRESSION:
         return KrtIrImm(builder, irgen_size_from_token(expr->data.sizeof_expr.type_token));
@@ -2821,12 +2729,11 @@ static KrtIRValue krt_ir_generate_expression(KrtIRBuilder* builder, ASTNode* exp
         return irgen_expr_tuple_expression(builder, expr);
         break;
     case AST_TUPLE_ELEMENT_ACCESS:
-        return KrtIrTyped(
-            builder,
-            KrtIrLoadPtrSized(builder,
-                              krt_ir_generate_expression(builder, expr->data.tuple_element_access.tuple),
-                              expr->data.tuple_element_access.index * KRT_IRGEN_POINTER_SIZE, 8),
-            TOKEN_UINT64);
+        return KrtIrTyped(builder,
+                          KrtIrLoadPtrSized(builder,
+                                            krt_ir_generate_expression(builder, expr->data.tuple_element_access.tuple),
+                                            expr->data.tuple_element_access.index * KRT_IRGEN_POINTER_SIZE, 8),
+                          TOKEN_UINT64);
 
     case AST_CAST_EXPRESSION:
         return irgen_expr_cast_expression(builder, expr);
@@ -2854,7 +2761,7 @@ static KrtIRValue krt_ir_generate_expression(KrtIRBuilder* builder, ASTNode* exp
         if (op != TOKEN_ASSIGN) {
             old = KrtIrTyped(builder, KrtIrLoadPtrSized(builder, pointer, 0, size), type);
         }
-        KrtIRValue value = krt_ir_generate_expression(builder, expr->data.pointer_assignment.value);
+        KrtIRValue value = irgen_value_for_type(builder, expr->data.pointer_assignment.value, type);
         if (op != TOKEN_ASSIGN) {
             if (KrtSourceIsPointer(expr->resolved_type)) {
                 value = KrtIrMul(builder, KrtIrCast(builder, value, TOKEN_UINT64),
@@ -2885,11 +2792,10 @@ static KrtIRValue krt_ir_generate_expression(KrtIRBuilder* builder, ASTNode* exp
         return irgen_await_task(builder, krt_ir_generate_expression(builder, expr->data.await_expr.expression));
 
     case AST_NULL_COALESCING:
-        return irgen_null_coalesce(builder, krt_ir_generate_expression(builder, expr->data.null_coalescing.left),
-                                   krt_ir_generate_expression(builder, expr->data.null_coalescing.right));
+        return irgen_nullable_value(builder, expr->data.null_coalescing.left, expr->data.null_coalescing.right);
 
     case AST_NULL_CONDITIONAL:
-        return irgen_null_conditional(builder, expr);
+        return irgen_nullable_value(builder, expr, NULL);
 
     default:
         return void_val_return();
@@ -2913,39 +2819,36 @@ static void irgen_stmt_assignment(KrtIRBuilder* builder, ASTNode* stmt) {
             return;
         }
     }
-    KrtIRValue value = krt_ir_generate_expression(builder, stmt->data.assignment.value);
+    KrtIRValue value =
+        irgen_value_for_type(builder, stmt->data.assignment.value, KrtSourceStorage(stmt->resolved_type));
     const char* target_name = stmt->data.assignment.name;
     const char* current_class = krt_ir_current_class_context(builder);
-    int stored = 0;
-
-    if (current_class && target_name) {
-        int field_offset = KrtIrLayoutGetOffset(builder, current_class, target_name);
-        if (field_offset >= 0) {
-            irgen_store_field(builder, KrtIrArg(builder, 0), current_class, target_name, value);
-            stored = 1;
-        }
+    if (stmt->is_implicit_field) {
+        irgen_store_field(builder, KrtIrArg(builder, 0), current_class, target_name, value);
+        return;
     }
 
-    if (!stored && current_class && target_name) {
+    if (current_class && target_name && !KrtIrVarTypeFind(builder, target_name, NULL, NULL)) {
         char* mangled = krt_ir_mangle_static_member(current_class, target_name);
         if (mangled) {
             KrtIRGlobal* global = KrtIrModuleFindGlobal(builder->module, mangled);
             if (global) {
                 KrtIrStore(builder, mangled, value);
-                stored = 1;
+                KRT_IRGEN_FREE(mangled);
+                return;
             }
             KRT_IRGEN_FREE(mangled);
         }
     }
 
-    if (!stored) {
-        KrtIrStore(builder, KrtIrVarTypeResolveIRName(builder, target_name), value);
-    }
-    return;
+    KrtIrStore(builder, KrtIrVarTypeResolveIRName(builder, target_name), value);
 }
+
 static void irgen_stmt_compound_assignment(KrtIRBuilder* builder, ASTNode* stmt) {
-    KrtIRValue current_val =
-        KrtIrLoad(builder, KrtIrVarTypeResolveIRName(builder, stmt->data.compound_assignment.name));
+    const char* name = stmt->data.compound_assignment.name;
+    const char* owner = krt_ir_current_class_context(builder);
+    KrtIRValue current_val = stmt->is_implicit_field ? irgen_load_field(builder, KrtIrArg(builder, 0), owner, name)
+                                                     : KrtIrLoad(builder, KrtIrVarTypeResolveIRName(builder, name));
     if (irgen_may_mutate(stmt->data.compound_assignment.value)) {
         current_val = irgen_capture(builder, current_val);
     }
@@ -2958,8 +2861,11 @@ static void irgen_stmt_compound_assignment(KrtIRBuilder* builder, ASTNode* stmt)
     }
     KrtIRValue result = irgen_compound_value(builder, stmt->data.compound_assignment.operator,
                                              KrtSourceStorage(stmt->resolved_type), current_val, rhs);
-    KrtIrStore(builder, KrtIrVarTypeResolveIRName(builder, stmt->data.compound_assignment.name), result);
-    return;
+    if (stmt->is_implicit_field) {
+        irgen_store_field(builder, KrtIrArg(builder, 0), owner, name, result);
+    } else {
+        KrtIrStore(builder, KrtIrVarTypeResolveIRName(builder, name), result);
+    }
 }
 static void irgen_stmt_array_assignment(KrtIRBuilder* builder, ASTNode* stmt) {
     ASTNode* array_expr = stmt->data.array_assignment.array;
@@ -2968,8 +2874,8 @@ static void irgen_stmt_array_assignment(KrtIRBuilder* builder, ASTNode* stmt) {
     KrtIRValue base = KrtIrCast(builder, krt_ir_generate_expression(builder, array_expr), TOKEN_UINT64);
     KrtIRValue index = krt_ir_generate_expression(builder, index_expr);
     index = irgen_checked_array_index(builder, base, index, array_expr, index_expr);
-    KrtIRValue value = krt_ir_generate_expression(builder, stmt->data.array_assignment.value);
-    KrtTokenType element_type = irgen_array_element_type(builder, stmt->data.array_assignment.array);
+    KrtTokenType element_type = irgen_array_element_type(builder, array_expr);
+    KrtIRValue value = irgen_value_for_type(builder, stmt->data.array_assignment.value, element_type);
     if (KrtTokenIntegerBits(element_type) || irgen_is_float_token(element_type)) {
         value = KrtIrCast(builder, value, element_type);
     } else if (element_type != TOKEN_BOOL && element_type != TOKEN_CHAR) {
@@ -3320,8 +3226,7 @@ static void irgen_stmt_continue_statement(KrtIRBuilder* builder, ASTNode* stmt) 
 static void irgen_stmt_delete_statement(KrtIRBuilder* builder, ASTNode* stmt) {
     /* A stackalloc buffer has no mmap header, so freeing it would munmap an
      * invalid address. */
-    if (stmt->data.delete_stmt.value &&
-        stmt->data.delete_stmt.value->type == AST_STACKALLOC_EXPRESSION) {
+    if (stmt->data.delete_stmt.value && stmt->data.delete_stmt.value->type == AST_STACKALLOC_EXPRESSION) {
         KrtError("delete cannot be applied to a stackalloc buffer; it is not heap allocated");
         return;
     }
@@ -3612,14 +3517,14 @@ static KrtTokenType irgen_var_declared_type(const ASTNode* stmt) {
         return KrtSourceStorage(stmt->resolved_type);
     }
     return stmt->type == AST_STATIC_VARIABLE_DECLARATION ? stmt->data.static_variable_decl.type
-                                                        : stmt->data.variable_decl.type;
+                                                         : stmt->data.variable_decl.type;
 }
 
 static void irgen_stmt_variable_declaration(KrtIRBuilder* builder, ASTNode* stmt) {
     KrtIrVarTypePush(builder, stmt->data.variable_decl.name, (int)irgen_var_declared_type(stmt),
                      (stmt->data.variable_decl.is_array || stmt->data.variable_decl.array_size) ? 1 : 0);
-    if ((stmt->data.variable_decl.is_array || stmt->data.variable_decl.array_size) &&
-        stmt->data.variable_decl.value && !irgen_array_is_managed(builder, stmt->data.variable_decl.value)) {
+    if ((stmt->data.variable_decl.is_array || stmt->data.variable_decl.array_size) && stmt->data.variable_decl.value &&
+        !irgen_array_is_managed(builder, stmt->data.variable_decl.value)) {
         /* The initializer is a view over caller memory, not a compiler-built
          * array, so there is no length header to bounds-check against. */
         KrtIrVarTypeMarkUnmanaged(builder, stmt->data.variable_decl.name);
@@ -3651,7 +3556,8 @@ static void irgen_stmt_variable_declaration(KrtIRBuilder* builder, ASTNode* stmt
 
     if (is_c_style_array) {
         KrtIrAlloc(builder, ir_slot);
-        KrtIRValue ptr = irgen_allocate_array(builder, stmt->data.variable_decl.array_size, irgen_var_declared_type(stmt));
+        KrtIRValue ptr =
+            irgen_allocate_array(builder, stmt->data.variable_decl.array_size, irgen_var_declared_type(stmt));
         KrtIrStore(builder, ir_slot, ptr);
     } else {
         KrtIrAlloc(builder, ir_slot);
@@ -3662,21 +3568,8 @@ static void irgen_stmt_variable_declaration(KrtIRBuilder* builder, ASTNode* stmt
                 stmt->data.variable_decl.value->type == AST_NUMBER) {
                 KrtIrStore(builder, ir_slot, KrtIrImmF(builder, stmt->data.variable_decl.value->data.number_value));
             } else {
-                KrtIRValue init_val = krt_ir_generate_expression(builder, stmt->data.variable_decl.value);
-                if (irgen_var_declared_type(stmt) == TOKEN_OBJECT) {
-                    KrtSourceType value_type = stmt->data.variable_decl.value->resolved_type;
-                    bool value_is_reference = KrtSourceIsPointer(value_type) ||
-                                              value_type.token == TOKEN_IDENTIFIER ||
-                                              value_type.token == TOKEN_OBJECT ||
-                                              value_type.token == TOKEN_STRING ||
-                                              value_type.token == TOKEN_TYPE_STRING;
-                    KrtTokenType value_token = value_type.token ? value_type.token
-                                                                : krt_ir_infer_mangle_type(
-                                                                      builder, stmt->data.variable_decl.value);
-                    if (!value_is_reference && value_token != 0 && value_token != TOKEN_EOF) {
-                        init_val = irgen_box_typed(builder, init_val, value_token);
-                    }
-                }
+                KrtIRValue init_val =
+                    irgen_value_for_type(builder, stmt->data.variable_decl.value, irgen_var_declared_type(stmt));
                 KrtIrStore(builder, ir_slot, init_val);
             }
         } else if (!stmt->data.variable_decl.is_array && KrtSourceIsPointer(stmt->resolved_type) &&
@@ -3862,8 +3755,6 @@ static void irgen_stmt_class_declaration(KrtIRBuilder* builder, ASTNode* stmt) {
     }
 
     krt_ir_push_class_context(builder, stmt->data.class_decl.name);
-    KrtIrRegisterClassLayout(builder, stmt->data.class_decl.name, stmt->data.class_decl.body,
-                             stmt->data.class_decl.declaration_kind == 1);
 
     ASTNode* body = stmt->data.class_decl.body;
     if (body) {
@@ -4291,7 +4182,9 @@ static void krt_ir_generate_statement(KrtIRBuilder* builder, ASTNode* stmt) {
         return irgen_stmt_array_assignment(builder, stmt);
         break;
     case AST_RETURN_STATEMENT:
-        irgen_exit_statement(builder, NULL, krt_ir_generate_expression(builder, stmt->data.return_stmt.value));
+        irgen_exit_statement(
+            builder, NULL,
+            irgen_value_for_type(builder, stmt->data.return_stmt.value, builder->current_function->return_type));
         break;
 
     case AST_IF_STATEMENT:
@@ -4431,41 +4324,6 @@ static void krt_ir_generate_block(KrtIRBuilder* builder, ASTNode* block) {
     KrtIrVarTypeTruncate(builder, vt_saved);
 }
 
-/* Lambdas are functions too; creating them up front lets the backend emit a
- * symbol (and therefore an address) for them. */
-static bool irgen_lambda_declare_visitor(ASTNode* node, void* context) {
-    KrtIRBuilder* builder = (KrtIRBuilder*)context;
-    if (!node || node->type != AST_LAMBDA_EXPRESSION) {
-        return true;
-    }
-    char name[64];
-    snprintf(name, sizeof(name), "__lambda_%d", builder->label_counter++);
-    int count = node->data.lambda_expr.parameter_count;
-    /* The closure environment is a trailing hidden parameter: a named
-     * function called through a closure simply ignores it. */
-    KrtIRParam* params = (KrtIRParam*)KRT_CALLOC((size_t)(count + 1), sizeof(KrtIRParam));
-    if (params) {
-        for (int i = 0; i < count; i++) {
-            params[i].name = node->data.lambda_expr.parameters[i];
-            KrtSourceType pt = node->data.lambda_expr.parameter_types
-                                   ? node->data.lambda_expr.parameter_types[i]
-                                   : (KrtSourceType){.token = TOKEN_INT32};
-            params[i].type = KrtSourceAbiStorage(pt);
-        }
-        params[count].name = "__krt_env";
-        params[count].type = TOKEN_UINT64;
-    }
-    KrtTokenType result = TOKEN_INT32;
-    if (node->resolved_type.function && node->resolved_type.function->result.token) {
-        result = node->resolved_type.function->result.token;
-    }
-    KrtIrFunctionCreate(builder, name, params, count + 1, result);
-    KRT_FREE(params);
-    KRT_FREE(node->ir_name);
-    node->ir_name = KRT_STRDUP(name);
-    return true;
-}
-
 static void irgen_declare_functions(KrtIRBuilder* builder, ASTNode* ast) {
     KrtIRFunction* allocate = NULL;
     KrtIRFunction* release = NULL;
@@ -4519,17 +4377,15 @@ bool KrtIrGenerateFromAst(KrtIRBuilder* builder, ASTNode* ast, void* semantic_an
     }
 
     builder->semantic_analyzer = semantic_analyzer;
-    irgen_collect_classes(ast);
-    KrtAstVisit(ast, irgen_lambda_declare_visitor, builder);
+    int first_layout = builder->layout_count;
+    irgen_collect_classes(builder, ast);
+    for (int i = first_layout; i < builder->layout_count; i++) {
+        if (!irgen_resolve_base(builder, i, 0)) {
+            return false;
+        }
+    }
 
     if (ast->type == AST_BLOCK || ast->type == AST_PROGRAM) {
-        for (int i = 0; i < ast->data.block.statement_count; i++) {
-            ASTNode* declaration = ast->data.block.statements[i];
-            if (declaration && declaration->type == AST_CLASS_DECLARATION) {
-                KrtIrRegisterClassLayout(builder, declaration->data.class_decl.name, declaration->data.class_decl.body,
-                                         declaration->data.class_decl.declaration_kind == 1);
-            }
-        }
         irgen_declare_functions(builder, ast);
         int is_program = (ast->type == AST_PROGRAM);
         if (is_program) {

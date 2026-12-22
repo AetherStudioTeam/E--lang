@@ -1,5 +1,6 @@
 /* Exercise file-format helpers and validate their serialized output directly. */
 #include "../../ArkLink/src/Backend/BackendPe.c"
+#include "ArkLink/Loader.h"
 #include "Tools/KroWriter.h"
 #include <assert.h>
 
@@ -96,6 +97,9 @@ static void check_kro(const char* filename) {
     assert(kro_reserve_bss(writer, 1, 6));
     assert(!kro_reserve_bss(writer, 1, 32));
     assert(!kro_reserve_bss(writer, UINT32_MAX, 0));
+    assert(kro_add_import_symbol(writer, "ExitProcess", "kernel32.dll") == 0);
+    assert(kro_add_symbol(writer, "buffer", KRO_SYM_OBJECT, KRO_BIND_GLOBAL, KRO_SEC_BSS, 64) == 1);
+    assert(kro_add_undefined_symbol(writer, "external") == 2);
     assert(kro_write_file(writer, filename));
     FILE* file = fopen(filename, "rb");
     assert(file);
@@ -109,6 +113,19 @@ static void check_kro(const char* filename) {
     }
     assert(fgetc(file) == byte);
     fclose(file);
+
+    ArkLinkUnit* unit = NULL;
+    assert(ark_link_load_kro(filename, &unit) == ARK_LINK_OK);
+    assert(unit && unit->symbol_count == 3);
+    assert(unit->symbols[0].type == ARK_SYM_FUNC && !unit->symbols[0].section_index);
+    assert(unit->symbols[0].import_module && !strcmp(unit->symbols[0].import_module, "kernel32.dll"));
+    assert(!strcmp(unit->symbols[0].name, "ExitProcess"));
+    uint16_t section = unit->symbols[1].section_index;
+    assert(section && section <= unit->section_count);
+    assert(unit->sections[section - 1].kind == ARK_SECTION_BSS);
+    assert(unit->sections[section - 1].alignment == 64 && unit->symbols[1].value == 64);
+    assert(!unit->symbols[2].section_index && !unit->symbols[2].import_module);
+    ark_link_unit_destroy(unit);
 
     // Writer errors are sticky. An invalid write must prevent publication.
     assert(kro_write_code(writer, &byte, UINT32_MAX) == 0);

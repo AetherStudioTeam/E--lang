@@ -45,7 +45,7 @@ typedef struct {
 
 KrtConfig* KrtConfigCreate(void);
 void KrtConfigDestroy(KrtConfig* config);
-void KrtConfigAddImportedFile(KrtConfig* config, const char* file_path);
+bool KrtConfigAddImportedFile(KrtConfig* config, const char* file_path);
 
 KrtConfig* KrtConfigParseCommandLine(int argc, char* argv[]);
 int KrtConfigValidate(KrtConfig* config);

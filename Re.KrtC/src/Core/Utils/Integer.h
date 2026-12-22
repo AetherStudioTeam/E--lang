@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* AST and IR arenas preserve max_align_t alignment, including native 128-bit values. */
+/* AST and IR storage must preserve the alignment of this native type. */
 typedef unsigned __int128 KrtUInt128;
 
 /** Return the low-bit mask for an integer width in the range 1 through 128. */

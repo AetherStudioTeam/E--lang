@@ -97,8 +97,8 @@ static bool pointer_assignable(SemanticAnalyzer* analyzer, ASTNode* node, KrtSou
                 semantic_class_derives_from(analyzer, value.type_name, target.type_name)) {
                 return true;
             }
-            return pointer_error(analyzer, node, generic_mismatch ? "Incompatible generic instance types"
-                                                                 : "Incompatible value types");
+            return pointer_error(analyzer, node,
+                                 generic_mismatch ? "Incompatible generic instance types" : "Incompatible value types");
         }
         if (target.token == TOKEN_VOID || value.token == TOKEN_VOID) {
             return target.token == value.token || pointer_error(analyzer, node, "Incompatible void value type");
@@ -131,14 +131,14 @@ static bool pointer_assignable(SemanticAnalyzer* analyzer, ASTNode* node, KrtSou
         return pointer_error(analyzer, node, "Incompatible pointee nullability");
     }
     target.nullable = value.nullable = false;
-        if (getenv("KRT_DEBUG_FN")) {
+    if (getenv("KRT_DEBUG_FN")) {
         fprintf(stderr, "[fn] target tok=%d pc=%d | value tok=%d pc=%d\n", (int)target.token,
                 target.function ? target.function->parameter_count : -1, (int)value.token,
                 value.function ? value.function->parameter_count : -1);
         if (target.function && value.function) {
-            fprintf(stderr, "[fn]  tgt ret=%d val ret=%d; tgt p0=%d val p0=%d\n",
-                    (int)target.function->result.token, (int)value.function->result.token,
-                    (int)target.function->parameters[0].token, (int)value.function->parameters[0].token);
+            fprintf(stderr, "[fn]  tgt ret=%d val ret=%d; tgt p0=%d val p0=%d\n", (int)target.function->result.token,
+                    (int)value.function->result.token, (int)target.function->parameters[0].token,
+                    (int)value.function->parameters[0].token);
         }
     }
     if (source_type_equal(target, value)) {
@@ -167,6 +167,9 @@ static bool call_argument_assignable(SemanticAnalyzer* analyzer, ASTNode* arg, K
         SymbolEntry* symbol = symbol_table_lookup_scope_chain(analyzer->symbol_table, arg->data.identifier_name);
         if (!symbol || symbol->is_array) {
             return pointer_error(analyzer, arg, "ref requires a scalar slot; pass an array element instead");
+        }
+        if (!semantic_check_assignable(analyzer, arg, arg->data.identifier_name, symbol)) {
+            return false;
         }
     }
     if (!source_type_equal(parameter, arg->resolved_type)) {
@@ -254,6 +257,9 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
             function_symbol = symbol && symbol->type == SYMBOL_FUNCTION;
         }
         if (!function_symbol) {
+            if (!semantic_check_write_target(analyzer, operand)) {
+                return false;
+            }
             if (expr->resolved_type.pointer_depth >= 64) {
                 return pointer_error(analyzer, expr, "Pointer nesting exceeds 64 levels");
             }
@@ -309,8 +315,16 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
         }
         KrtSourceType source = value->resolved_type, target = expr->declared_type;
         source.nullable = false;
-        if (source.token == TOKEN_OBJECT) {
-            /* The runtime tag decides; any target type is meaningful. */
+        bool reference = source.token == TOKEN_OBJECT || source.token == TOKEN_NULL ||
+                         (source.token == TOKEN_IDENTIFIER && source.type_name &&
+                          semantic_analyzer_lookup_class(analyzer, source.type_name));
+        if (reference && !KrtSourceIsPointer(source)) {
+            if (KrtSourceIsPointer(target)) {
+                return pointer_error(analyzer, expr, "Object pattern cannot bind a pointer");
+            }
+            if (target.type_name && !semantic_analyzer_lookup_class(analyzer, target.type_name)) {
+                return pointer_error(analyzer, expr, "Unknown type in 'is'");
+            }
             expr->resolved_type = (KrtSourceType){.token = TOKEN_BOOL};
             return true;
         }
@@ -375,8 +389,8 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
     if (!semantic_expression_impl(analyzer, expr)) {
         return false;
     }
-    if ((expr->type != AST_MEMBER_ACCESS && expr->type != AST_NULL_CONDITIONAL &&
-         expr->type != AST_LAMBDA_EXPRESSION) ||
+    if ((expr->type != AST_MEMBER_ACCESS && expr->type != AST_NULL_CONDITIONAL && expr->type != AST_NULL_COALESCING &&
+         expr->type != AST_AS_EXPRESSION && expr->type != AST_LAMBDA_EXPRESSION) ||
         !expr->resolved_type.token) {
         KrtTokenType inferred = semantic_analyzer_infer_expression_type(analyzer, expr);
         if (inferred != TOKEN_UNKNOWN) {
@@ -401,8 +415,8 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
         expr->resolved_type = (KrtSourceType){.token = TOKEN_CHAR};
         break;
     case AST_ASSIGNMENT:
-        expr->resolved_type = expr->data.assignment.value ? expr->data.assignment.value->resolved_type
-                                                           : (KrtSourceType){0};
+        expr->resolved_type =
+            expr->data.assignment.value ? expr->data.assignment.value->resolved_type : (KrtSourceType){0};
         break;
     case AST_COMPOUND_ASSIGNMENT:
         expr->resolved_type = expr->data.compound_assignment.value ? expr->data.compound_assignment.value->resolved_type
@@ -418,7 +432,7 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
         break;
     case AST_NEW_ARRAY_EXPRESSION:
         expr->resolved_type = (KrtSourceType){.token = expr->data.new_array_expr.type_token,
-                                             .type_name = expr->data.new_array_expr.element_type};
+                                              .type_name = expr->data.new_array_expr.element_type};
         break;
     case AST_NUMBER:
         if (expr->declared_type.token) {
@@ -558,11 +572,20 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
         if (expr->data.unary_op.operator== TOKEN_INCREMENT || expr->data.unary_op.operator== TOKEN_DECREMENT) {
             ASTNode* target = expr->data.unary_op.operand;
             if (target->type != AST_IDENTIFIER && target->type != AST_ARRAY_ACCESS &&
-                target->type != AST_POINTER_DEREFERENCE) {
+                target->type != AST_POINTER_DEREFERENCE && target->type != AST_MEMBER_ACCESS) {
                 return pointer_error(analyzer, expr, "Increment/decrement requires a variable or memory lvalue");
             }
             if (target->is_function_reference) {
                 return pointer_error(analyzer, expr, "A function symbol is not a writable lvalue");
+            }
+            if (!semantic_check_write_target(analyzer, target)) {
+                return false;
+            }
+            KrtTokenType type = target->resolved_type.token;
+            if (semantic_array_element_type(analyzer, target) != TOKEN_EOF ||
+                (!KrtSourceIsPointer(target->resolved_type) && !KrtTokenIntegerBits(type) && type != TOKEN_FLOAT32 &&
+                 type != TOKEN_FLOAT64 && type != TOKEN_CHAR)) {
+                return pointer_error(analyzer, expr, "Increment/decrement requires a numeric or pointer lvalue");
             }
         }
         if (KrtSourceIsPointer(expr->data.unary_op.operand->resolved_type)) {
@@ -582,12 +605,12 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
         if (!ap && !bp) {
             /* Comparing class references produces bool, not the left named
              * type. Preserve that result before assignment compatibility. */
-            bool class_operand = (a.token == TOKEN_IDENTIFIER && a.type_name &&
-                semantic_analyzer_lookup_class(analyzer, a.type_name)) ||
-                (b.token == TOKEN_IDENTIFIER && b.type_name &&
-                semantic_analyzer_lookup_class(analyzer, b.type_name));
-            if (class_operand && (op == TOKEN_EQUAL || op == TOKEN_NOT_EQUAL || op == TOKEN_LESS || op == TOKEN_GREATER ||
-                op == TOKEN_LESS_EQUAL || op == TOKEN_GREATER_EQUAL || op == TOKEN_AND || op == TOKEN_OR)) {
+            bool class_operand =
+                (a.token == TOKEN_IDENTIFIER && a.type_name && semantic_analyzer_lookup_class(analyzer, a.type_name)) ||
+                (b.token == TOKEN_IDENTIFIER && b.type_name && semantic_analyzer_lookup_class(analyzer, b.type_name));
+            if (class_operand &&
+                (op == TOKEN_EQUAL || op == TOKEN_NOT_EQUAL || op == TOKEN_LESS || op == TOKEN_GREATER ||
+                 op == TOKEN_LESS_EQUAL || op == TOKEN_GREATER_EQUAL || op == TOKEN_AND || op == TOKEN_OR)) {
                 expr->resolved_type = (KrtSourceType){.token = TOKEN_BOOL};
             }
             break;

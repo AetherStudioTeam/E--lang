@@ -17,14 +17,15 @@ typedef struct {
     unsigned long long used;
     bool expand_macros;
     unsigned cache_version;
-    bool busy;   /* being (re)parsed outside the cache lock */
 } KrtStdlibCacheEntry;
 
 static KrtStdlibCacheEntry g_stdlib_cache[KRT_STDLIB_CACHE_FILES];
 static pthread_mutex_t g_stdlib_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t g_stdlib_cache_once = PTHREAD_ONCE_INIT;
-/* Reason for the most recent parse_stdlib_entry failure. */
-static const char* g_last_stdlib_error;
+static _Thread_local const char* g_last_stdlib_error;
+static unsigned long long g_stdlib_cache_hits;
+static unsigned long long g_stdlib_cache_misses;
+static unsigned long long g_stdlib_cache_generation;
 static size_t g_stdlib_cache_bytes;
 static unsigned long long g_stdlib_cache_clock;
 
@@ -46,10 +47,21 @@ void KrtStdlibCacheClear(void) {
         free_stdlib_entry(&g_stdlib_cache[i]);
     }
     g_stdlib_cache_bytes = 0;
-    g_stdlib_cache_clock = 0;
+    g_stdlib_cache_hits = g_stdlib_cache_misses = g_stdlib_cache_clock = 0;
+    g_stdlib_cache_generation++;
     pthread_mutex_unlock(&g_stdlib_cache_mutex);
 }
 
+void KrtStdlibCacheGetStats(unsigned long long* hits, unsigned long long* misses) {
+    pthread_mutex_lock(&g_stdlib_cache_mutex);
+    if (hits) {
+        *hits = g_stdlib_cache_hits;
+    }
+    if (misses) {
+        *misses = g_stdlib_cache_misses;
+    }
+    pthread_mutex_unlock(&g_stdlib_cache_mutex);
+}
 
 static void initialize_stdlib_cache(void) {
     atexit(KrtStdlibCacheClear);
@@ -64,6 +76,10 @@ static bool same_stdlib_version(const struct stat* a, const struct stat* b) {
     if (a->st_mtim.tv_nsec != b->st_mtim.tv_nsec || a->st_ctim.tv_nsec != b->st_ctim.tv_nsec) {
         return false;
     }
+#elif defined(__APPLE__)
+    if (a->st_mtimespec.tv_nsec != b->st_mtimespec.tv_nsec || a->st_ctimespec.tv_nsec != b->st_ctimespec.tv_nsec) {
+        return false;
+    }
 #endif
     return true;
 }
@@ -73,8 +89,8 @@ static bool parse_stdlib_entry(KrtStdlibCacheEntry* entry, const char* path, con
     /* Start from a clean entry so a failure can always be released by
      * free_stdlib_entry, whatever the caller does next. */
     memset(entry, 0, sizeof(*entry));
-    g_last_stdlib_error = "file disappeared before it could be read";
-    if (version->st_size < 0) {
+    if (version->st_size < 0 || (uintmax_t)version->st_size >= SIZE_MAX) {
+        g_last_stdlib_error = "invalid source file size";
         return false;
     }
     FILE* file = fopen(path, "rb");
@@ -145,85 +161,106 @@ static bool parse_stdlib_entry(KrtStdlibCacheEntry* entry, const char* path, con
     return true;
 }
 
-/* Reason the last KrtStdlibCacheClone failure, for diagnostics. */
 const char* KrtStdlibCacheLastError(void) {
     return g_last_stdlib_error;
 }
 
-/* Returns a deep copy of the parsed module, or NULL when the path is empty,
- * the arena is missing, or the source could not be read/parsed. */
+/* Under the cache lock, prefer the same key, then a vacant slot, then the LRU. */
+static KrtStdlibCacheEntry* stdlib_cache_slot(const char* path, bool expand_macros) {
+    KrtStdlibCacheEntry* slot = &g_stdlib_cache[0];
+    for (int i = 0; i < KRT_STDLIB_CACHE_FILES; i++) {
+        KrtStdlibCacheEntry* entry = &g_stdlib_cache[i];
+        if (entry->path && entry->expand_macros == expand_macros && strcmp(entry->path, path) == 0) {
+            return entry;
+        }
+        if (entry->used < slot->used) {
+            slot = entry;
+        }
+    }
+    return slot;
+}
+
+static void publish_stdlib_entry(KrtStdlibCacheEntry* parsed) {
+    KrtStdlibCacheEntry* slot = stdlib_cache_slot(parsed->path, parsed->expand_macros);
+    g_stdlib_cache_bytes -= slot->bytes;
+    free_stdlib_entry(slot);
+    *slot = *parsed;
+    slot->used = ++g_stdlib_cache_clock;
+    slot->cache_version = KRT_STDLIB_CACHE_VERSION;
+    g_stdlib_cache_bytes += slot->bytes;
+    while (g_stdlib_cache_bytes > KRT_STDLIB_CACHE_BYTES) {
+        KrtStdlibCacheEntry* oldest = NULL;
+        for (int i = 0; i < KRT_STDLIB_CACHE_FILES; i++) {
+            KrtStdlibCacheEntry* entry = &g_stdlib_cache[i];
+            if (entry->path && (!oldest || entry->used < oldest->used)) {
+                oldest = entry;
+            }
+        }
+        if (!oldest) {
+            break;
+        }
+        g_stdlib_cache_bytes -= oldest->bytes;
+        free_stdlib_entry(oldest);
+    }
+}
+
+static ASTNode* clone_stdlib_ast(KrtArena* arena, const ASTNode* ast) {
+    ASTNode* copy = KrtAstClone(arena, ast);
+    if (!copy) {
+        g_last_stdlib_error = "could not clone the syntax tree";
+    }
+    return copy;
+}
+
 ASTNode* KrtStdlibCacheClone(const char* path, KrtArena* arena, bool expand_macros) {
-    if (!path || !arena) {
+    g_last_stdlib_error = NULL;
+    if (!path || !*path || !arena) {
+        g_last_stdlib_error = "missing source path or destination arena";
+        return NULL;
+    }
+    struct stat version;
+    if (stat(path, &version) != 0) {
+        g_last_stdlib_error = "could not stat the source file";
         return NULL;
     }
     pthread_once(&g_stdlib_cache_once, initialize_stdlib_cache);
     pthread_mutex_lock(&g_stdlib_cache_mutex);
-    struct stat version;
-    if (stat(path, &version) != 0) {
+    KrtStdlibCacheEntry* entry = stdlib_cache_slot(path, expand_macros);
+    if (entry->path && entry->expand_macros == expand_macros && strcmp(entry->path, path) == 0 &&
+        entry->cache_version == KRT_STDLIB_CACHE_VERSION && same_stdlib_version(&entry->version, &version)) {
+        entry->used = ++g_stdlib_cache_clock;
+        g_stdlib_cache_hits++;
+        ASTNode* copy = clone_stdlib_ast(arena, entry->ast);
         pthread_mutex_unlock(&g_stdlib_cache_mutex);
-        return NULL;
+        return copy;
     }
-    int slot = -1;
-    for (int i = 0; i < KRT_STDLIB_CACHE_FILES; i++) {
-        KrtStdlibCacheEntry* entry = &g_stdlib_cache[i];
-        if (entry->busy) {
-            continue;
-        }
-        if (entry->path && entry->expand_macros == expand_macros &&
-            entry->cache_version == KRT_STDLIB_CACHE_VERSION && strcmp(entry->path, path) == 0) {
-            slot = i;
-            if (same_stdlib_version(&entry->version, &version)) {
-                entry->used = ++g_stdlib_cache_clock;
-                ASTNode* copy = KrtAstClone(arena, entry->ast);
-                pthread_mutex_unlock(&g_stdlib_cache_mutex);
-                return copy;
-            }
-            break;
-        }
-        if (!entry->path && slot < 0) {
-            slot = i;
-        }
-    }
-    if (slot < 0) {
-        slot = 0;
-        for (int i = 1; i < KRT_STDLIB_CACHE_FILES; i++) {
-            if (!g_stdlib_cache[i].busy && g_stdlib_cache[i].used < g_stdlib_cache[slot].used) {
-                slot = i;
-            }
-        }
-    }
-    KrtStdlibCacheEntry* entry = &g_stdlib_cache[slot];
-    g_stdlib_cache_bytes -= entry->bytes;
-    free_stdlib_entry(entry);
-    entry->busy = true;
+    unsigned long long generation = g_stdlib_cache_generation;
+    g_stdlib_cache_misses++;
     pthread_mutex_unlock(&g_stdlib_cache_mutex);
 
-    /* File I/O, lexing and parsing happen outside the cache lock. */
-    bool parsed = parse_stdlib_entry(entry, path, &version, expand_macros);
-
-    pthread_mutex_lock(&g_stdlib_cache_mutex);
-    entry->busy = false;
-    if (!parsed) {
-        free_stdlib_entry(entry);
-        pthread_mutex_unlock(&g_stdlib_cache_mutex);
+    /* Keep the parser and its arena private until the tree is complete. Clear
+     * and eviction can run concurrently without touching an in-flight parse. */
+    KrtStdlibCacheEntry parsed;
+    if (!parse_stdlib_entry(&parsed, path, &version, expand_macros)) {
+        free_stdlib_entry(&parsed);
         return NULL;
     }
-    entry->used = ++g_stdlib_cache_clock;
-    entry->cache_version = KRT_STDLIB_CACHE_VERSION;
-    g_stdlib_cache_bytes += entry->bytes;
-    ASTNode* copy = KrtAstClone(arena, entry->ast);
-    while (g_stdlib_cache_bytes > KRT_STDLIB_CACHE_BYTES) {
-        int oldest = -1;
-        for (int i = 0; i < KRT_STDLIB_CACHE_FILES; i++) {
-            if (g_stdlib_cache[i].path && (oldest < 0 || g_stdlib_cache[i].used < g_stdlib_cache[oldest].used)) {
-                oldest = i;
-            }
-        }
-        if (oldest < 0) {
-            break;
-        }
-        g_stdlib_cache_bytes -= g_stdlib_cache[oldest].bytes;
-        free_stdlib_entry(&g_stdlib_cache[oldest]);
+    struct stat current;
+    if (stat(path, &current) != 0 || !same_stdlib_version(&version, &current)) {
+        free_stdlib_entry(&parsed);
+        g_last_stdlib_error = "source changed during parsing";
+        return NULL;
+    }
+    ASTNode* copy = clone_stdlib_ast(arena, parsed.ast);
+    if (!copy || parsed.bytes > KRT_STDLIB_CACHE_BYTES) {
+        free_stdlib_entry(&parsed);
+        return copy;
+    }
+    pthread_mutex_lock(&g_stdlib_cache_mutex);
+    if (generation == g_stdlib_cache_generation) {
+        publish_stdlib_entry(&parsed);
+    } else {
+        free_stdlib_entry(&parsed);
     }
     pthread_mutex_unlock(&g_stdlib_cache_mutex);
     return copy;

@@ -213,7 +213,7 @@ typedef struct {
 extern MemoryLeakDetector g_memory_leak_detector;
 
 /* Non-zero once any memory-safety error has been reported by KrtMemoryReportError. */
-extern int g_krt_memory_error_flag;
+extern _Atomic int g_krt_memory_error_flag;
 
 void KrtMemoryLeakDetectorInit(void);
 void KrtMemoryLeakDetectorCleanup(void);

@@ -224,7 +224,7 @@ int32 main() {{
                     command += ["build","project.krt"] if project else ["Main.krt","Extra.krt","-o","Program"]
                     built=subprocess.run(command,cwd=path,capture_output=True,text=True,timeout=30)
                     self.assertEqual(built.returncode,0,built.stdout+built.stderr)
-                    binary=path/"bin/linux/Program" if project else path/"Program.exe"
+                    binary=path/"bin/linux/Program" if project else path/"Program"
                     result=subprocess.run([str(binary)],capture_output=True,timeout=10)
                     self.assertEqual(result.returncode,0,result.stderr)
                     assembly=subprocess.check_output(["objdump","-d","-w","-Mintel",str(binary)],text=True)
@@ -232,17 +232,20 @@ int32 main() {{
                     if level == 3: self.assertNotRegex(assembly,pattern)
                     else: self.assertRegex(assembly,pattern)
 
-    def test_automatic_stdlib_uses_module_optimization(self):
+    def test_imported_library_uses_module_optimization(self):
         with tempfile.TemporaryDirectory(prefix="kairote-cache-levels-") as directory:
             path=Path(directory)
             (path/"bin").mkdir()
-            library=path/"stdlib"
+            library=path/"libs"
             library.mkdir()
             compiler=path/"bin/KrtC"
             shutil.copy2(COMPILER,compiler)
-            (library/"Helper.krt").write_text("int64 CachedHelper(int64 n) { return n+1; }")
+            # Test inlining within the imported module. The call from Main crosses an object boundary.
+            (library/"Helper.krt").write_text(
+                "int64 CachedHelper(int64 n) { return n+1; } "
+                "int64 PublicEntry(int64 n) { return CachedHelper(n); }")
             code=path/"Main.krt"
-            code.write_text("int32 main() { int64 n=7; return CachedHelper(n)==8 ? 0 : 1; }")
+            code.write_text("using Helper; int32 main() { int64 n=7; return PublicEntry(n)==8 ? 0 : 1; }")
             for level in (0,3,2,0):
                 built=subprocess.run([str(compiler),f"-O{level}",str(code),"-o",str(path/"Program")],cwd=path,capture_output=True,text=True,timeout=30)
                 self.assertEqual(built.returncode,0,built.stdout+built.stderr)

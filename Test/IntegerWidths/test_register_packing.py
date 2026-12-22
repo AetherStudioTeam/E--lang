@@ -1,4 +1,5 @@
 """Native register packing, isolation, and calling-convention regression tests."""
+import os
 import re
 import shutil
 import subprocess
@@ -29,6 +30,7 @@ class RegisterPacking(unittest.TestCase):
                     capture_output=True, text=True, check=True, timeout=10,
                 ).stdout
 
+    @unittest.skipIf(os.environ.get("KRT_ARM64_RUNNER"), "checks x86-64 physical register names")
     @unittest.skipUnless(shutil.which("objdump"), "objdump is needed to check physical registers")
     def test_four_values_share_one_physical_register(self):
         assembly = self.compile_run("""

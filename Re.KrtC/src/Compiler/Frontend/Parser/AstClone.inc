@@ -168,6 +168,7 @@ ASTNode* KrtAstClone(KrtArena* arena, const ASTNode* node) {
     case AST_STATIC_VARIABLE_DECLARATION:
         KRT_CLONE_STRING(static_variable_decl.name);
         KRT_CLONE_NODE(static_variable_decl.value);
+        KRT_CLONE_NODE(static_variable_decl.array_size);
         break;
     case AST_ASSIGNMENT:
         KRT_CLONE_STRING(assignment.name);
@@ -387,6 +388,18 @@ ASTNode* KrtAstClone(KrtArena* arena, const ASTNode* node) {
         KRT_CLONE_DATA(lambda_expr.parameter_types, lambda_expr.parameter_count);
         KRT_CLONE_STRINGS(lambda_expr.captures, lambda_expr.capture_count);
         KRT_CLONE_DATA(lambda_expr.capture_types, lambda_expr.capture_count);
+        for (int i = 0; copy->data.lambda_expr.parameter_types && i < node->data.lambda_expr.parameter_count; i++) {
+            if (!clone_source_type(arena, node->data.lambda_expr.parameter_types[i],
+                                   &copy->data.lambda_expr.parameter_types[i])) {
+                return NULL;
+            }
+        }
+        for (int i = 0; copy->data.lambda_expr.capture_types && i < node->data.lambda_expr.capture_count; i++) {
+            if (!clone_source_type(arena, node->data.lambda_expr.capture_types[i],
+                                   &copy->data.lambda_expr.capture_types[i])) {
+                return NULL;
+            }
+        }
         KRT_CLONE_NODE(lambda_expr.body);
         KRT_CLONE_NODE(lambda_expr.expression);
         break;

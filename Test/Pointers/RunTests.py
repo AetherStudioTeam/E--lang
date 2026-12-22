@@ -22,15 +22,29 @@ def main():
     parser.add_argument('--compiler-flag', action='append', default=[])
     args = parser.parse_args()
     compiler = Path(os.environ.get('KRTC', ROOT / 'Re.KrtC/build/KrtC')).resolve()
+    arm64_runner = os.environ.get('KRT_ARM64_RUNNER')
+    if arm64_runner and os.path.dirname(arm64_runner):
+        arm64_runner = str(Path(arm64_runner).resolve())
+    arm64_programs = set()
     suite = unittest.defaultTestLoader.discover(str(args.suite.resolve()), pattern='test_*.py')
     counts = {'compiler_exits': Counter(), 'program_exits': Counter()}
     original_run = subprocess.run
 
     def recorded_run(command, *positional, **kwargs):
-        if Path(command[0]).resolve() == compiler:
+        cwd = Path(kwargs.get('cwd') or '.')
+        executable = (cwd / command[0]).resolve()
+        if executable == compiler:
             command = [command[0], *args.compiler_flag, *command[1:]]
+            # Project builds and explicit backend checks retain their own targets.
+            if arm64_runner and 'output' in command and 'target' not in command:
+                index = command.index('output')
+                binary = (cwd / command[index + 1]).resolve()
+                arm64_programs.update((binary, Path(str(binary) + '.exe')))
+                command[index:index] = ['target', 'arm64']
+        elif executable in arm64_programs:
+            command = [arm64_runner, *command]
         result = original_run(command, *positional, **kwargs)
-        category = 'compiler_exits' if Path(command[0]).resolve() == compiler else 'program_exits'
+        category = 'compiler_exits' if executable == compiler else 'program_exits'
         counts[category][str(result.returncode)] += 1
         return result
 
@@ -45,6 +59,7 @@ def main():
         'date_utc': datetime.now(timezone.utc).isoformat(),
         'compiler': str(compiler), 'compiler_sha256': hashlib.sha256(compiler.read_bytes()).hexdigest(),
         'compiler_flags': args.compiler_flag,
+        'arm64_runner': arm64_runner,
         'asan_options': os.environ.get('ASAN_OPTIONS'), 'ubsan_options': os.environ.get('UBSAN_OPTIONS'),
         'test_methods': result.testsRun, 'passed': result.wasSuccessful(),
         'failures': [str(test) for test, _ in result.failures],

@@ -4,6 +4,8 @@
 #include <ctype.h>
 #include <stddef.h>
 #include <stdarg.h>
+#include <pthread.h>
+#include "../../../Core/Utils/Attributes.h"
 #include "Tokenizer.h"
 #include "Accelerator.h"
 
@@ -196,7 +198,7 @@ static char lexer_current_char(Lexer* lexer) {
     return lexer->source[lexer->position];
 }
 
-static void lexer_report_error(Lexer* lexer, int line, const char* format, ...) {
+KRT_PRINTF_FORMAT(3, 4) static void lexer_report_error(Lexer* lexer, int line, const char* format, ...) {
     lexer->error_count++;
     if (lexer->error_line == 0) {
         lexer->error_line = line;
@@ -454,8 +456,7 @@ static Token lexer_read_string(Lexer* lexer) {
             char* new_value = (char*)KrtArenaRealloc(lexer->arena, value, capacity / 2, capacity);
             if (!new_value) {
                 lexer_report_error(lexer, line, "out of memory while growing a string literal");
-                KrtMemoryReportError("ARENA_REALLOC_FAILED", NULL, __FILE__, __LINE__,
-                                     "lexer string growth failed");
+                KrtMemoryReportError("ARENA_REALLOC_FAILED", NULL, __FILE__, __LINE__, "lexer string growth failed");
                 return lexer_create_token(TOKEN_EOF, "", line, column);
             }
             value = new_value;

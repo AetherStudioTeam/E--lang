@@ -5,6 +5,10 @@
 #include "../Backend/Kro/X86/KroCodegen.h"
 #include "../Backend/Kro/Arm64/Arm64Codegen.h"
 
+static bool is_kro_target(KrtTargetPlatform target) {
+    return target == KRT_TARGET_KRO_OBJ || target == KRT_TARGET_EXE_PLATFORM || target == KRT_TARGET_ARM64_OBJ;
+}
+
 KrtCompiler* KrtCompilerCreate(const char* output_filename, KrtTargetPlatform target) {
     if (!output_filename || output_filename[0] == '\0') {
         KrtError("Output file path is empty");
@@ -15,23 +19,25 @@ KrtCompiler* KrtCompilerCreate(const char* output_filename, KrtTargetPlatform ta
         return NULL;
     }
 
-    KrtCompiler* compiler = (KrtCompiler*)KRT_MALLOC(sizeof(KrtCompiler));
+    KrtCompiler* compiler = (KrtCompiler*)KRT_CALLOC(1, sizeof(KrtCompiler));
     if (!compiler) {
         KrtError("Failed to allocate compiler context");
         return NULL;
     }
 
-    KRT_STRNCPY_SAFE(compiler->output_filename, output_filename);
-
-    if (target == KRT_TARGET_KRO_OBJ || target == KRT_TARGET_EXE_PLATFORM) {
-        compiler->output_file = fopen(output_filename, "wb");
-    } else {
-        compiler->output_file = fopen(output_filename, "w");
-    }
-    if (!compiler->output_file) {
-        KrtError("Failed to open output file: %s", output_filename);
+    compiler->output_filename = KRT_STRDUP(output_filename);
+    if (!compiler->output_filename) {
         KRT_FREE(compiler);
         return NULL;
+    }
+    /* The KRO writer opens the path only after generation succeeds. */
+    if (!is_kro_target(target)) {
+        compiler->output_file = fopen(output_filename, "w");
+        if (!compiler->output_file) {
+            KrtError("Failed to open output file: %s", output_filename);
+            KrtCompilerDestroy(compiler);
+            return NULL;
+        }
     }
 
     compiler->target = target;
@@ -50,6 +56,7 @@ void KrtCompilerDestroy(KrtCompiler* compiler) {
         fclose(compiler->output_file);
         compiler->output_file = NULL;
     }
+    KRT_FREE(compiler->output_filename);
     KRT_FREE(compiler);
 }
 
@@ -104,11 +111,11 @@ static bool module_has_native_pointers(KrtIRModule* module) {
     return false;
 }
 
-static bool module_fits_kro_limits(KrtIRModule* module) {
+static bool module_fits_kro_limits(KrtIRModule* module, int temp_limit) {
     /* The open-addressing table below lives on the stack; keep its size bounded. */
     _Static_assert(KRT_KRO_MAX_LOCAL_VARS > 0 && KRT_KRO_MAX_LOCAL_VARS <= 4096,
                    "KRO local limit must be positive and small enough for the stack table");
-    if (KRT_KRO_MAX_LOCAL_VARS <= 0 || KRT_KRO_MAX_TEMP_STORAGE <= 0) {
+    if (KRT_KRO_MAX_LOCAL_VARS <= 0 || temp_limit <= 0) {
         return false;
     }
 
@@ -121,11 +128,8 @@ static bool module_fits_kro_limits(KrtIRModule* module) {
         const char* names[KRT_KRO_MAX_LOCAL_VARS * 2] = {0};
         for (KrtIRBasicBlock* block = fn->entry_block; block; block = block->next) {
             for (KrtIRInst* inst = block->first_inst; inst; inst = inst->next) {
-                if (inst->result.type == KRT_IR_VALUE_TEMP && inst->result.data.index > max_temp_index) {
-                    max_temp_index = inst->result.data.index;
-                }
-                for (int i = 0; i < inst->operand_count; i++) {
-                    KrtIRValue* value = &inst->operands[i];
+                for (int i = 0; i <= inst->operand_count; i++) {
+                    KrtIRValue* value = i == inst->operand_count ? &inst->result : &inst->operands[i];
                     if (value->type == KRT_IR_VALUE_TEMP && value->data.index > max_temp_index) {
                         max_temp_index = value->data.index;
                     }
@@ -151,11 +155,10 @@ static bool module_fits_kro_limits(KrtIRModule* module) {
                 }
             }
         }
-        int temporaries = max_temp_index + 1;
-        if (locals > KRT_KRO_MAX_LOCAL_VARS || temporaries > KRT_KRO_MAX_TEMP_STORAGE) {
+        if (max_temp_index >= temp_limit) {
         storage_limit:
             KrtError("KRO function %s exceeds the %d local or %d temporary storage limit", fn->name,
-                     KRT_KRO_MAX_LOCAL_VARS, KRT_KRO_MAX_TEMP_STORAGE);
+                     KRT_KRO_MAX_LOCAL_VARS, temp_limit);
             return false;
         }
     }
@@ -212,8 +215,8 @@ bool KrtCompilerCompile(KrtCompiler* compiler, ASTNode* ast, void* semantic_anal
         }
     }
 
-    if ((compiler->target == KRT_TARGET_KRO_OBJ || compiler->target == KRT_TARGET_EXE_PLATFORM) &&
-        !module_fits_kro_limits(ir_builder->module)) {
+    int temp_limit = compiler->target == KRT_TARGET_ARM64_OBJ ? KRT_ARM64_MAX_TEMPS : KRT_KRO_MAX_TEMP_STORAGE;
+    if (is_kro_target(compiler->target) && !module_fits_kro_limits(ir_builder->module, temp_limit)) {
         KrtIrBuilderDestroy(ir_builder);
         return false;
     }
@@ -222,6 +225,7 @@ bool KrtCompilerCompile(KrtCompiler* compiler, ASTNode* ast, void* semantic_anal
     }
     compiler->has_object_code = ir_builder->module->functions != NULL || ir_builder->module->global_count > 0 ||
                                 ir_builder->module->string_const_count > 0;
+    bool ok = true;
     switch (compiler->target) {
     case KRT_TARGET_IR_TEXT:
         KrtIrPrint(ir_builder->module, compiler->output_file);
@@ -231,11 +235,11 @@ bool KrtCompilerCompile(KrtCompiler* compiler, ASTNode* ast, void* semantic_anal
         break;
     case KRT_TARGET_KRO_OBJ:
     case KRT_TARGET_EXE_PLATFORM: {
-        KrtKrtGenerate(compiler->output_file, compiler->output_filename, ir_builder->module);
+        ok = KrtKrtGenerate(compiler->output_file, compiler->output_filename, ir_builder->module);
         break;
     }
     case KRT_TARGET_ARM64_OBJ: {
-        KrtArm64Generate(compiler->output_file, compiler->output_filename, ir_builder->module);
+        ok = KrtArm64Generate(compiler->output_file, compiler->output_filename, ir_builder->module);
         break;
     }
     default:
@@ -244,6 +248,13 @@ bool KrtCompilerCompile(KrtCompiler* compiler, ASTNode* ast, void* semantic_anal
         return false;
     }
 
+    if (compiler->output_file && (ferror(compiler->output_file) || fflush(compiler->output_file) != 0)) {
+        ok = false;
+    }
+    if (!ok) {
+        KrtError("Failed to generate output: %s", compiler->output_filename);
+        compiler->has_object_code = false;
+    }
     KrtIrBuilderDestroy(ir_builder);
-    return true;
+    return ok;
 }
