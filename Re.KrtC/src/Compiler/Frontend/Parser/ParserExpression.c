@@ -1,3 +1,4 @@
+#include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -249,32 +250,61 @@ static ASTNode* parser_parse_interpolated_string(Parser* parser, int line, int c
     return node;
 }
 
+static ASTNode* parse_number_literal(Parser* parser, Token token) {
+    const char* text = token.value;
+    if (token.type == TOKEN_DOT) {
+        /* Only join a leading dot here. In postfix position a dot followed
+         * by a number is a tuple index. */
+        parser_advance(parser);
+        Token digits = parser->current_token;
+        if (digits.type != TOKEN_NUMBER || digits.line != token.line || digits.column != token.column + 1) {
+            parser_report_error(parser, token.line, token.column, "expected digits after decimal point");
+            return NULL;
+        }
+        size_t length = strlen(digits.value);
+        char* fraction = KrtParserAlloc(parser, length + 2);
+        if (!fraction) {
+            return NULL;
+        }
+        fraction[0] = '.';
+        memcpy(fraction + 1, digits.value, length + 1);
+        text = fraction;
+    }
+    parser_advance(parser);
+    ASTNode* node = KrtParserCreateNode(parser, AST_NUMBER, token.line, token.column);
+    if (!node) {
+        return NULL;
+    }
+    size_t length = strlen(text);
+    bool prefixed = text[0] == '0' && (text[1] == 'x' || text[1] == 'X' || text[1] == 'b' || text[1] == 'B');
+    bool single = !prefixed && length && (text[length - 1] == 'f' || text[length - 1] == 'F');
+    node->is_integer_literal = prefixed || (!single && !strpbrk(text, ".eE"));
+    if (node->is_integer_literal) {
+        if (!KrtIntegerParse(text, &node->integer_value)) {
+            parser_report_error(parser, token.line, token.column, "invalid integer literal or value exceeds uint128");
+            return NULL;
+        }
+        node->data.number_value = (double)node->integer_value;
+        return node;
+    }
+    /* Parse binary32 directly to avoid a second rounding at halfway values. */
+    char* end = NULL;
+    node->data.number_value = single ? (double)strtof(text, &end) : strtod(text, &end);
+    if (end == text || end != text + length - (single ? 1 : 0)) {
+        parser_report_error(parser, token.line, token.column, "invalid floating-point literal");
+        return NULL;
+    }
+    node->declared_type.token = single ? TOKEN_FLOAT32 : TOKEN_FLOAT64;
+    return node;
+}
+
 ASTNode* parser_parse_primary(Parser* parser) {
     Token token = parser->current_token;
 
     switch (token.type) {
-    case TOKEN_NUMBER: {
-        parser_advance(parser);
-        ASTNode* node = KrtParserCreateNode(parser, AST_NUMBER, token.line, token.column);
-        if (!node) {
-            return NULL;
-        }
-        bool prefixed = token.value[0] == '0' && (token.value[1] == 'x' || token.value[1] == 'X' ||
-                                                  token.value[1] == 'b' || token.value[1] == 'B');
-        node->is_integer_literal =
-            prefixed || (!strchr(token.value, '.') && !strchr(token.value, 'e') && !strchr(token.value, 'E'));
-        if (node->is_integer_literal) {
-            if (!KrtIntegerParse(token.value, &node->integer_value)) {
-                parser_report_error(parser, token.line, token.column,
-                                    "invalid integer literal or value exceeds uint128");
-                return NULL;
-            }
-            node->data.number_value = (double)node->integer_value;
-        } else {
-            node->data.number_value = atof(token.value);
-        }
-        return node;
-    }
+    case TOKEN_DOT:
+    case TOKEN_NUMBER:
+        return parse_number_literal(parser, token);
     case TOKEN_STACKALLOC: {
         parser_advance(parser);
         ASTNode* node = KRT_PARSER_CREATE_NODE(AST_STACKALLOC_EXPRESSION, token.line, token.column);
@@ -1134,14 +1164,21 @@ ASTNode* parser_parse_postfix_expression(Parser* parser) {
             return NULL;
         } else if (parser->current_token.type == TOKEN_DOT) {
             parser_advance(parser);
-            if (parser->current_token.type == TOKEN_NUMBER && !strchr(parser->current_token.value, '.')) {
+            if (parser->current_token.type == TOKEN_NUMBER) {
+                const char* digits = parser->current_token.value;
+                KrtUInt128 index;
+                if (digits[strspn(digits, "0123456789")] || !KrtIntegerParse(digits, &index) || index > INT_MAX) {
+                    ast_destroy_node(primary);
+                    return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                         "expected a nonnegative decimal tuple index");
+                }
                 ASTNode* element = KrtParserCreateNode(parser, AST_TUPLE_ELEMENT_ACCESS, primary->line, primary->col);
                 if (!element) {
                     ast_destroy_node(primary);
                     return NULL;
                 }
                 element->data.tuple_element_access.tuple = primary;
-                element->data.tuple_element_access.index = (int)strtoull(parser->current_token.value, NULL, 10);
+                element->data.tuple_element_access.index = (int)index;
                 primary = element;
                 parser_advance(parser);
             } else {

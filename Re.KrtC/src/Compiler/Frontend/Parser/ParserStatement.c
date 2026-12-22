@@ -153,6 +153,7 @@ static ASTNode* parser_parse_function_declaration(Parser* parser) {
         param_types[param_count] = ptype;
         param_is_params[param_count] = 1;
         param_is_array[param_count] = is_array_param;
+        source_params[param_count].is_array_parameter = is_array_param;
         param_count++;
 
         parser_advance(parser);

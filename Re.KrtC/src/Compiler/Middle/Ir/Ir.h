@@ -81,14 +81,14 @@
 #define KRT_IR_ASSERT_VALID_INST(inst)                                                                                 \
     do {                                                                                                               \
         KRT_IR_ASSERT_NOT_NULL(inst);                                                                                  \
-        KRT_IR_ASSERT((inst)->opcode >= KRT_IR_LOAD && (inst)->opcode <= KRT_IR_NOP);                                  \
+        KRT_IR_ASSERT((inst)->opcode >= KRT_IR_LOAD && (inst)->opcode < KRT_IR_OPCODE_COUNT);                          \
         KRT_IR_ASSERT((inst)->operand_count >= 0);                                                                     \
         KRT_IR_ASSERT((inst)->operand_count <= (inst)->operand_capacity);                                              \
     } while (0)
 
 #define KRT_IR_ASSERT_VALID_VALUE(val)                                                                                 \
     do {                                                                                                               \
-        KRT_IR_ASSERT((val).type >= KRT_IR_VALUE_VOID && (val).type <= KRT_IR_VALUE_FUNCTION);                         \
+        KRT_IR_ASSERT((val).type >= KRT_IR_VALUE_VOID && (val).type < KRT_IR_VALUE_COUNT);                             \
     } while (0)
 
 #define KRT_IR_ASSERT_VALID_ARENA(arena)                                                                               \
@@ -206,6 +206,7 @@ typedef enum {
     /* 双精度立即数: 物化时按 IEEE754 位型装入, 不走整数编码 */
     KRT_IR_VALUE_IMM_F,
     KRT_IR_VALUE_INTEGER,
+    KRT_IR_VALUE_COUNT,
 } KrtIRValueType;
 #define KRT_IR_TYPE_I64 KRT_IR_VALUE_IMM
 
@@ -260,11 +261,12 @@ typedef enum {
     KRT_IR_SYSCALL,
     KRT_IR_PHI,
     KRT_IR_NOP,
-    /* SSE2 双精度浮点(C24): 语义由 IrGen 按类型推断路由, Kro 后端发射 */
+    /* Floating-point arithmetic and comparisons for both native targets. */
     KRT_IR_FADD,
     KRT_IR_FSUB,
     KRT_IR_FMUL,
     KRT_IR_FDIV,
+    KRT_IR_FMOD,
     KRT_IR_FEQ,
     KRT_IR_FNE,
     KRT_IR_FLT,
@@ -274,6 +276,7 @@ typedef enum {
     KRT_IR_ADDRESS_OF,
     KRT_IR_STACKALLOC,
     KRT_IR_CALL_INDIRECT,
+    KRT_IR_OPCODE_COUNT,
 } KrtIROpcode;
 
 #define KRT_IR_CACHE_LINE_SIZE 64
@@ -498,7 +501,12 @@ KrtIRValue KrtIrPhi(KrtIRBuilder* builder, KrtIRValue* values, KrtIRBasicBlock**
 KrtIRGlobal* KrtIrModuleAddGlobal(KrtIRBuilder* builder, const char* name, KrtTokenType type);
 KrtIRGlobal* KrtIrModuleFindGlobal(KrtIRModule* module, const char* name);
 void KrtIrModuleSetGlobalNumberInitializer(KrtIRGlobal* global, double value);
+/** Return the storage bits of a global initializer for native object emission. */
+KrtUInt128 KrtIrGlobalInitialBits(const KrtIRGlobal* global);
 void KrtIrVarTypePush(KrtIRBuilder* builder, const char* name, int token, int is_array);
+/** Expose class storage by its source name without allocating a new local slot. */
+void KrtIrVarTypeBindGlobal(KrtIRBuilder* builder, const char* name, const KrtIRGlobal* global, int token,
+                            int is_array);
 int KrtIrVarTypeFind(KrtIRBuilder* builder, const char* name, int* out_token, int* out_is_array);
 void KrtIrVarTypeMarkUnmanaged(KrtIRBuilder* builder, const char* name);
 int KrtIrVarTypeIsUnmanaged(KrtIRBuilder* builder, const char* name);
@@ -597,12 +605,12 @@ KRT_IR_INLINE bool KrtIrBlockIsValid(KrtIRBasicBlock* block) {
 }
 
 KRT_IR_INLINE bool KrtIrInstIsValid(KrtIRInst* inst) {
-    return inst && inst->opcode >= KRT_IR_LOAD && inst->opcode <= KRT_IR_NOP && inst->operand_count >= 0 &&
+    return inst && inst->opcode >= KRT_IR_LOAD && inst->opcode < KRT_IR_OPCODE_COUNT && inst->operand_count >= 0 &&
            inst->operand_count <= inst->operand_capacity;
 }
 
 KRT_IR_INLINE bool KrtIrValueIsValid(KrtIRValue* value) {
-    return value && value->type >= KRT_IR_VALUE_VOID && value->type <= KRT_IR_VALUE_FUNCTION;
+    return value && value->type >= KRT_IR_VALUE_VOID && value->type < KRT_IR_VALUE_COUNT;
 }
 
 KRT_IR_INLINE bool KrtIrArenaIsValid(KrtIRMemoryArena* arena) {

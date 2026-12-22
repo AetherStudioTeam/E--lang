@@ -798,6 +798,12 @@ static KrtTokenType semantic_array_element_type_depth(SemanticAnalyzer* analyzer
     if (expr->type == AST_NEW_ARRAY_EXPRESSION) {
         return expr->data.new_array_expr.type_token;
     }
+    if (KrtAstIsArrayView(expr)) {
+        return expr->data.cast_expr.target_type;
+    }
+    if (expr->type == AST_ARRAY_LITERAL && !KrtSourceIsPointer(expr->resolved_type)) {
+        return expr->resolved_type.token;
+    }
     if (expr->type == AST_MEMBER_ACCESS && expr->data.member_access.resolved_is_array) {
         return expr->resolved_type.token;
     }
@@ -821,6 +827,21 @@ static KrtTokenType semantic_array_element_type_depth(SemanticAnalyzer* analyzer
 
 static KrtTokenType semantic_array_element_type(SemanticAnalyzer* analyzer, ASTNode* expr) {
     return semantic_array_element_type_depth(analyzer, expr, 0);
+}
+
+static bool semantic_is_array_value(SemanticAnalyzer* analyzer, ASTNode* expr) {
+    return expr && (expr->type == AST_ARRAY_LITERAL || semantic_array_element_type(analyzer, expr) != TOKEN_EOF);
+}
+
+static int semantic_tuple_arity(SemanticAnalyzer* analyzer, ASTNode* expr) {
+    if (expr->type == AST_TUPLE_EXPRESSION) {
+        return expr->data.tuple_expr.element_count;
+    }
+    if (expr->type == AST_IDENTIFIER) {
+        SymbolEntry* symbol = symbol_table_lookup_scope_chain(analyzer->symbol_table, expr->data.identifier_name);
+        return symbol ? symbol->tuple_arity : 0;
+    }
+    return 0;
 }
 
 /* Keep a dynamic length distinct from the constant -1. */
@@ -877,7 +898,7 @@ static KrtTokenType semantic_analyzer_infer_expression_type(SemanticAnalyzer* an
     switch (expr->type) {
     case AST_NUMBER: {
         if (!expr->is_integer_literal) {
-            return TOKEN_FLOAT64;
+            return expr->declared_type.token == TOKEN_FLOAT32 ? TOKEN_FLOAT32 : TOKEN_FLOAT64;
         }
         if (expr->integer_value <= INT32_MAX) {
             return TOKEN_INT32;
@@ -1119,6 +1140,41 @@ static bool semantic_check_write_target(SemanticAnalyzer* analyzer, ASTNode* tar
     return semantic_check_assignable(analyzer, target, name, member);
 }
 
+/* Compare magnitudes before normalization. In particular, -2^127 must
+ * never be negated in a signed host integer. Casts explicitly request wrapping. */
+static bool semantic_check_integer_initializer(SemanticAnalyzer* analyzer, ASTNode* value, KrtSourceType type) {
+    int bits = KrtTokenIntegerBits(type.token);
+    if (!bits || KrtSourceIsPointer(type)) {
+        return true;
+    }
+    bool negative = false;
+    while (value->type == AST_UNARY_OPERATION &&
+           (value->data.unary_op.operator == TOKEN_MINUS || value->data.unary_op.operator == TOKEN_PLUS)) {
+        negative ^= value->data.unary_op.operator == TOKEN_MINUS;
+        value = value->data.unary_op.operand;
+    }
+    if (value->type != AST_NUMBER || !value->is_integer_literal) {
+        return true;
+    }
+    KrtUInt128 magnitude = value->integer_value;
+    /* Expanded enum constants already have a signed int32 representation. */
+    if (value->declared_type.token == TOKEN_INT32 && value->data.number_value < 0) {
+        negative = !negative;
+        magnitude = -magnitude;
+    }
+    KrtUInt128 limit = KrtIntegerMask(bits);
+    if (!KrtTokenIsUnsigned(type.token)) {
+        limit = (limit >> 1) + negative;
+    } else if (negative) {
+        limit = 0;
+    }
+    if (magnitude > limit) {
+        semantic_analyzer_add_error_at(analyzer, value, "Integer literal is outside the range of the declared type");
+        return false;
+    }
+    return true;
+}
+
 #include "PointerAnalysis.inc"
 
 /*
@@ -1144,7 +1200,8 @@ static bool semantic_check_array_index(SemanticAnalyzer* analyzer, ASTNode* cont
         return false;
     }
     KrtTokenType index_type = semantic_analyzer_infer_expression_type(analyzer, index_expr);
-    if (index_type != TOKEN_EOF && index_type != TOKEN_UNKNOWN && KrtTokenIntegerBits(index_type) == 0) {
+    if (semantic_is_array_value(analyzer, index_expr) ||
+        (index_type != TOKEN_EOF && index_type != TOKEN_UNKNOWN && KrtTokenIntegerBits(index_type) == 0)) {
         semantic_analyzer_add_error_at(analyzer, index_expr, "Array index must be an integer");
         return false;
     }
@@ -1156,7 +1213,8 @@ static bool semantic_check_array_length(SemanticAnalyzer* analyzer, ASTNode* len
         return false;
     }
     KrtTokenType type = semantic_analyzer_infer_expression_type(analyzer, length);
-    if (type != TOKEN_EOF && type != TOKEN_UNKNOWN && !KrtTokenIntegerBits(type)) {
+    if (semantic_is_array_value(analyzer, length) ||
+        (type != TOKEN_EOF && type != TOKEN_UNKNOWN && !KrtTokenIntegerBits(type))) {
         semantic_analyzer_add_error_at(analyzer, length, "Array size must be an integer");
         return false;
     }
@@ -1776,7 +1834,9 @@ static bool semantic_expression_impl(SemanticAnalyzer* analyzer, ASTNode* expr) 
             semantic_analyzer_add_error_at(analyzer, expr, "A void value cannot be used here");
             return false;
         }
-        if (left_ok && (op == TOKEN_DIVIDE || op == TOKEN_MODULO)) {
+        /* An integer zero divisor is promoted when the dividend is floating. */
+        if (left_ok && left_type != TOKEN_FLOAT32 && left_type != TOKEN_FLOAT64 &&
+            (op == TOKEN_DIVIDE || op == TOKEN_MODULO)) {
             ASTNode* divisor = expr->data.binary_op.right;
             if (divisor && divisor->type == AST_NUMBER && divisor->is_integer_literal && divisor->integer_value == 0) {
                 semantic_analyzer_add_error_at(analyzer, expr, "Division by zero");
@@ -1804,7 +1864,13 @@ static bool semantic_expression_impl(SemanticAnalyzer* analyzer, ASTNode* expr) 
             }
         }
         bool right_ok = semantic_analyzer_analyze_expression(analyzer, expr->data.binary_op.right);
-        return left_ok && right_ok;
+        if (left_ok && right_ok && arithmetic_op &&
+            (semantic_is_array_value(analyzer, left) ||
+             semantic_is_array_value(analyzer, expr->data.binary_op.right))) {
+            return pointer_error(analyzer, expr, "Arithmetic requires a scalar or array element");
+        }
+        return left_ok && right_ok &&
+               (op != TOKEN_ASSIGN || semantic_check_assignment_value(analyzer, left, expr->data.binary_op.right));
     }
 
     case AST_UNARY_OPERATION: {
@@ -1881,7 +1947,9 @@ static bool semantic_expression_impl(SemanticAnalyzer* analyzer, ASTNode* expr) 
             return false;
         }
         symbol->is_initialized = 1;
-        return semantic_analyzer_analyze_expression(analyzer, expr->data.assignment.value);
+        ASTNode* value = expr->data.assignment.value;
+        return semantic_analyzer_analyze_expression(analyzer, value) &&
+               semantic_check_rebinding(analyzer, symbol, value);
     }
 
     case AST_COMPOUND_ASSIGNMENT: {
@@ -2018,8 +2086,11 @@ static bool semantic_expression_impl(SemanticAnalyzer* analyzer, ASTNode* expr) 
         if (!semantic_analyzer_analyze_expression(analyzer, tuple)) {
             return false;
         }
-        if (expr->data.tuple_element_access.index < 0) {
-            semantic_analyzer_add_error_at(analyzer, expr, "Tuple element index must not be negative");
+        int index = expr->data.tuple_element_access.index;
+        int arity = semantic_tuple_arity(analyzer, tuple);
+        /* Tuple slots occupy eight bytes and the IR stores byte offsets in an int. */
+        if (index < 0 || index > INT_MAX / 8 || (arity > 0 && index >= arity)) {
+            semantic_analyzer_add_error_at(analyzer, expr, "Tuple element index is out of bounds");
             return false;
         }
         /* Element types are not tracked individually; the value is a pointer. */
@@ -2314,8 +2385,6 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
                                               "Array size is not a constant expression; length tracking disabled");
             }
         }
-    } else if (var_decl->data.variable_decl.value && var_decl->data.variable_decl.value->type == AST_ARRAY_LITERAL) {
-        symbol->is_array = 1;
     }
 
     /* int32[] a = new int32[3]; */
@@ -2323,7 +2392,6 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
         ASTNode* size = var_decl->data.variable_decl.value->data.new_array_expr.size;
         long n = semantic_constant_int(size);
         if (n >= 0) {
-            symbol->is_array = 1;
             symbol->const_array_size = n;
         }
     }
@@ -2369,20 +2437,13 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
         if (!semantic_analyzer_analyze_expression(analyzer, value)) {
             return false;
         }
-        /* As with new Class[n], retain the element class for indexed member
-         * access. A literal can start with null or contain derived instances. */
-        if (value->type == AST_ARRAY_LITERAL && var_decl->data.variable_decl.is_array &&
-            type.token == TOKEN_IDENTIFIER && type.type_name && !KrtSourceIsPointer(type)) {
-            for (int i = 0; i < value->data.array_literal.element_count; i++) {
-                ASTNode* element = value->data.array_literal.elements[i];
-                if (!pointer_assignable(analyzer, element, type, element->resolved_type)) {
-                    return false;
-                }
-            }
-            value->resolved_type = type;
-        }
+        symbol->tuple_arity = semantic_tuple_arity(analyzer, value);
         if (type.token == TOKEN_AUTO) {
             type = value->resolved_type;
+            if (!KrtSourceIsPointer(type) && semantic_is_array_value(analyzer, value)) {
+                symbol->is_array = true;
+                var_decl->data.variable_decl.is_array = true;
+            }
             /* Method lookup on inferred instances needs the concrete class
              * name, including the arguments of a generic instantiation. */
             if (type.token == TOKEN_IDENTIFIER && type.type_name && !KrtSourceIsPointer(type) && !symbol->is_array &&
@@ -2390,26 +2451,13 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
                 !semantic_bind_class_name(analyzer, symbol, type.type_name)) {
                 return false;
             }
-        } else {
-            int bits = KrtTokenIntegerBits(type.token);
-            if (value->type == AST_NUMBER && value->is_integer_literal && bits > 0) {
-                KrtUInt128 max_value = KrtIntegerMask(bits);
-                if (!KrtTokenIsUnsigned(type.token)) {
-                    max_value >>= 1;
-                }
-                /* Enum expansion materializes signed int32 constants in an
-                 * unsigned 128-bit payload. Raw literals have no signed tag. */
-                bool negative = value->declared_type.token == TOKEN_INT32 && value->data.number_value < 0;
-                if (negative ? KrtTokenIsUnsigned(type.token) || -value->integer_value > max_value + 1
-                             : value->integer_value > max_value) {
-                    semantic_analyzer_add_error_at(analyzer, value,
-                                                   "Integer literal is outside the range of the declared type");
-                    return false;
-                }
-            }
-            if (!pointer_assignable(analyzer, var_decl, type, value->resolved_type)) {
-                return false;
-            }
+        }
+        if (!semantic_check_storage_value(analyzer, value, type, symbol->is_array) ||
+            (!symbol->is_array && !semantic_check_integer_initializer(analyzer, value, type))) {
+            return false;
+        }
+        if (!pointer_assignable(analyzer, var_decl, type, value->resolved_type)) {
+            return false;
         }
     } else if (KrtSourceIsPointer(type) && !type.nullable) {
         return pointer_error(analyzer, var_decl, "Non-nullable pointer requires an initializer");
@@ -2456,11 +2504,15 @@ bool semantic_analyzer_analyze_static_variable_decl(SemanticAnalyzer* analyzer, 
         var_decl->declared_type.token ? var_decl->declared_type : (KrtSourceType){.token = symbol->value_type};
 
     if (var_decl->data.static_variable_decl.value) {
-        if (!semantic_analyzer_analyze_expression(analyzer, var_decl->data.static_variable_decl.value)) {
+        ASTNode* value = var_decl->data.static_variable_decl.value;
+        if (!semantic_analyzer_analyze_expression(analyzer, value)) {
             return false;
         }
-        if (!pointer_assignable(analyzer, var_decl, symbol->source_type,
-                                var_decl->data.static_variable_decl.value->resolved_type)) {
+        if (!semantic_check_storage_value(analyzer, value, symbol->source_type, symbol->is_array) ||
+            (!symbol->is_array && !semantic_check_integer_initializer(analyzer, value, symbol->source_type))) {
+            return false;
+        }
+        if (!pointer_assignable(analyzer, var_decl, symbol->source_type, value->resolved_type)) {
             return false;
         }
         var_decl->resolved_type = symbol->source_type;
@@ -2488,8 +2540,8 @@ static bool semantic_analyze_stmt_assignment(SemanticAnalyzer* analyzer, ASTNode
     stmt->is_ref_binding = symbol->source_type.is_ref;
     stmt->resolved_type = symbol->source_type;
     stmt->resolved_type.is_ref = false;
-    return semantic_analyzer_analyze_expression(analyzer, stmt->data.assignment.value) &&
-           pointer_assignable(analyzer, stmt, symbol->source_type, stmt->data.assignment.value->resolved_type);
+    ASTNode* value = stmt->data.assignment.value;
+    return semantic_analyzer_analyze_expression(analyzer, value) && semantic_check_rebinding(analyzer, symbol, value);
 }
 static bool semantic_analyze_stmt_compound_assignment(SemanticAnalyzer* analyzer, ASTNode* stmt) {
     const char* var_name = stmt->data.compound_assignment.name;
@@ -2512,7 +2564,7 @@ static bool semantic_analyze_stmt_compound_assignment(SemanticAnalyzer* analyzer
     stmt->is_ref_binding = symbol->source_type.is_ref;
     stmt->resolved_type = symbol->source_type;
     stmt->resolved_type.is_ref = false;
-    if (symbol->is_array) {
+    if (symbol->is_array || semantic_is_array_value(analyzer, stmt->data.compound_assignment.value)) {
         return pointer_error(analyzer, stmt, "Compound assignment requires a scalar or array element");
     }
     return pointer_update_assignable(analyzer, stmt, stmt->resolved_type,
@@ -2548,7 +2600,12 @@ static bool semantic_analyze_stmt_array_assignment(SemanticAnalyzer* analyzer, A
         return analyze_pointer_index(analyzer, stmt, stmt->data.array_assignment.array,
                                      stmt->data.array_assignment.index, stmt->data.array_assignment.value);
     }
-    return array_ok && index_ok && value_ok;
+    ASTNode* array = stmt->data.array_assignment.array;
+    ASTNode* value = stmt->data.array_assignment.value;
+    return array_ok && index_ok && value_ok &&
+           (semantic_array_element_type(analyzer, array) == TOKEN_EOF ||
+            (semantic_check_storage_value(analyzer, value, array->resolved_type, false) &&
+             pointer_assignable(analyzer, value, array->resolved_type, value->resolved_type)));
 }
 static bool semantic_analyze_stmt_array_compound_assignment(SemanticAnalyzer* analyzer, ASTNode* stmt) {
     bool array_ok = semantic_analyzer_analyze_expression(analyzer, stmt->data.array_compound_assignment.array);
@@ -2564,8 +2621,12 @@ static bool semantic_analyze_stmt_array_compound_assignment(SemanticAnalyzer* an
         }
     }
 
-    if (!array_ok || !index_ok || !value_ok) {
+    if (!array_ok || !index_ok || !value_ok ||
+        !semantic_check_array_index(analyzer, stmt, stmt->data.array_compound_assignment.index)) {
         return false;
+    }
+    if (semantic_is_array_value(analyzer, stmt->data.array_compound_assignment.value)) {
+        return pointer_error(analyzer, stmt, "Compound assignment requires a scalar or array element");
     }
     stmt->resolved_type = stmt->data.array_compound_assignment.array->resolved_type;
     if (KrtSourceIsPointer(stmt->data.array_compound_assignment.array->resolved_type)) {
@@ -2589,6 +2650,7 @@ static bool semantic_analyze_stmt_return_statement(SemanticAnalyzer* analyzer, A
             return false;
         }
         return semantic_analyzer_analyze_expression(analyzer, value) &&
+               semantic_check_storage_value(analyzer, value, analyzer->current_return_type, false) &&
                pointer_assignable(analyzer, stmt, analyzer->current_return_type, value->resolved_type);
     }
     return returns_void || pointer_error(analyzer, stmt, "Non-void function must return a value");
@@ -3643,6 +3705,7 @@ FunctionAnalysisResult semantic_analyzer_analyze_function(SemanticAnalyzer* anal
             param_symbol->value_type = param_type;
             if (function_node->function_type && i < function_node->function_type->parameter_count) {
                 param_symbol->source_type = function_node->function_type->parameters[i];
+                param_symbol->source_type.is_array_parameter = false;
             } else {
                 param_symbol->source_type = (KrtSourceType){.token = param_type};
             }

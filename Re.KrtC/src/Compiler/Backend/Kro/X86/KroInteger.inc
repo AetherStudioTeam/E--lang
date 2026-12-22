@@ -170,20 +170,11 @@ static void emit_load_for_type(KROCodegenContext* ctx, KrtIRValue* value, KrtTok
     if (target_float && !source_float) {
         emit_load_high(ctx, value, low, high);
         emit_integer_float_cast(ctx, low, high, KrtTokenIsUnsigned(value->value_type), type == TOKEN_FLOAT32 ? 4 : 8);
-    } else if (source_float && KrtTokenIntegerBits(type) > 64) {
-        /* Float32 storage is decoded by emit_load_value_to_reg. Both
-         * expression forms now carry an exact binary64 representation. */
+    } else if (source_float && KrtTokenIntegerBits(type)) {
+        /* Both expression forms carry binary64 bits. Truncate the full
+         * magnitude before narrowing, including values above INT64_MAX. */
         emit_float_wide_cast(ctx, low, high);
         return;
-    } else if (source_float && KrtTokenIntegerBits(type)) {
-        emit_byte(ctx, 0x66);
-        emit_byte(ctx, 0x48 | (low >= 8 ? 1 : 0));
-        emit_bytes(ctx, (const uint8_t*)"\x0F\x6E", 2);
-        emit_byte(ctx, 0xC0 | (low & 7));
-        emit_byte(ctx, 0xF2);
-        emit_byte(ctx, 0x48 | (low >= 8 ? 4 : 0));
-        emit_bytes(ctx, (const uint8_t*)"\x0F\x2C", 2);
-        emit_byte(ctx, 0xC0 | ((low & 7) << 3));
     }
     if (type == TOKEN_FLOAT32) {
         emit_float32_conversion(ctx, low, true);
@@ -196,20 +187,10 @@ static void emit_load_for_type(KROCodegenContext* ctx, KrtIRValue* value, KrtTok
 
 static void emit_load_condition(KROCodegenContext* ctx, KrtIRValue* value) {
     if (value->value_type == TOKEN_FLOAT32 || value->value_type == TOKEN_FLOAT64) {
-        /* A floating-point condition becomes a bool by comparing against 0.0;
-         * unordered (NaN) counts as true. */
-        emit_load_for_type(ctx, value, value->value_type, KRT_REG_RAX, KRT_REG_RDX);
-        emit_bytes(ctx, (const uint8_t*)"\x66\x48\x0F\x7E\xC0", 5); /* movq xmm0, rax */
-        emit_bytes(ctx, (const uint8_t*)"\x66\x0F\xEF\xC9", 4); /* pxor xmm1, xmm1 */
-        if (value->value_type == TOKEN_FLOAT64) {
-            emit_bytes(ctx, (const uint8_t*)"\x66\x0F\x2E\xC8", 4); /* ucomisd xmm1, xmm0 */
-        } else {
-            emit_bytes(ctx, (const uint8_t*)"\x0F\x2E\xC8", 3); /* ucomiss xmm1, xmm0 */
-        }
-        emit_bytes(ctx, (const uint8_t*)"\x0F\x95\xC0", 3); /* setne al */
-        emit_bytes(ctx, (const uint8_t*)"\x0F\x9A\xC1", 3); /* setp cl */
-        emit_bytes(ctx, (const uint8_t*)"\x08\xC8", 2); /* or al, cl */
-        emit_bytes(ctx, (const uint8_t*)"\x48\x0F\xB6\xC0", 4); /* movzx rax, al */
+        /* Both float carriers are widened to binary64. Discard the sign bit
+         * so only +0 and -0 set ZF. NaNs and subnormals remain true. */
+        emit_load_value_to_reg(ctx, value, KRT_REG_RAX);
+        emit_bytes(ctx, (const uint8_t*)"\x48\xD1\xE0", 3); /* shl rax, 1 */
         return;
     }
     emit_load_for_type(ctx, value, value->value_type, KRT_REG_RAX, KRT_REG_RDX);
@@ -680,7 +661,7 @@ static bool emit_binary32(KROCodegenContext* ctx, KrtIRInst* inst) {
 }
 
 static void emit_scalar_compare_flags(KROCodegenContext* ctx, KrtIRInst* inst, KrtTokenType type,
-                                       int compare_unsigned) {
+                                      int compare_unsigned) {
     if (!ctx || !inst || inst->operand_count < 2) {
         KrtError("KRO emit_scalar_compare_flags: compare needs two operands");
         return;

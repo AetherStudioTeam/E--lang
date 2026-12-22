@@ -138,6 +138,7 @@ typedef struct {
     char* type_name;
     /* Parameter mode; expressions retain the referred-to type. */
     bool is_ref;
+    bool is_array_parameter;
 } KrtSourceType;
 struct KrtFunctionType {
     KrtSourceType result;
@@ -695,6 +696,12 @@ typedef struct ASTNode {
     } data;
     int is_arena_allocated;
 } ASTNode;
+
+/** Distinguish a (T[]) view from (T*) and (T) casts using the pointer depth. */
+static inline bool KrtAstIsArrayView(const ASTNode* node) {
+    return node && node->type == AST_CAST_EXPRESSION && node->data.cast_expr.target_is_pointer &&
+           !node->declared_type.pointer_depth;
+}
 
 ASTNode* ast_create_node(ASTNodeType type, int line, int col);
 ASTNode* ast_create_node_arena(ASTNodeType type, int line, int col, KrtArena* arena);

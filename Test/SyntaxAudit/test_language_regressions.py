@@ -39,6 +39,84 @@ class LanguageRegressions(unittest.TestCase):
             with self.subTest(level=level):
                 self.check(source, flags=[f'-O{level}'])
 
+    def test_static_initializers_run_once_in_declaration_order(self):
+        self.check_optimizations("""
+            static int calls = 0;
+            static int first = Next();
+            class State {
+                public static int value = Next();
+                public static int[] items = [value, Next()];
+            }
+            static int last = Next();
+            int Next() { calls++; return calls; }
+            int main() {
+                if (calls != 4 || first != 1 || State.value != 2 || last != 4) return 1;
+                if (State.items[0] != 2 || State.items[1] != 3) return 2;
+                return 0;
+            }
+        """)
+
+    def test_recursive_main_keeps_static_storage(self):
+        self.check_optimizations("""
+            static int depth = 0;
+            static int[] values = [7];
+            int main() {
+                if (depth == 0) {
+                    depth = 1;
+                    values[0] = 42;
+                    return main();
+                }
+                if (values[0] != 42) return 1;
+                return 0;
+            }
+        """)
+
+    def test_initializer_scope_excludes_entry_parameters(self):
+        for prefix in ('', 'static '):
+            with self.subTest(prefix=prefix):
+                self.check_optimizations("""
+                    static int[] values = [40, 2];
+                    static int result = values[0] + values[1];
+                    static string label = "ready";
+                    """ + prefix + """int main(int values) {
+                        if (result != 42 || label != "ready") return 1;
+                        return 0;
+                    }
+                """)
+
+    def test_local_and_class_storage_shadow_module_globals(self):
+        self.check_optimizations("""
+            static int n = 7;
+            static int64[] values = [10, 20];
+            class State {
+                public static int n = 1;
+                public static int16[] values = [40, 2];
+                public static int second = values[1];
+                public static int Read() { n += 1; return values[0] + n; }
+                public static int main() { return 9; }
+            }
+            int Local() {
+                int n = 9;
+                int[] values = [1, 2];
+                return n + values[1];
+            }
+            int main() {
+                if (Local() != 11 || n != 7 || values[1] != 20) return 1;
+                if (State.second != 2 || State.Read() != 42 || State.n != 2) return 2;
+                if (n != 7 || values[1] != 20 || State.main() != 9) return 3;
+                return 0;
+            }
+        """)
+
+    def test_tuple_indices_are_decimal_bounded_and_distinct_from_fractions(self):
+        self.check('int main(){var t=(5,3);float32 f=.5f;if(f!=.5)return 1;return t.1;}', expected_exit=3)
+        for index in ('0f', '1e2', '0x1', '4294967296'):
+            with self.subTest(index=index):
+                self.check('int main(){var t=(5,3);return t.' + index + ';}', error='decimal tuple index')
+        for expr in ('t.2', 'copy.3', '(1,2).2', 't.2147483647'):
+            with self.subTest(expression=expr):
+                self.check('int main(){var t=(5,3);var copy=t;return ' + expr + ';}', error='out of bounds')
+
     def test_null_coalescing_evaluates_only_needed_operands(self):
         self.check_optimizations('''
             static int calls = 0;

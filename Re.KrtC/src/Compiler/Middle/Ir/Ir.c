@@ -622,7 +622,8 @@ KrtIRValue KrtIrFloatBinary(KrtIRBuilder* builder, KrtIROpcode op, KrtIRValue lh
     if (inst) {
         ir_add_operand(inst, lhs);
         ir_add_operand(inst, rhs);
-        inst->result.value_type = TOKEN_FLOAT64;
+        inst->result.value_type =
+            lhs.value_type == TOKEN_FLOAT32 && rhs.value_type == TOKEN_FLOAT32 ? TOKEN_FLOAT32 : TOKEN_FLOAT64;
         result = inst->result;
     }
     return result;
@@ -884,8 +885,12 @@ void KrtIrReturn(KrtIRBuilder* builder, KrtIRValue value) {
         return;
     }
 
-    if (builder->current_function && KrtTokenIntegerBits(builder->current_function->return_type)) {
-        value = KrtIrCast(builder, value, builder->current_function->return_type);
+    if (builder->current_function) {
+        KrtTokenType type = builder->current_function->return_type;
+        if (KrtTokenIntegerBits(type) ||
+            ((type == TOKEN_FLOAT32 || type == TOKEN_FLOAT64) && type != value.value_type)) {
+            value = KrtIrCast(builder, value, type);
+        }
     }
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_RETURN);
     if (inst) {
@@ -1261,10 +1266,7 @@ KrtIRGlobal* KrtIrModuleAddGlobal(KrtIRBuilder* builder, const char* name, KrtTo
     return &builder->module->globals[idx];
 }
 
-void KrtIrVarTypePush(KrtIRBuilder* builder, const char* name, int token, int is_array) {
-    if (!builder || !name) {
-        return;
-    }
+static struct KrtIrVarType* ir_add_binding(KrtIRBuilder* builder, const char* name, int token, int is_array) {
     if (builder->var_type_count >= builder->var_type_capacity) {
         builder->var_type_capacity = builder->var_type_capacity ? builder->var_type_capacity * 2 : 16;
         builder->var_types = (struct KrtIrVarType*)KRT_REALLOC(builder->var_types, builder->var_type_capacity *
@@ -1275,6 +1277,25 @@ void KrtIrVarTypePush(KrtIRBuilder* builder, const char* name, int token, int is
     v->token = token;
     v->is_array = is_array;
     v->unmanaged = 0;
+    return v;
+}
+
+void KrtIrVarTypeBindGlobal(KrtIRBuilder* builder, const char* name, const KrtIRGlobal* global, int token,
+                            int is_array) {
+    if (!builder || !name || !global) {
+        return;
+    }
+    int unmanaged = is_array && KrtIrVarTypeIsUnmanaged(builder, global->name);
+    struct KrtIrVarType* v = ir_add_binding(builder, name, token, is_array);
+    v->ir_name = global->name;
+    v->unmanaged = unmanaged;
+}
+
+void KrtIrVarTypePush(KrtIRBuilder* builder, const char* name, int token, int is_array) {
+    if (!builder || !name) {
+        return;
+    }
+    struct KrtIrVarType* v = ir_add_binding(builder, name, token, is_array);
     int collisions = 0;
     if (builder->current_function && builder->extensions) {
         /* Scope exit removes visible bindings, but their IR storage remains in
@@ -1298,7 +1319,9 @@ void KrtIrVarTypePush(KrtIRBuilder* builder, const char* name, int token, int is
                 KRT_COMPILE_ERROR("Unable to allocate IR declaration history");
             }
             history->name = key;
-            history->current_version = 0;
+            /* Native backends resolve a bare global name to module storage.
+             * The first local shadowing it already needs a distinct slot. */
+            history->current_version = KrtIrModuleFindGlobal(builder->module, name) ? 1 : 0;
             history->next = table->buckets[bucket];
             table->buckets[bucket] = history;
         }
@@ -1415,6 +1438,26 @@ void KrtIrModuleSetGlobalNumberInitializer(KrtIRGlobal* global, double value) {
     }
     global->has_initializer = 1;
     global->init_number = value;
+}
+
+KrtUInt128 KrtIrGlobalInitialBits(const KrtIRGlobal* global) {
+    if (!global->has_initializer) {
+        return 0;
+    }
+    if (global->is_integer_initializer) {
+        return KrtIntegerNormalize(global->init_integer, KrtTokenIntegerBits(global->type),
+                                   KrtTokenIsUnsigned(global->type));
+    }
+    /* Preserve signed zeros, infinities and NaNs without ever converting
+     * their floating values to host integers. */
+    KrtUInt128 bits = 0;
+    if (global->type == TOKEN_FLOAT32) {
+        float narrowed = (float)global->init_number;
+        memcpy(&bits, &narrowed, sizeof(narrowed));
+    } else {
+        memcpy(&bits, &global->init_number, sizeof(double));
+    }
+    return bits;
 }
 
 void KrtIrPushLoopContext(KrtIRBuilder* builder, KrtIRBasicBlock* continue_block, KrtIRBasicBlock* break_block) {
@@ -1693,12 +1736,19 @@ static const char* ir_opcode_names[] = {"load",
                                         "fsub",
                                         "fmul",
                                         "fdiv",
+                                        "fmod",
                                         "feq",
                                         "fne",
                                         "flt",
                                         "fle",
                                         "fgt",
-                                        "fge"};
+                                        "fge",
+                                        "address_of",
+                                        "stackalloc",
+                                        "call_indirect"};
+
+_Static_assert(sizeof(ir_opcode_names) / sizeof(ir_opcode_names[0]) == KRT_IR_OPCODE_COUNT,
+               "IR opcode name table is incomplete");
 
 static void print_value(FILE* out, KrtIRValue* val) {
     if (!val) {
@@ -1776,7 +1826,7 @@ void KrtIrPrint(KrtIRModule* module, FILE* output) {
                     continue;
                 }
 
-                if (inst->opcode >= 0 && inst->opcode <= KRT_IR_NOP) {
+                if ((size_t)inst->opcode < KRT_IR_OPCODE_COUNT) {
                     fprintf(out, "    ");
                     print_value(out, &inst->result);
                     fprintf(out, " = %s", ir_opcode_names[inst->opcode]);

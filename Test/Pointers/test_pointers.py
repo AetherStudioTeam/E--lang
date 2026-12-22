@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPILER = Path(os.environ.get('KRTC', ROOT / 'Re.KrtC/build/KrtC')).resolve()
@@ -35,6 +36,11 @@ class Pointers(unittest.TestCase):
 
     def test_requested_example(self):
         self.run_source(Path(__file__).with_name('test_unsafe_pointers.krt').read_text())
+
+    def test_debug_trace_for_zero_parameter_function(self):
+        with patch.dict(os.environ, KRT_DEBUG_FN="1"):
+            self.run_body('let f:fn()->int=&answer; if (f()!=42) {return 1;}',
+                          'int answer() {return 42;}')
 
     def test_all_integer_widths_and_aliases(self):
         for bits in range(2, 129, 2):

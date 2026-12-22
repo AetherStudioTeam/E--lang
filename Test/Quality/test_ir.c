@@ -207,7 +207,28 @@ static void check_invalid_pointer_builders(void) {
     assert(KrtMemoryGetBlockCount() == baseline);
 }
 
+static void check_ir_type_ranges(void) {
+    KrtIRInst inst = {0};
+    for (int op = KRT_IR_LOAD; op < KRT_IR_OPCODE_COUNT; op++) {
+        inst.opcode = (KrtIROpcode)op;
+        assert(KrtIrInstIsValid(&inst));
+        KRT_IR_ASSERT_VALID_INST(&inst);
+    }
+    inst.opcode = KRT_IR_OPCODE_COUNT;
+    assert(!KrtIrInstIsValid(&inst));
+
+    KrtIRValue value = {0};
+    for (int type = KRT_IR_VALUE_VOID; type < KRT_IR_VALUE_COUNT; type++) {
+        value.type = (KrtIRValueType)type;
+        assert(KrtIrValueIsValid(&value));
+        KRT_IR_ASSERT_VALID_VALUE(value);
+    }
+    value.type = KRT_IR_VALUE_COUNT;
+    assert(!KrtIrValueIsValid(&value));
+}
+
 int main(void) {
+    check_ir_type_ranges();
     check_invalid_pointer_builders();
     size_t baseline = KrtMemoryGetBlockCount();
     for (int pass = 0; pass < 20; pass++) {

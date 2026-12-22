@@ -8,6 +8,24 @@ class MemoryTests(LibraryTestCase):
     def run_body(self, body):
         self.run_source("using System.Memory;\nint main() { unsafe(using krt.mem;) {\n" + body + "\nreturn 0;\n} }\n")
 
+    def test_resource_limit_syscalls_with_constant_and_dynamic_numbers(self):
+        self.run_source('''
+int64 ReadLimit(int64 number, int64 address) {
+    unsafe(using krt.mem;) { return Sys.syscall(number, 7, address, 0, 0, 0, 0); }
+}
+int main() {
+    unsafe(using krt.mem;) {
+        int64* limits = stackalloc int64[2];
+        if (ReadLimit(97, (int64)limits) != 0) return 1;
+        int64 current = limits[0];
+        if (Sys.syscall(160, 7, (int64)limits, 0, 0, 0, 0) != 0) return 2;
+        limits[0] = -1;
+        if (Sys.syscall(97, 7, (int64)limits, 0, 0, 0, 0) != 0 || limits[0] != current) return 3;
+    }
+    return 0;
+}
+''')
+
     def test_allocate_zeroes_storage_and_rejects_invalid_sizes(self):
         self.run_body('''
             if (Memory.Allocate(0) != null || Memory.Allocate(-1) != null) { return 1; }

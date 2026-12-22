@@ -225,6 +225,7 @@ static void expansion_substitute_type(TypeSubstitution* mapping, KrtSourceType* 
         }
         actual.pointer_depth += type->pointer_depth;
         actual.is_ref = type->is_ref;
+        actual.is_array_parameter = type->is_array_parameter;
         *type = actual;
         return;
     }

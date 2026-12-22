@@ -277,40 +277,28 @@ static Token lexer_read_number(Lexer* lexer) {
         while (lexer->source[lexer->position] == '0' || lexer->source[lexer->position] == '1') {
             lexer_advance(lexer);
         }
-    } else if (lexer->source[lexer->position] == '0' && accelerator_is_digit(lexer->source[lexer->position + 1]) &&
-               lexer->source[lexer->position + 1] != '.' && lexer->source[lexer->position + 1] != 'e' &&
-               lexer->source[lexer->position + 1] != 'E') {
-        while (accelerator_is_octal_digit(lexer->source[lexer->position])) {
-            lexer_advance(lexer);
-        }
     } else {
+        /* Unprefixed digits are decimal, including the fractional part of .08.
+         * A trailing f in a hexadecimal literal is a digit, never a suffix. */
         while (accelerator_is_digit(lexer->source[lexer->position])) {
             lexer_advance(lexer);
         }
-    }
-
-    if (lexer->source[lexer->position] == '.') {
-        bool is_float_already = false;
-        for (int i = start; i < lexer->position; i++) {
-            if (lexer->source[i] == '.') {
-                is_float_already = true;
-                break;
-            }
-        }
-        if (!is_float_already) {
+        if (lexer->source[lexer->position] == '.') {
             lexer_advance(lexer);
             while (accelerator_is_digit(lexer->source[lexer->position])) {
                 lexer_advance(lexer);
             }
         }
-    }
-
-    if (lexer->source[lexer->position] == 'e' || lexer->source[lexer->position] == 'E') {
-        lexer_advance(lexer);
-        if (lexer->source[lexer->position] == '+' || lexer->source[lexer->position] == '-') {
+        if (lexer->source[lexer->position] == 'e' || lexer->source[lexer->position] == 'E') {
             lexer_advance(lexer);
+            if (lexer->source[lexer->position] == '+' || lexer->source[lexer->position] == '-') {
+                lexer_advance(lexer);
+            }
+            while (accelerator_is_digit(lexer->source[lexer->position])) {
+                lexer_advance(lexer);
+            }
         }
-        while (accelerator_is_digit(lexer->source[lexer->position])) {
+        if (lexer->source[lexer->position] == 'f' || lexer->source[lexer->position] == 'F') {
             lexer_advance(lexer);
         }
     }

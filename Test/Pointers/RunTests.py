@@ -36,8 +36,8 @@ def main():
         if executable == compiler:
             command = [command[0], *args.compiler_flag, *command[1:]]
             # Project builds and explicit backend checks retain their own targets.
-            if arm64_runner and 'output' in command and 'target' not in command:
-                index = command.index('output')
+            index = next((i for i, flag in enumerate(command[:-1]) if flag in ('output', '-o', '--output')), None)
+            if arm64_runner and index is not None and not {'target', '--target', 'build'}.intersection(command):
                 binary = (cwd / command[index + 1]).resolve()
                 arm64_programs.update((binary, Path(str(binary) + '.exe')))
                 command[index:index] = ['target', 'arm64']

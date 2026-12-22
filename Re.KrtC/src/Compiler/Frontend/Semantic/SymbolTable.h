@@ -25,6 +25,7 @@ typedef struct SymbolEntry {
     SymbolState state;
     int is_const;          /* set for `const` declarations; assignment is rejected */
     long const_array_size; /* >=0 when the array length is a known constant */
+    int tuple_arity;       /* zero when the tuple size is unknown */
     int is_initialized;    /* locals: whether a value has been assigned yet */
     int was_read;          /* locals: whether the name has been read */
     KrtTokenType access;   /* TOKEN_PUBLIC / TOKEN_PRIVATE / TOKEN_PROTECTED */

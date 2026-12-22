@@ -1,7 +1,7 @@
 static bool semantic_expression_impl(SemanticAnalyzer* analyzer, ASTNode* expr);
 
 static bool source_type_equal(KrtSourceType a, KrtSourceType b) {
-    if (a.is_ref != b.is_ref) {
+    if (a.is_ref != b.is_ref || a.is_array_parameter != b.is_array_parameter) {
         return false;
     }
     if (a.token == TOKEN_IDENTIFIER && b.token == TOKEN_IDENTIFIER && a.type_name && b.type_name &&
@@ -135,7 +135,8 @@ static bool pointer_assignable(SemanticAnalyzer* analyzer, ASTNode* node, KrtSou
         fprintf(stderr, "[fn] target tok=%d pc=%d | value tok=%d pc=%d\n", (int)target.token,
                 target.function ? target.function->parameter_count : -1, (int)value.token,
                 value.function ? value.function->parameter_count : -1);
-        if (target.function && value.function) {
+        if (target.function && value.function && target.function->parameter_count > 0 &&
+            value.function->parameter_count > 0 && target.function->parameters && value.function->parameters) {
             fprintf(stderr, "[fn]  tgt ret=%d val ret=%d; tgt p0=%d val p0=%d\n", (int)target.function->result.token,
                     (int)value.function->result.token, (int)target.function->parameters[0].token,
                     (int)value.function->parameters[0].token);
@@ -151,15 +152,81 @@ static bool pointer_assignable(SemanticAnalyzer* analyzer, ASTNode* node, KrtSou
     return pointer_error(analyzer, node, "Incompatible pointer or function pointer types; use an explicit cast");
 }
 
+/* Existing arrays share their storage. Only a literal can convert its elements
+ * while allocating a new array with the destination stride. */
+static bool semantic_check_storage_value(SemanticAnalyzer* analyzer, ASTNode* value, KrtSourceType target, bool array) {
+    if (KrtSourceIsPointer(target) || target.token == TOKEN_AUTO) {
+        return true;
+    }
+    if (!array) {
+        bool numeric = KrtTokenIntegerBits(target.token) || target.token == TOKEN_FLOAT32 ||
+                       target.token == TOKEN_FLOAT64 || target.token == TOKEN_BOOL || target.token == TOKEN_CHAR;
+        return !numeric || !semantic_is_array_value(analyzer, value) ||
+               pointer_error(analyzer, value, "Cannot assign an array to a scalar");
+    }
+    if (value->type == AST_TERNARY_OPERATION) {
+        return semantic_check_storage_value(analyzer, value->data.ternary_op.true_value, target, true) &&
+               semantic_check_storage_value(analyzer, value->data.ternary_op.false_value, target, true);
+    }
+    if (value->type == AST_ARRAY_LITERAL && !KrtSourceIsPointer(value->resolved_type)) {
+        target.is_array_parameter = false;
+        for (int i = 0; i < value->data.array_literal.element_count; i++) {
+            ASTNode* element = value->data.array_literal.elements[i];
+            /* Integer array elements follow store-time narrowing rules. */
+            if (!semantic_check_storage_value(analyzer, element, target, false) ||
+                !pointer_assignable(analyzer, element, target, element->resolved_type)) {
+                return false;
+            }
+        }
+        value->resolved_type = target;
+        return true;
+    }
+    KrtTokenType source = semantic_array_element_type(analyzer, value);
+    if (source != TOKEN_EOF) {
+        return source == target.token ||
+               pointer_error(analyzer, value, "Array element type must match the declared type");
+    }
+    if (value->type == AST_NULL || KrtSourceIsPointer(value->resolved_type)) {
+        return true;
+    }
+    return pointer_error(analyzer, value, "Array assignment requires an array value");
+}
+
+static bool semantic_check_rebinding(SemanticAnalyzer* analyzer, SymbolEntry* symbol, ASTNode* value) {
+    symbol->tuple_arity = 0;
+    if (symbol->is_array) {
+        /* A reassignment may be conditional. Only runtime length is reliable afterwards. */
+        symbol->const_array_size = -1;
+    }
+    return semantic_check_storage_value(analyzer, value, symbol->source_type, symbol->is_array) &&
+           pointer_assignable(analyzer, value, symbol->source_type, value->resolved_type);
+}
+
+static bool semantic_check_assignment_value(SemanticAnalyzer* analyzer, ASTNode* left, ASTNode* right) {
+    if (left->type == AST_IDENTIFIER) {
+        SymbolEntry* symbol = symbol_table_lookup_scope_chain(analyzer->symbol_table, left->data.identifier_name);
+        if (symbol) {
+            return semantic_check_rebinding(analyzer, symbol, right);
+        }
+    }
+    bool array = semantic_array_element_type(analyzer, left) != TOKEN_EOF;
+    return semantic_check_storage_value(analyzer, right, left->resolved_type, array) &&
+           pointer_assignable(analyzer, right, left->resolved_type, right->resolved_type);
+}
+
 static bool call_argument_assignable(SemanticAnalyzer* analyzer, ASTNode* arg, KrtSourceType parameter) {
     if (!parameter.is_ref) {
         if (arg->is_ref_argument) {
             return pointer_error(analyzer, arg, "ref argument supplied to a value parameter");
         }
+        if (!semantic_check_storage_value(analyzer, arg, parameter, parameter.is_array_parameter)) {
+            return false;
+        }
         return pointer_assignable(analyzer, arg, parameter, arg->resolved_type);
     }
     parameter.is_ref = false;
-    if ((arg->type != AST_IDENTIFIER && arg->type != AST_ARRAY_ACCESS && arg->type != AST_POINTER_DEREFERENCE) ||
+    if ((arg->type != AST_IDENTIFIER && arg->type != AST_ARRAY_ACCESS && arg->type != AST_POINTER_DEREFERENCE &&
+         arg->type != AST_MEMBER_ACCESS) ||
         arg->is_function_reference) {
         return pointer_error(analyzer, arg, "ref argument requires a writable variable or memory lvalue");
     }
@@ -168,9 +235,11 @@ static bool call_argument_assignable(SemanticAnalyzer* analyzer, ASTNode* arg, K
         if (!symbol || symbol->is_array) {
             return pointer_error(analyzer, arg, "ref requires a scalar slot; pass an array element instead");
         }
-        if (!semantic_check_assignable(analyzer, arg, arg->data.identifier_name, symbol)) {
-            return false;
-        }
+    } else if (arg->type == AST_MEMBER_ACCESS && arg->data.member_access.resolved_is_array) {
+        return pointer_error(analyzer, arg, "ref requires a scalar slot; pass an array element instead");
+    }
+    if (!semantic_check_write_target(analyzer, arg)) {
+        return false;
     }
     if (!source_type_equal(parameter, arg->resolved_type)) {
         return pointer_error(analyzer, arg, "ref argument type must match exactly, including pointer nullability");
@@ -466,6 +535,15 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
             expr->resolved_type.pointer_depth++;
             expr->resolved_type.pointee_nullable = (element.pointee_nullable << 1) | element.nullable;
             expr->resolved_type.nullable = false;
+        } else if (expr->data.array_literal.element_count > 0) {
+            /* Infer the common type here so conditional expressions and
+             * inferred declarations see the same array element width. */
+            element = expr->data.array_literal.elements[0]->resolved_type;
+            for (int i = 1; i < expr->data.array_literal.element_count; ++i) {
+                KrtTokenType next = expr->data.array_literal.elements[i]->resolved_type.token;
+                element.token = semantic_ternary_result_type(element.token, next);
+            }
+            expr->resolved_type = element;
         }
         break;
     }
@@ -568,9 +646,17 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
                                          NULL);
         }
         break;
-    case AST_UNARY_OPERATION:
-        if (expr->data.unary_op.operator== TOKEN_INCREMENT || expr->data.unary_op.operator== TOKEN_DECREMENT) {
-            ASTNode* target = expr->data.unary_op.operand;
+    case AST_UNARY_OPERATION: {
+        KrtTokenType op = expr->data.unary_op.operator;
+        ASTNode* target = expr->data.unary_op.operand;
+        KrtTokenType type = target->resolved_type.token;
+        if ((op == TOKEN_MINUS || op == TOKEN_PLUS || op == TOKEN_TILDE) && semantic_is_array_value(analyzer, target)) {
+            return pointer_error(analyzer, expr, "Unary operator requires a scalar or array element");
+        }
+        if (op == TOKEN_TILDE && (type == TOKEN_FLOAT32 || type == TOKEN_FLOAT64)) {
+            return pointer_error(analyzer, expr, "Bitwise complement requires an integer operand");
+        }
+        if (op == TOKEN_INCREMENT || op == TOKEN_DECREMENT) {
             if (target->type != AST_IDENTIFIER && target->type != AST_ARRAY_ACCESS &&
                 target->type != AST_POINTER_DEREFERENCE && target->type != AST_MEMBER_ACCESS) {
                 return pointer_error(analyzer, expr, "Increment/decrement requires a variable or memory lvalue");
@@ -581,28 +667,34 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
             if (!semantic_check_write_target(analyzer, target)) {
                 return false;
             }
-            KrtTokenType type = target->resolved_type.token;
             if (semantic_array_element_type(analyzer, target) != TOKEN_EOF ||
                 (!KrtSourceIsPointer(target->resolved_type) && !KrtTokenIntegerBits(type) && type != TOKEN_FLOAT32 &&
                  type != TOKEN_FLOAT64 && type != TOKEN_CHAR)) {
                 return pointer_error(analyzer, expr, "Increment/decrement requires a numeric or pointer lvalue");
             }
         }
-        if (KrtSourceIsPointer(expr->data.unary_op.operand->resolved_type)) {
-            expr->resolved_type = expr->data.unary_op.operand->resolved_type;
+        if (KrtSourceIsPointer(target->resolved_type)) {
+            expr->resolved_type = target->resolved_type;
             KrtSourceType element;
-            KrtTokenType op = expr->data.unary_op.operator;
             if (op != TOKEN_INCREMENT && op != TOKEN_DECREMENT) {
                 return pointer_error(analyzer, expr, "Invalid unary pointer operator");
             }
             return pointer_pointee(analyzer, expr, expr->resolved_type, &element);
         }
         break;
+    }
     case AST_BINARY_OPERATION: {
         KrtSourceType a = expr->data.binary_op.left->resolved_type, b = expr->data.binary_op.right->resolved_type;
         bool ap = KrtSourceIsPointer(a), bp = KrtSourceIsPointer(b);
         KrtTokenType op = expr->data.binary_op.operator;
         if (!ap && !bp) {
+            if ((op == TOKEN_BITWISE_AND || op == TOKEN_BITWISE_OR || op == TOKEN_PIPE || op == TOKEN_BITWISE_XOR ||
+                 op == TOKEN_LSHIFT || op == TOKEN_RSHIFT) &&
+                (a.token == TOKEN_FLOAT32 || a.token == TOKEN_FLOAT64 || b.token == TOKEN_FLOAT32 ||
+                 b.token == TOKEN_FLOAT64 || semantic_is_array_value(analyzer, expr->data.binary_op.left) ||
+                 semantic_is_array_value(analyzer, expr->data.binary_op.right))) {
+                return pointer_error(analyzer, expr, "Bitwise operations require integer operands");
+            }
             /* Comparing class references produces bool, not the left named
              * type. Preserve that result before assignment compatibility. */
             bool class_operand =

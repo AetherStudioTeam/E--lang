@@ -750,6 +750,21 @@ static void emit_branch_targets(KROCodegenContext* ctx, uint8_t condition) {
     }
 }
 
+/* FPREM uses a quotient rounded toward zero. For a large exponent gap,
+ * repeat while C2 is set. Both x87 stack entries are popped on exit. */
+static void emit_float_remainder(KROCodegenContext* ctx, KrtIRInst* inst) {
+    emit_load_value_to_reg(ctx, &inst->operands[0], KRT_REG_RAX);
+    emit_load_value_to_reg(ctx, &inst->operands[1], KRT_REG_RCX);
+    emit_bytes(ctx, (const uint8_t*)"\x50\x51", 2);             /* push rax, push rcx */
+    emit_bytes(ctx, (const uint8_t*)"\xDD\x04\x24", 3);         /* fld qword [rsp] */
+    emit_bytes(ctx, (const uint8_t*)"\xDD\x44\x24\x08", 4);     /* fld qword [rsp+8] */
+    emit_bytes(ctx, (const uint8_t*)"\xD9\xF8\xDF\xE0", 4);     /* fprem, fnstsw ax */
+    emit_bytes(ctx, (const uint8_t*)"\xF6\xC4\x04\x75\xF7", 5); /* test ah,4, jnz fprem */
+    emit_bytes(ctx, (const uint8_t*)"\xDD\x5C\x24\x08", 4);     /* fstp qword [rsp+8] */
+    emit_bytes(ctx, (const uint8_t*)"\xDD\xD8\x59\x58", 4);     /* fstp st(0), pop rcx, pop rax */
+    emit_store_temp_result(ctx, inst, KRT_REG_RAX);
+}
+
 static void generate_instruction(KROCodegenContext* ctx, KrtIRInst* inst) {
     if (!ctx || !inst) {
         return;
@@ -796,6 +811,11 @@ static void generate_instruction(KROCodegenContext* ctx, KrtIRInst* inst) {
     /* ---- SSE2 双精度浮点(C24) ----
          * 桥接策略: 操作数经既有机制装入 GP 寄存器, movq 进 xmm0/xmm1,
          * 标量双精度运算后 movq 回 RAX 写结果槽 —— 无需完整 SSE 分配器 */
+    case KRT_IR_FMOD:
+        if (inst->operand_count >= 2) {
+            emit_float_remainder(ctx, inst);
+        }
+        break;
     case KRT_IR_FADD:
     case KRT_IR_FSUB:
     case KRT_IR_FMUL:
@@ -807,21 +827,20 @@ static void generate_instruction(KROCodegenContext* ctx, KrtIRInst* inst) {
         emit_load_value_to_reg(ctx, &inst->operands[1], KRT_REG_RCX);
         emit_bytes(ctx, (const uint8_t*)"\x66\x48\x0F\x6E\xC0", 5); /* movq xmm0,rax */
         emit_bytes(ctx, (const uint8_t*)"\x66\x48\x0F\x6E\xC9", 5); /* movq xmm1,rcx */
-        switch (inst->opcode) {
-        case KRT_IR_FADD:
-            emit_bytes(ctx, (const uint8_t*)"\xF2\x0F\x58\xC1", 4);
-            break; /* addsd */
-        case KRT_IR_FSUB:
-            emit_bytes(ctx, (const uint8_t*)"\xF2\x0F\x5C\xC1", 4);
-            break; /* subsd */
-        case KRT_IR_FMUL:
-            emit_bytes(ctx, (const uint8_t*)"\xF2\x0F\x59\xC1", 4);
-            break; /* mulsd */
-        case KRT_IR_FDIV:
-            emit_bytes(ctx, (const uint8_t*)"\xF2\x0F\x5E\xC1", 4);
-            break; /* divsd */
-        default:
-            break;
+        /* Keep the expression carrier in binary64, but perform a float32
+         * operation at its declared precision before the next expression. */
+        bool single = inst->result.value_type == TOKEN_FLOAT32;
+        if (single) {
+            emit_bytes(ctx, (const uint8_t*)"\xF2\x0F\x5A\xC0", 4); /* cvtsd2ss xmm0,xmm0 */
+            emit_bytes(ctx, (const uint8_t*)"\xF2\x0F\x5A\xC9", 4); /* cvtsd2ss xmm1,xmm1 */
+        }
+        static const uint8_t opcodes[] = {0x58, 0x5C, 0x59, 0x5E}; /* add, sub, mul, div */
+        emit_byte(ctx, single ? 0xF3 : 0xF2);
+        emit_byte(ctx, 0x0F);
+        emit_byte(ctx, opcodes[inst->opcode - KRT_IR_FADD]);
+        emit_byte(ctx, 0xC1);
+        if (single) {
+            emit_bytes(ctx, (const uint8_t*)"\xF3\x0F\x5A\xC0", 4); /* cvtss2sd xmm0,xmm0 */
         }
         emit_bytes(ctx, (const uint8_t*)"\x66\x48\x0F\x7E\xC0", 5); /* movq rax,xmm0 */
         emit_store_temp_result(ctx, inst, KRT_REG_RAX);
@@ -1505,18 +1524,7 @@ static bool generate_data_section(KROCodegenContext* ctx, KrtIRModule* module) {
 
         uint32_t data_offset = kro_get_data_offset(ctx->writer);
 
-        KrtUInt128 init_value = global->is_integer_initializer
-                                    ? global->init_integer
-                                    : (global->has_initializer ? (KrtUInt128)(int64_t)global->init_number : 0);
-        init_value =
-            KrtIntegerNormalize(init_value, KrtTokenIntegerBits(global->type), KrtTokenIsUnsigned(global->type));
-        if (global->type == TOKEN_FLOAT32) {
-            float value = (float)global->init_number;
-            init_value = 0;
-            memcpy(&init_value, &value, sizeof(value));
-        } else if (global->type == TOKEN_FLOAT64) {
-            memcpy(&init_value, &global->init_number, sizeof(double));
-        }
+        KrtUInt128 init_value = KrtIrGlobalInitialBits(global);
         kro_write_data(ctx->writer, &init_value, KrtTokenIntegerBits(global->type) > 64 ? 16 : 8);
 
         kro_add_symbol(ctx->writer, global->name, KRO_SYM_OBJECT, KRO_BIND_GLOBAL, KRO_SEC_DATA, data_offset);

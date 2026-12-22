@@ -173,18 +173,20 @@ static void emit_normalize(Arm64Context* ctx, KrtTokenType type, int reg) {
  * entry are passed through unchanged.
  */
 static const uint32_t g_syscall_map[][2] = {
-    {0, 63},   /* read */
-    {1, 64},   /* write */
-    {3, 57},   /* close */
-    {5, 80},   /* fstat */
-    {8, 62},   /* lseek */
-    {9, 222},  /* mmap */
-    {10, 226}, /* mprotect */
-    {11, 215}, /* munmap */
-    {12, 214}, /* brk */
-    {16, 29},  /* ioctl */
-    {60, 93},  /* exit */
-    {231, 94}, /* exit_group */
+    {0, 63},    /* read */
+    {1, 64},    /* write */
+    {3, 57},    /* close */
+    {5, 80},    /* fstat */
+    {8, 62},    /* lseek */
+    {9, 222},   /* mmap */
+    {10, 226},  /* mprotect */
+    {11, 215},  /* munmap */
+    {12, 214},  /* brk */
+    {16, 29},   /* ioctl */
+    {60, 93},   /* exit */
+    {97, 163},  /* getrlimit */
+    {160, 164}, /* setrlimit */
+    {231, 94},  /* exit_group */
 };
 
 #define SYSCALL_MAP_COUNT (sizeof(g_syscall_map) / sizeof(g_syscall_map[0]))
@@ -809,42 +811,11 @@ static void emit_truth_value(Arm64Context* ctx, KrtIRValue* value) {
         emit_word(ctx, 0xAA010000u); /* orr x0, x0, x1 */
     } else {
         emit_load_value(ctx, value, 0);
-    }
-}
-
-static void emit_conversion(Arm64Context* ctx, KrtIRInst* inst) {
-    KrtIRValue* src = &inst->operands[0];
-    KrtTokenType type = inst->result.value_type;
-    bool from_float = is_float_type(src->value_type);
-    bool to_float = is_float_type(type);
-    if (from_float) {
-        emit_load_float(ctx, src, 0);
-        if (to_float) {
-            if (src->value_type != type) {
-                emit_word(ctx, value_is_float64(src) ? 0x1E624000u : 0x1E22C000u); /* fcvt */
-            }
-            emit_store_float_result(ctx, inst, 0);
-            return;
+        if (is_float_type(value->value_type)) {
+            /* Discard only the sign bit. Both signed zeros are false. */
+            emit_word(ctx, value_is_float64(value) ? 0xD37FF800u : 0x531F7800u); /* lsl x0/w0, x0/w0, #1 */
         }
-        uint32_t op = value_is_float64(src) ? 0x9E780000u : 0x9E380000u; /* fcvtzs */
-        emit_word(ctx, op | (KrtTokenIsUnsigned(type) ? (1u << 16) : 0u));
-        if (value_is_wide(&inst->result)) {
-            emit_word(ctx, KrtTokenIsUnsigned(type) ? 0xAA1F03E1u : 0x937FFC01u); /* mov x1, xzr / asr x1, x0, #63 */
-        }
-    } else if (to_float && inst->opcode == KRT_IR_CAST) {
-        emit_load_value(ctx, src, 0);
-        uint32_t op = type == TOKEN_FLOAT64 ? 0x9E620000u : 0x9E220000u; /* scvtf */
-        emit_word(ctx, op | (KrtTokenIsUnsigned(src->value_type) ? (1u << 16) : 0u));
-        emit_store_float_result(ctx, inst, 0);
-        return;
-    } else if (type == TOKEN_BOOL) {
-        emit_truth_value(ctx, src);
-        emit_word(ctx, 0xF100001Fu); /* cmp x0, #0 */
-        emit_word(ctx, 0x9A9F07E0u); /* cset x0, ne */
-    } else {
-        emit_load_as(ctx, src, 0, type);
     }
-    emit_store_result(ctx, inst, 0);
 }
 
 /* Conditionally negate a pair using a mask of zero or minus one. */
@@ -853,6 +824,101 @@ static void emit_apply_sign(Arm64Context* ctx, int reg, int mask) {
     emit_binary_reg(ctx, 0xCA000000u, reg + 1, reg + 1, mask); /* eor */
     emit_binary_reg(ctx, 0xEB000000u, reg, reg, mask);         /* subs */
     emit_binary_reg(ctx, 0xDA000000u, reg + 1, reg + 1, mask); /* sbc */
+}
+
+static void emit_wide_to_float(Arm64Context* ctx, KrtIRValue* src, bool is64) {
+    emit_load_pair(ctx, src, 0);
+    bool signed_value = !KrtTokenIsUnsigned(src->value_type);
+    if (signed_value) {
+        emit_word(ctx, 0x937FFC29u); /* asr x9, x1, #63 */
+        emit_apply_sign(ctx, 0, 9);
+    }
+
+    /* Shift the magnitude right by the bit length of its high word. Keep a
+     * sticky bit for discarded digits so UCVTF rounds to nearest/even once.
+     * Variable shifts mask the count, so 0 and 64 need separate handling. */
+    emit_word(ctx, 0xDAC01022u); /* clz x2, x1 */
+    emit_load_imm(ctx, 3, 64, true);
+    emit_word(ctx, 0xCB020063u);                      /* sub x3, x3, x2 */
+    emit_word(ctx, 0x9AC22004u);                      /* lsl x4, x0, x2 */
+    emit_word(ctx, 0xF100007Fu);                      /* cmp x3, #0 */
+    emit_word(ctx, 0xFA401884u);                      /* ccmp x4, #0, #4, ne */
+    emit_word(ctx, 0x9A9F07E4u);                      /* cset x4, ne */
+    emit_word(ctx, 0x9AC32400u);                      /* lsr x0, x0, x3 */
+    emit_word(ctx, 0xF100005Fu);                      /* cmp x2, #0 */
+    emit_word(ctx, 0x9A8003E0u);                      /* csel x0, xzr, x0, eq */
+    emit_word(ctx, 0x9AC22021u);                      /* lsl x1, x1, x2 */
+    emit_word(ctx, 0xAA010000u);                      /* orr x0, x0, x1 */
+    emit_word(ctx, 0xAA040000u);                      /* orr x0, x0, x4 */
+    emit_word(ctx, is64 ? 0x9E630000u : 0x9E230000u); /* ucvtf d0/s0, x0 */
+    emit_fp_to_gp(ctx, 0, 0, is64);
+    /* The conversion has already rounded. Restore the exponent and sign. */
+    emit_word(ctx, is64 ? 0x8B03D000u : 0x0B035C00u); /* add x0, x0, x3, lsl #52 (s: #23) */
+    if (signed_value) {
+        emit_word(ctx, is64 ? 0xAA09FC00u : 0x2A097C00u); /* orr x0, x0, x9, lsl #63 (s: #31) */
+    }
+}
+
+static void emit_float_to_wide(Arm64Context* ctx, bool is64) {
+    if (!is64) {
+        emit_word(ctx, 0x1E22C000u); /* fcvt d0, s0 */
+    }
+    emit_fp_to_gp(ctx, 0, 0, true);
+    emit_word(ctx, 0x937FFC09u); /* asr x9, x0, #63 */
+    /* Left-align the 53-bit significand in x1:x0, then truncate by shifting
+     * right by 127 - (exponent - 1023). Like the x86 backend, return zero
+     * for magnitudes below 1 or at least 2^128, including non-finite values. */
+    emit_word(ctx, 0xD374F802u); /* ubfx x2, x0, #52, #11 */
+    emit_load_imm(ctx, 3, 1150, true);
+    emit_word(ctx, 0xCB020062u); /* sub x2, x3, x2 */
+    emit_word(ctx, 0xD375D001u); /* lsl x1, x0, #11 */
+    emit_word(ctx, 0xB2410021u); /* orr x1, x1, #0x8000000000000000 */
+    emit_word(ctx, 0xCB0203E3u); /* neg x3, x2 */
+    emit_word(ctx, 0x9AC32024u); /* lsl x4, x1, x3 */
+    emit_word(ctx, 0xF100005Fu); /* cmp x2, #0 */
+    emit_word(ctx, 0x9A8403E4u); /* csel x4, xzr, x4, eq */
+    emit_word(ctx, 0x9AC22421u); /* lsr x1, x1, x2 */
+    emit_word(ctx, 0xF101005Fu); /* cmp x2, #64 */
+    emit_word(ctx, 0x9A842020u); /* csel x0, x1, x4, hs */
+    emit_word(ctx, 0x9A8123E1u); /* csel x1, xzr, x1, hs */
+    emit_word(ctx, 0xF102005Fu); /* cmp x2, #128 */
+    emit_word(ctx, 0x9A8023E0u); /* csel x0, xzr, x0, hs */
+    emit_apply_sign(ctx, 0, 9);
+}
+
+static void emit_conversion(Arm64Context* ctx, KrtIRInst* inst) {
+    KrtIRValue* src = &inst->operands[0];
+    KrtTokenType type = inst->result.value_type;
+    bool from_float = is_float_type(src->value_type);
+    bool to_float = is_float_type(type);
+    if (type == TOKEN_BOOL) {
+        emit_truth_value(ctx, src);
+        emit_word(ctx, 0xF100001Fu); /* cmp x0, #0 */
+        emit_word(ctx, 0x9A9F07E0u); /* cset x0, ne */
+    } else if (from_float) {
+        emit_load_float(ctx, src, 0);
+        if (to_float) {
+            if (src->value_type != type) {
+                emit_word(ctx, value_is_float64(src) ? 0x1E624000u : 0x1E22C000u); /* fcvt */
+            }
+            emit_store_float_result(ctx, inst, 0);
+            return;
+        }
+        /* FCVTZS saturates at 64 bits, losing low bits before narrowing. */
+        emit_float_to_wide(ctx, value_is_float64(src));
+        emit_normalize(ctx, type, 0);
+    } else if (to_float && value_is_wide(src)) {
+        emit_wide_to_float(ctx, src, type == TOKEN_FLOAT64);
+    } else if (to_float) {
+        emit_load_value(ctx, src, 0);
+        uint32_t op = type == TOKEN_FLOAT64 ? 0x9E620000u : 0x9E220000u; /* scvtf */
+        emit_word(ctx, op | (KrtTokenIsUnsigned(src->value_type) ? (1u << 16) : 0u));
+        emit_store_float_result(ctx, inst, 0);
+        return;
+    } else {
+        emit_load_as(ctx, src, 0, type);
+    }
+    emit_store_result(ctx, inst, 0);
 }
 
 static void emit_wide_division(Arm64Context* ctx, bool is_unsigned, bool remainder) {
@@ -1013,6 +1079,56 @@ static bool emit_float_operands(Arm64Context* ctx, KrtIRInst* inst) {
     return is64;
 }
 
+static void emit_float_remainder(Arm64Context* ctx, KrtIRInst* inst) {
+    if (!emit_float_operands(ctx, inst)) {
+        emit_word(ctx, 0x1E22C000u); /* fcvt d0, s0 */
+        emit_word(ctx, 0x1E22C021u); /* fcvt d1, s1 */
+    }
+    /* Reduce by powers of two of |y|, avoiding a rounded or overflowing
+     * quotient. Every subtraction is exact because d4 <= d2 < 2*d4.
+     * Branches are relative to this fixed sequence, from d0,d1 to d0. */
+    static const uint32_t code[] = {
+        0x1E60C002u, /* fabs d2, d0 */
+        0x1E60C023u, /* fabs d3, d1 */
+        0x1E632040u, /* fcmp d2, d3 */
+        0x54000384u, /* b.mi done (also finite x % infinite y) */
+        0x54000326u, /* b.vs invalid (NaN) */
+        0x1E602068u, /* fcmp d3, #0 */
+        0x540002E0u, /* b.eq invalid */
+        0x1E623844u, /* fsub d4, d2, d2 */
+        0x1E602088u, /* fcmp d4, #0 */
+        0x54000286u, /* b.vs invalid (infinite x) */
+        0x1E604064u, /* fmov d4, d3 */
+        0x1E6C1006u, /* fmov d6, #0.5 */
+        0x1E642885u, /* scale: fadd d5, d4, d4 */
+        0x1E6220A0u, /* fcmp d5, d2 */
+        0x5400006Cu, /* b.gt reduce */
+        0x1E6040A4u, /* fmov d4, d5 */
+        0x17FFFFFCu, /* b scale */
+        0x1E642040u, /* reduce: fcmp d2, d4 */
+        0x54000044u, /* b.mi less */
+        0x1E643842u, /* fsub d2, d2, d4 */
+        0x1E632080u, /* less: fcmp d4, d3 */
+        0x54000060u, /* b.eq sign */
+        0x1E660884u, /* fmul d4, d4, d6 */
+        0x17FFFFFAu, /* b reduce */
+        0x9E660000u, /* sign: fmov x0, d0 */
+        0x1E604040u, /* fmov d0, d2 */
+        0xB6F800A0u, /* tbz x0, #63, done */
+        0x1E614000u, /* fneg d0, d0 */
+        0x14000003u, /* b done */
+        0x9E6703E0u, /* invalid: fmov d0, xzr */
+        0x1E601800u, /* fdiv d0, d0, d0 */
+    };
+    for (size_t i = 0; i < sizeof(code) / sizeof(code[0]); ++i) {
+        emit_word(ctx, code[i]);
+    }
+    if (!value_is_float64(&inst->result)) {
+        emit_word(ctx, 0x1E624000u); /* fcvt s0, d0 */
+    }
+    emit_store_float_result(ctx, inst, 0);
+}
+
 static void emit_stackalloc(Arm64Context* ctx, KrtIRInst* inst) {
     /* Reject overflow before changing sp. Use the same trap as invalid x86 stack allocations. */
     if (value_is_wide(&inst->operands[0])) {
@@ -1086,6 +1202,11 @@ static void emit_function_body(Arm64Context* ctx, KrtIRFunction* func) {
             case KRT_IR_GE:
             case KRT_IR_NE:
                 emit_comparison(ctx, inst);
+                break;
+            case KRT_IR_FMOD:
+                if (inst->operand_count >= 2) {
+                    emit_float_remainder(ctx, inst);
+                }
                 break;
             case KRT_IR_FADD:
             case KRT_IR_FSUB:
@@ -1442,18 +1563,7 @@ bool KrtArm64Generate(FILE* output_file, const char* output_filename, KrtIRModul
         }
 
         uint32_t data_offset = kro_get_data_offset(ctx.writer);
-        KrtUInt128 init_value = global->is_integer_initializer
-                                    ? global->init_integer
-                                    : (global->has_initializer ? (KrtUInt128)(int64_t)global->init_number : 0);
-        init_value =
-            KrtIntegerNormalize(init_value, KrtTokenIntegerBits(global->type), KrtTokenIsUnsigned(global->type));
-        if (global->type == TOKEN_FLOAT32) {
-            float narrowed = (float)global->init_number;
-            init_value = 0;
-            memcpy(&init_value, &narrowed, sizeof(narrowed));
-        } else if (global->type == TOKEN_FLOAT64) {
-            memcpy(&init_value, &global->init_number, sizeof(double));
-        }
+        KrtUInt128 init_value = KrtIrGlobalInitialBits(global);
         kro_write_data(ctx.writer, &init_value, KrtTokenIntegerBits(global->type) > 64 ? 16 : 8);
         kro_add_symbol(ctx.writer, global->name, KRO_SYM_OBJECT, KRO_BIND_GLOBAL, KRO_SEC_DATA, data_offset);
     }
