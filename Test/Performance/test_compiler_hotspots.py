@@ -21,6 +21,8 @@ def build_harness(output, replacements=None):
     includes = ["src", "src/Core", "src/Tools", "Shared", "StubInclude",
                 "src/Compiler/Driver", "src/Compiler/Frontend/Semantic"]
     command = [os.environ.get("CC", "cc"), "-std=gnu11", "-O2", "-w", "-ffunction-sections", "-fdata-sections"]
+    if sys.platform.startswith("linux"):
+        command += ["-DKRT_TEST_COARSE_STAT", "-Wl,--wrap=stat"]
     command += ["-I" + str(project / path) for path in includes]
     library_dir = ROOT / "build/ArkLink"
     if not (library_dir / "libarklink.a").is_file():

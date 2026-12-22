@@ -4,12 +4,13 @@
 #define KRT_STDLIB_CACHE_BYTES (64u * 1024u * 1024u)
 /* Bump when the compiler or the standard macro set changes: a stale entry
  * parsed by an older front end must never be reused. */
-#define KRT_STDLIB_CACHE_VERSION 1
+#define KRT_STDLIB_CACHE_VERSION 2
 
 typedef struct {
     char* path;
     struct stat version;
     char* source;
+    char* expanded;
     Lexer* lexer;
     Parser* parser;
     ASTNode* ast;
@@ -37,6 +38,7 @@ static void free_stdlib_entry(KrtStdlibCacheEntry* entry) {
         lexer_destroy(entry->lexer);
     }
     KRT_FREE(entry->source);
+    KRT_FREE(entry->expanded);
     KRT_FREE(entry->path);
     memset(entry, 0, sizeof(*entry));
 }
@@ -84,61 +86,60 @@ static bool same_stdlib_version(const struct stat* a, const struct stat* b) {
     return true;
 }
 
-static bool parse_stdlib_entry(KrtStdlibCacheEntry* entry, const char* path, const struct stat* version,
-                               bool expand_macros) {
-    /* Start from a clean entry so a failure can always be released by
-     * free_stdlib_entry, whatever the caller does next. */
-    memset(entry, 0, sizeof(*entry));
+static char* read_stdlib_source(const char* path, const struct stat* version) {
     if (version->st_size < 0 || (uintmax_t)version->st_size >= SIZE_MAX) {
         g_last_stdlib_error = "invalid source file size";
-        return false;
+        return NULL;
     }
     FILE* file = fopen(path, "rb");
     if (!file) {
         g_last_stdlib_error = "could not open the source file";
-        return false;
+        return NULL;
     }
     size_t length = (size_t)version->st_size;
     char* source = KRT_MALLOC(length + 1);
     if (!source) {
         fclose(file);
         g_last_stdlib_error = "out of memory while reading the source";
-        return false;
+        return NULL;
     }
     size_t read = fread(source, 1, length, file);
-    bool ok = read == length && !ferror(file);
+    bool ok = read == length && fgetc(file) == EOF && !ferror(file);
     fclose(file);
     source[read] = '\0';
     if (!ok) {
         KRT_FREE(source);
-        g_last_stdlib_error = "short read or read error on the source file";
-        return false;
+        g_last_stdlib_error = "source file changed size or could not be read";
+        return NULL;
     }
-    if (expand_macros) {
+    return source;
+}
+
+static bool parse_stdlib_entry(KrtStdlibCacheEntry* entry, const char* path) {
+    if (entry->expand_macros) {
         Preprocessor* preprocessor = PreprocessorCreate();
         if (!preprocessor) {
-            KRT_FREE(source);
             g_last_stdlib_error = "could not create the preprocessor";
             return false;
         }
         load_standard_macros(preprocessor);
-        entry->source = PreprocessorProcess(preprocessor, source);
+        entry->expanded = PreprocessorProcess(preprocessor, entry->source);
         PreprocessorDestroy(preprocessor);
-        KRT_FREE(source);
-    } else {
-        entry->source = source;
-    }
-    entry->expand_macros = expand_macros;
-    if (!entry->source) {
-        g_last_stdlib_error = "preprocessor produced no output";
-        return false;
+        if (!entry->expanded) {
+            g_last_stdlib_error = "preprocessor produced no output";
+            return false;
+        }
+        if (!strcmp(entry->expanded, entry->source)) {
+            KRT_FREE(entry->expanded);
+            entry->expanded = NULL;
+        }
     }
     entry->path = KRT_STRDUP(path);
     if (!entry->path) {
         g_last_stdlib_error = "out of memory while recording the path";
         return false;
     }
-    entry->lexer = lexer_create(entry->source);
+    entry->lexer = lexer_create(entry->expanded ? entry->expanded : entry->source);
     if (!entry->lexer || entry->lexer->error_count) {
         g_last_stdlib_error = "lexical analysis failed";
         return false;
@@ -155,8 +156,8 @@ static bool parse_stdlib_entry(KrtStdlibCacheEntry* entry, const char* path, con
         g_last_stdlib_error = entry->ast ? "syntax analysis failed" : "parser produced no tree";
         return false;
     }
-    entry->version = *version;
-    entry->bytes = strlen(entry->source) + 1 + entry->parser->arena->total_allocated +
+    entry->bytes = (size_t)entry->version.st_size + 1 + (entry->expanded ? strlen(entry->expanded) + 1 : 0) +
+                   entry->parser->arena->total_allocated +
                    (entry->lexer->arena ? entry->lexer->arena->total_allocated : 0);
     return true;
 }
@@ -223,15 +224,25 @@ ASTNode* KrtStdlibCacheClone(const char* path, KrtArena* arena, bool expand_macr
         g_last_stdlib_error = "could not stat the source file";
         return NULL;
     }
+    /* Two equal-sized writes can share both timestamps, even on filesystems
+     * reporting nanoseconds. Read outside the lock and parse these same bytes
+     * on a miss. The original bytes also distinguish macro-expanded sources. */
+    KrtStdlibCacheEntry parsed = {.version = version, .expand_macros = expand_macros};
+    parsed.source = read_stdlib_source(path, &version);
+    if (!parsed.source) {
+        return NULL;
+    }
     pthread_once(&g_stdlib_cache_once, initialize_stdlib_cache);
     pthread_mutex_lock(&g_stdlib_cache_mutex);
     KrtStdlibCacheEntry* entry = stdlib_cache_slot(path, expand_macros);
     if (entry->path && entry->expand_macros == expand_macros && strcmp(entry->path, path) == 0 &&
-        entry->cache_version == KRT_STDLIB_CACHE_VERSION && same_stdlib_version(&entry->version, &version)) {
+        entry->cache_version == KRT_STDLIB_CACHE_VERSION && same_stdlib_version(&entry->version, &version) &&
+        !memcmp(entry->source, parsed.source, (size_t)version.st_size)) {
         entry->used = ++g_stdlib_cache_clock;
         g_stdlib_cache_hits++;
         ASTNode* copy = clone_stdlib_ast(arena, entry->ast);
         pthread_mutex_unlock(&g_stdlib_cache_mutex);
+        KRT_FREE(parsed.source);
         return copy;
     }
     unsigned long long generation = g_stdlib_cache_generation;
@@ -240,8 +251,7 @@ ASTNode* KrtStdlibCacheClone(const char* path, KrtArena* arena, bool expand_macr
 
     /* Keep the parser and its arena private until the tree is complete. Clear
      * and eviction can run concurrently without touching an in-flight parse. */
-    KrtStdlibCacheEntry parsed;
-    if (!parse_stdlib_entry(&parsed, path, &version, expand_macros)) {
+    if (!parse_stdlib_entry(&parsed, path)) {
         free_stdlib_entry(&parsed);
         return NULL;
     }

@@ -11,6 +11,19 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#ifdef KRT_TEST_COARSE_STAT
+/* Model two writes during one filesystem clock tick, regardless of host speed. */
+int __real_stat(const char* path, struct stat* info);
+int __wrap_stat(const char* path, struct stat* info) {
+    int status = __real_stat(path, info);
+    if (!status && strstr(path, "/Library.krt")) {
+        info->st_mtim = (struct timespec){0};
+        info->st_ctim = (struct timespec){0};
+    }
+    return status;
+}
+#endif
+
 #define CHECK(value)                                                                                                   \
     do {                                                                                                               \
         if (!(value)) {                                                                                                \
@@ -300,6 +313,19 @@ static int cache_test(const char* directory, int benchmark) {
         CHECK(KrtStdlibCacheClone(library, raw_arena, false));
         KrtStdlibCacheGetStats(&hits, &misses);
         CHECK(hits >= 50 && misses == 3);
+        /* Raw imports and preprocessed libraries use separate cache entries. */
+        CHECK(write_source(library, "int32 CachedValue(int32 input) { return 9; }"));
+        ASTNode* updated = KrtStdlibCacheClone(library, raw_arena, false);
+        CHECK(updated && updated->data.block.statement_count == 1);
+        function = updated->data.block.statements[0];
+        CHECK(function->data.function_decl.body->data.block.statements[0]->data.return_stmt.value->integer_value == 9);
+        CHECK(write_source(library, "int32 CachedValue(int32 input) { println(1); return 9; }"));
+        CHECK(KrtStdlibCacheClone(library, raw_arena, true));
+        KrtStdlibCacheGetStats(&hits, &misses);
+        unsigned long long previous_hits = hits;
+        CHECK(KrtStdlibCacheClone(library, raw_arena, true));
+        KrtStdlibCacheGetStats(&hits, &misses);
+        CHECK(hits == previous_hits + 1);
         CHECK(!KrtStdlibCacheClone(NULL, raw_arena, false));
         CHECK(KrtStdlibCacheLastError());
         for (int i = 0; i < 4; i++) {
