@@ -588,6 +588,8 @@ typedef struct ASTNode {
         struct {
             KrtTokenType type_token;
             char* type_name;
+            int resolved_size;
+            bool size_resolved;
         } sizeof_expr;
         struct {
             KrtTokenType type_token;
@@ -601,7 +603,7 @@ typedef struct ASTNode {
             int expression_count;
         } interpolated_string;
         struct {
-            KrtTokenType* element_types;
+            KrtSourceType* element_types;
             int element_count;
         } tuple_type;
         struct {

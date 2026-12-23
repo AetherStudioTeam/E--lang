@@ -383,7 +383,7 @@ ASTNode* parser_parse_primary(Parser* parser) {
         if (parser->current_token.type == TOKEN_LEFT_PAREN) {
             int capacity = 4;
             int count = 0;
-            KrtTokenType* types = (KrtTokenType*)KrtParserAlloc(parser, (size_t)capacity * sizeof(KrtTokenType));
+            KrtSourceType* types = (KrtSourceType*)KrtParserAlloc(parser, (size_t)capacity * sizeof(KrtSourceType));
             if (!types) {
                 return NULL;
             }
@@ -395,16 +395,19 @@ ASTNode* parser_parse_primary(Parser* parser) {
                 }
                 if (count >= capacity) {
                     int grown = capacity * 2;
-                    KrtTokenType* grown_types =
-                        (KrtTokenType*)KrtParserAlloc(parser, (size_t)grown * sizeof(KrtTokenType));
+                    KrtSourceType* grown_types =
+                        (KrtSourceType*)KrtParserAlloc(parser, (size_t)grown * sizeof(KrtSourceType));
                     if (!grown_types) {
                         return NULL;
                     }
-                    memcpy(grown_types, types, (size_t)count * sizeof(KrtTokenType));
+                    memcpy(grown_types, types, (size_t)count * sizeof(KrtSourceType));
                     types = grown_types;
                     capacity = grown;
                 }
-                types[count++] = source.token ? source.token : TOKEN_IDENTIFIER;
+                if (!source.token) {
+                    source.token = TOKEN_IDENTIFIER;
+                }
+                types[count++] = source;
                 if (parser->current_token.type == TOKEN_COMMA) {
                     parser_advance(parser);
                     continue;
@@ -500,12 +503,16 @@ ASTNode* parser_parse_primary(Parser* parser) {
             if (pointer) {
                 pointer->data.pointer_type.base_type = source.token;
                 pointer->data.pointer_type.pointer_level = source.pointer_depth;
+                pointer->declared_type = source;
             }
             return pointer;
         }
         ASTNode* node = KrtParserCreateNode(parser, AST_SIZEOF_EXPRESSION, token.line, token.column);
         if (node) {
             node->data.sizeof_expr.type_token = source.token;
+            node->data.sizeof_expr.type_name = source.type_name;
+            node->data.sizeof_expr.resolved_size = -1;
+            node->declared_type = source;
         }
         return node;
     }
