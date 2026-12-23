@@ -1459,6 +1459,135 @@ static ASTNode* parser_parse_array_type_declaration(Parser* parser) {
                        : parser_parse_variable_declaration_with_type(parser);
 }
 
+#define KRT_PARSER_LOOKAHEAD_TOKENS 256
+
+typedef enum {
+    KRT_IDENTIFIER_STATEMENT_EXPRESSION,
+    KRT_IDENTIFIER_STATEMENT_VARIABLE,
+    KRT_IDENTIFIER_STATEMENT_FUNCTION,
+} KrtIdentifierStatementKind;
+
+static ASTNode* parser_parse_expression_statement(Parser* parser) {
+    ASTNode* expr = parser_parse_expression(parser);
+    if (!expr) {
+        return NULL;
+    }
+    ASTNode* stmt = parser_parse_assignment_from_left(parser, expr);
+    if (parser->current_token.type != TOKEN_SEMICOLON) {
+        ast_destroy_node(stmt);
+        return NULL;
+    }
+    parser_advance(parser);
+    return stmt;
+}
+
+static KrtTokenType parser_next_lookahead_token(Lexer* lexer, int* count) {
+    if (*count >= KRT_PARSER_LOOKAHEAD_TOKENS) {
+        return TOKEN_EOF;
+    }
+    Token token = lexer_next_token(lexer);
+    KrtTokenType kind = token.type;
+    token_free(&token);
+    (*count)++;
+    return kind;
+}
+
+static KrtIdentifierStatementKind parser_classify_identifier_statement(Parser* parser) {
+    Lexer* lexer = parser->lexer;
+    int saved_position = lexer->position;
+    int saved_line = lexer->line;
+    int saved_column = lexer->column;
+    int saved_error_count = lexer->error_count;
+    int saved_error_line = lexer->error_line;
+    char saved_error_message[sizeof(lexer->error_message)];
+    memcpy(saved_error_message, lexer->error_message, sizeof(saved_error_message));
+
+    KrtIdentifierStatementKind result = KRT_IDENTIFIER_STATEMENT_EXPRESSION;
+    int lookahead_count = 0;
+    KrtTokenType kind = parser_next_lookahead_token(lexer, &lookahead_count);
+
+    for (;;) {
+        if (kind == TOKEN_LESS) {
+            int depth = 0;
+            do {
+                if (kind == TOKEN_LESS) {
+                    depth++;
+                } else if (kind == TOKEN_GREATER) {
+                    depth--;
+                } else if (kind == TOKEN_RSHIFT) {
+                    depth -= 2;
+                } else if (kind == TOKEN_EOF || kind == TOKEN_SEMICOLON) {
+                    goto finish;
+                }
+                if (depth < 0) {
+                    goto finish;
+                }
+                kind = parser_next_lookahead_token(lexer, &lookahead_count);
+            } while (depth > 0);
+            continue;
+        }
+        if (kind == TOKEN_DOT) {
+            kind = parser_next_lookahead_token(lexer, &lookahead_count);
+            if (kind != TOKEN_IDENTIFIER) {
+                goto finish;
+            }
+            kind = parser_next_lookahead_token(lexer, &lookahead_count);
+            continue;
+        }
+        break;
+    }
+
+    bool pointer_declaration = false;
+    while (kind == TOKEN_MULTIPLY || kind == TOKEN_POWER || kind == TOKEN_QUESTION) {
+        pointer_declaration = true;
+        kind = parser_next_lookahead_token(lexer, &lookahead_count);
+    }
+    if (kind == TOKEN_LEFT_BRACKET) {
+        kind = parser_next_lookahead_token(lexer, &lookahead_count);
+        if (kind == TOKEN_RIGHT_BRACKET) {
+            result = KRT_IDENTIFIER_STATEMENT_VARIABLE;
+            for (;;) {
+                kind = parser_next_lookahead_token(lexer, &lookahead_count);
+                if (kind != TOKEN_LEFT_BRACKET) {
+                    break;
+                }
+                kind = parser_next_lookahead_token(lexer, &lookahead_count);
+                if (kind != TOKEN_RIGHT_BRACKET) {
+                    goto finish;
+                }
+            }
+            if (kind == TOKEN_IDENTIFIER || kind == TOKEN_OBJECT) {
+                kind = parser_next_lookahead_token(lexer, &lookahead_count);
+                if (kind == TOKEN_LEFT_PAREN) {
+                    result = KRT_IDENTIFIER_STATEMENT_FUNCTION;
+                }
+            }
+        }
+        goto finish;
+    }
+    if (kind != TOKEN_IDENTIFIER && kind != TOKEN_OBJECT) {
+        goto finish;
+    }
+    kind = parser_next_lookahead_token(lexer, &lookahead_count);
+    if (kind == TOKEN_LEFT_PAREN) {
+        result = KRT_IDENTIFIER_STATEMENT_FUNCTION;
+    } else if (!pointer_declaration) {
+        result = KRT_IDENTIFIER_STATEMENT_VARIABLE;
+    } else if (kind == TOKEN_SEMICOLON || kind == TOKEN_ASSIGN || kind == TOKEN_LEFT_BRACKET) {
+        result = KRT_IDENTIFIER_STATEMENT_VARIABLE;
+    }
+
+finish:
+    lexer->position = saved_position;
+    lexer->line = saved_line;
+    lexer->column = saved_column;
+    lexer->error_count = saved_error_count;
+    lexer->error_line = saved_error_line;
+    memcpy(lexer->error_message, saved_error_message, sizeof(saved_error_message));
+
+    return result;
+}
+
 ASTNode* parser_parse_statement(Parser* parser) {
     Token token = parser->current_token;
 
@@ -1770,85 +1899,31 @@ ASTNode* parser_parse_statement(Parser* parser) {
     case TOKEN_OBJECT:
     case TOKEN_CHAR:
     case TOKEN_IDENTIFIER: {
-        Token next_token = lexer_peek_token(parser->lexer);
-        Token third_token = {0};
-
-        if (token.type == TOKEN_IDENTIFIER && (next_token.type == TOKEN_LESS || next_token.type == TOKEN_DOT)) {
-            int depth = 0;
-            for (int look = 1; look < 256; look++) {
-                Token scan = lexer_peek_nth_token(parser->lexer, look);
-                KrtTokenType kind = scan.type;
-                token_free(&scan);
-                if (kind == TOKEN_LESS) {
-                    depth++;
-                } else if (kind == TOKEN_GREATER) {
-                    depth--;
-                } else if (kind == TOKEN_RSHIFT) {
-                    depth -= 2;
-                }
-                if (depth < 0 || kind == TOKEN_EOF || kind == TOKEN_SEMICOLON || kind == TOKEN_ASSIGN ||
-                    kind == TOKEN_LEFT_PAREN) {
-                    break;
-                }
-                if (depth == 0 && kind == TOKEN_IDENTIFIER) {
-                    Token after = lexer_peek_nth_token(parser->lexer, look + 1);
-                    KrtTokenType after_type = after.type;
-                    token_free(&after);
-                    if (after_type == TOKEN_IDENTIFIER) {
-                        Token tail = lexer_peek_nth_token(parser->lexer, look + 2);
-                        bool function = tail.type == TOKEN_LEFT_PAREN;
-                        token_free(&tail);
-                        token_free(&next_token);
-                        return function ? parser_parse_function_declaration(parser)
-                                        : parser_parse_variable_declaration_with_type(parser);
-                    }
-                }
-                if (depth == 0 && (kind == TOKEN_GREATER || kind == TOKEN_RSHIFT)) {
-                    Token tail = lexer_peek_nth_token(parser->lexer, look + 2);
-                    bool function = tail.type == TOKEN_LEFT_PAREN;
-                    token_free(&tail);
-                    token_free(&next_token);
-                    return function ? parser_parse_function_declaration(parser)
-                                    : parser_parse_variable_declaration_with_type(parser);
-                }
-            }
-        }
-
-        if (next_token.type == TOKEN_IDENTIFIER || next_token.type == TOKEN_OBJECT) {
-            third_token = lexer_peek_nth_token(parser->lexer, 2);
-
-            if (third_token.type == TOKEN_LEFT_PAREN) {
-                token_free(&next_token);
-                token_free(&third_token);
+        if (token.type == TOKEN_IDENTIFIER) {
+            KrtIdentifierStatementKind kind = parser_classify_identifier_statement(parser);
+            if (kind == KRT_IDENTIFIER_STATEMENT_FUNCTION) {
                 return parser_parse_function_declaration(parser);
-            } else {
-                token_free(&next_token);
-                token_free(&third_token);
+            }
+            if (kind == KRT_IDENTIFIER_STATEMENT_VARIABLE) {
                 return parser_parse_variable_declaration_with_type(parser);
             }
-        } else if (next_token.type == TOKEN_LEFT_BRACKET) {
-            Token bracket_token = lexer_peek_nth_token(parser->lexer, 2);
-            bool is_array_type_declaration =
-                token.type != TOKEN_IDENTIFIER || bracket_token.type == TOKEN_RIGHT_BRACKET;
-            token_free(&next_token);
-            token_free(&bracket_token);
-            if (is_array_type_declaration) {
-                return parser_parse_array_type_declaration(parser);
-            }
+            return parser_parse_expression_statement(parser);
+        }
 
-            ASTNode* expr = parser_parse_expression(parser);
-            if (!expr) {
-                return NULL;
-            }
-            ASTNode* stmt = parser_parse_assignment_from_left(parser, expr);
-            if (parser->current_token.type != TOKEN_SEMICOLON) {
-                ast_destroy_node(stmt);
-                return NULL;
-            }
-            parser_advance(parser);
-            return stmt;
-        } else if ((next_token.type == TOKEN_MULTIPLY || next_token.type == TOKEN_POWER) &&
-                   token.type != TOKEN_IDENTIFIER) {
+        Token next_token = lexer_peek_token(parser->lexer);
+        if (next_token.type == TOKEN_IDENTIFIER || next_token.type == TOKEN_OBJECT) {
+            Token third_token = lexer_peek_nth_token(parser->lexer, 2);
+            bool is_function = third_token.type == TOKEN_LEFT_PAREN;
+            token_free(&next_token);
+            token_free(&third_token);
+            return is_function ? parser_parse_function_declaration(parser)
+                               : parser_parse_variable_declaration_with_type(parser);
+        }
+        if (next_token.type == TOKEN_LEFT_BRACKET) {
+            token_free(&next_token);
+            return parser_parse_array_type_declaration(parser);
+        }
+        if (next_token.type == TOKEN_MULTIPLY || next_token.type == TOKEN_POWER) {
             int look = 2;
             Token name_token = lexer_peek_nth_token(parser->lexer, look);
             while (name_token.type == TOKEN_MULTIPLY || name_token.type == TOKEN_POWER ||
@@ -1863,21 +1938,9 @@ ASTNode* parser_parse_statement(Parser* parser) {
             token_free(&after_name);
             return is_function ? parser_parse_function_declaration(parser)
                                : parser_parse_variable_declaration_with_type(parser);
-        } else {
-            token_free(&next_token);
-            token_free(&third_token);
-            ASTNode* expr = parser_parse_expression(parser);
-            if (!expr) {
-                return NULL;
-            }
-            ASTNode* stmt = parser_parse_assignment_from_left(parser, expr);
-            if (parser->current_token.type != TOKEN_SEMICOLON) {
-                ast_destroy_node(stmt);
-                return NULL;
-            }
-            parser_advance(parser);
-            return stmt;
         }
+        token_free(&next_token);
+        return parser_parse_expression_statement(parser);
     }
 
     case TOKEN_DELEGATE: {
@@ -1895,12 +1958,8 @@ ASTNode* parser_parse_statement(Parser* parser) {
                                  "expected delegate name");
         }
         char* name = KrtParserStrdup(parser, parser->current_token.value);
-        if (!name) {
-            return NULL;
-        }
         parser_advance(parser);
         if (parser->current_token.type != TOKEN_LEFT_PAREN) {
-            KRT_FREE(name);
             return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
                                  "expected '(' after delegate name");
         }
@@ -1910,20 +1969,12 @@ ASTNode* parser_parse_statement(Parser* parser) {
         int count = 0;
         char** params = (char**)KrtParserAlloc(parser, (size_t)capacity * sizeof(char*));
         KrtTokenType* param_types = (KrtTokenType*)KrtParserAlloc(parser, (size_t)capacity * sizeof(KrtTokenType));
-        if (!params || !param_types) {
-            KRT_FREE(name);
-            return NULL;
-        }
         while (parser->current_token.type != TOKEN_RIGHT_PAREN) {
             KrtTokenType param_type = parser->current_token.type;
             parser_advance(parser);
             char* param_name = NULL;
             if (parser->current_token.type == TOKEN_IDENTIFIER) {
                 param_name = KrtParserStrdup(parser, parser->current_token.value);
-                if (!param_name) {
-                    KRT_FREE(name);
-                    return NULL;
-                }
                 parser_advance(parser);
             }
             if (count >= capacity) {
@@ -1931,10 +1982,6 @@ ASTNode* parser_parse_statement(Parser* parser) {
                 char** grown_params = (char**)KrtParserAlloc(parser, (size_t)grown_capacity * sizeof(char*));
                 KrtTokenType* grown_types =
                     (KrtTokenType*)KrtParserAlloc(parser, (size_t)grown_capacity * sizeof(KrtTokenType));
-                if (!grown_params || !grown_types) {
-                    KRT_FREE(name);
-                    return NULL;
-                }
                 memcpy(grown_params, params, (size_t)count * sizeof(char*));
                 memcpy(grown_types, param_types, (size_t)count * sizeof(KrtTokenType));
                 params = grown_params;
@@ -1951,7 +1998,6 @@ ASTNode* parser_parse_statement(Parser* parser) {
             break;
         }
         if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-            KRT_FREE(name);
             return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
                                  "expected ')' after delegate parameters");
         }
@@ -1960,10 +2006,6 @@ ASTNode* parser_parse_statement(Parser* parser) {
             parser_advance(parser);
         }
         ASTNode* node = KrtParserCreateNode(parser, AST_DELEGATE_DECLARATION, line, col);
-        if (!node) {
-            KRT_FREE(name);
-            return NULL;
-        }
         node->data.delegate_decl.name = name;
         node->data.delegate_decl.return_type = return_type;
         node->data.delegate_decl.parameters = params;
