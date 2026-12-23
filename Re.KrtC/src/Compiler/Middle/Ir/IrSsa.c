@@ -97,6 +97,9 @@ KrtIRVarVersion* KrtIrVarNewVersion(KrtIRSSABuilder* ssa_builder, const char* na
 
     memset(var, 0, sizeof(KrtIRVarVersion));
     var->name = KrtIrArenaStrdup(ssa_builder->arena, name);
+    if (!var->name) {
+        return NULL;
+    }
     var->version = new_version;
     var->type = type;
     var->block = block;
@@ -1424,8 +1427,11 @@ void KrtIrSsaLowerPhis(KrtIRFunction* func, KrtIRMemoryArena* arena) {
                         pred->last_inst = move_inst;
                     }
                 }
+                phi->inst = NULL;
                 phi = phi->next;
             }
+            phi_list->head = NULL;
+            phi_list->tail = NULL;
         }
         block = block->next;
     }

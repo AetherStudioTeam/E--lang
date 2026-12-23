@@ -1468,6 +1468,8 @@ void KrtIrModuleSetGlobalNumberInitializer(KrtIRGlobal* global, double value) {
     }
     global->has_initializer = 1;
     global->init_number = value;
+    global->is_integer_initializer = false;
+    global->init_integer = 0;
 }
 
 KrtUInt128 KrtIrGlobalInitialBits(const KrtIRGlobal* global) {
