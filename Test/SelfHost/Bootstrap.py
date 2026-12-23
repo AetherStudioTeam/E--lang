@@ -390,7 +390,7 @@ class Bootstrap:
                     self._resume_link_checks.append((output, binary, cwd))
 
         stage1 = self.work / "stage1"
-        require_command([KRTC, "-O2", self.work / "Compiler.krt", "output", stage1], self.work, False)
+        require_command([KRTC, "--keep-temp", "-O2", self.work / "Compiler.krt", "output", stage1], self.work, False)
         require_binary(self.work / "Compiler.kro", stage1, self.work)
         generation_hashes = []
         compiler = stage1
@@ -454,7 +454,7 @@ class Bootstrap:
             with tempfile.TemporaryDirectory(prefix="resume-seed-", dir=self.work) as directory:
                 cwd = Path(directory)
                 binary = cwd / "stage1"
-                self.run([KRTC, "-O2", self.work / "Compiler.krt", "output", binary], cwd, timeout=300)
+                self.run([KRTC, "--keep-temp", "-O2", self.work / "Compiler.krt", "output", binary], cwd, timeout=300)
                 if (file_sha256(binary) != file_sha256(self.work / "stage1") or
                         file_sha256(cwd / "Compiler.kro") != file_sha256(self.work / "Compiler.kro")):
                     raise RuntimeError("Saved seed executable or KRO differs from isolated Stage 0 replay")
@@ -518,7 +518,7 @@ class Bootstrap:
 
     def seed(self):
         binary = self.work / "stage1"
-        self.run([KRTC, "-O2", self.work / "Compiler.krt", "output", binary], self.work, timeout=300)
+        self.run([KRTC, "--keep-temp", "-O2", self.work / "Compiler.krt", "output", binary], self.work, timeout=300)
         binary.chmod(0o755)
         self.record_artifacts(self.work / "Compiler.krt", self.work / "Compiler.kro", binary)
         self.save()
