@@ -76,7 +76,7 @@ ArkLinkResult arklink_session_set_stack_size(ArkLinkSession* session, uint64_t s
 ArkLinkResult arklink_session_add_input(ArkLinkSession* session, const char* path);
 /** @brief Bind an undefined symbol to a dynamic library. */
 ArkLinkResult arklink_session_add_import(ArkLinkSession* session, const char* module, const char* symbol,
-                                        int is_function);
+                                         int is_function);
 /** @brief Install the diagnostic callback and its user data. */
 ArkLinkResult arklink_session_set_logger(ArkLinkSession* session, ArkLinkLogger logger, void* user_data);
 /** @brief Load and link the configured inputs; return the linking status. */

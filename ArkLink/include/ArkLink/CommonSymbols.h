@@ -14,8 +14,8 @@ int ark_common_merge(ArkResolverSymbol* selected, const ArkResolverSymbol* candi
 
 /* Allocate selected common definitions once in a zero-fill section after all
  * ordinary sections. The section remains empty when no common survived. */
-ArkLinkResult ark_common_layout(ArkResolverSymbol* symbols, size_t count,
-                               uint32_t section_index, ArkSectionBuffer* section);
+ArkLinkResult ark_common_layout(ArkResolverSymbol* symbols, size_t count, uint32_t section_index,
+                                ArkSectionBuffer* section);
 
 #ifdef __cplusplus
 }

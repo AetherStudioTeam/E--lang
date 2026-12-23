@@ -18,15 +18,26 @@ static void replace_definition(ArkResolverSymbol* selected, const ArkResolverSym
 }
 
 int ark_common_merge(ArkResolverSymbol* selected, const ArkResolverSymbol* candidate) {
-    if (!valid_common(selected) || !valid_common(candidate)) return -1;
-    if (!selected->common_alignment && !candidate->common_alignment) return 0;
+    if (!valid_common(selected) || !valid_common(candidate)) {
+        return -1;
+    }
+    if (!selected->common_alignment && !candidate->common_alignment) {
+        return 0;
+    }
     if (selected->common_alignment && candidate->common_alignment) {
-        if (candidate->size > selected->size) selected->size = candidate->size;
-        if (candidate->common_alignment > selected->common_alignment)
+        if (candidate->size > selected->size) {
+            selected->size = candidate->size;
+        }
+        if (candidate->common_alignment > selected->common_alignment) {
             selected->common_alignment = candidate->common_alignment;
-        if (candidate->binding == ARK_BIND_GLOBAL) selected->binding = ARK_BIND_GLOBAL;
+        }
+        if (candidate->binding == ARK_BIND_GLOBAL) {
+            selected->binding = ARK_BIND_GLOBAL;
+        }
         selected->is_export |= candidate->is_export;
-        if (candidate->type == ARK_SYM_COMMON) selected->type = ARK_SYM_COMMON;
+        if (candidate->type == ARK_SYM_COMMON) {
+            selected->type = ARK_SYM_COMMON;
+        }
     } else if (selected->common_alignment) {
         /* A real strong definition wins. A weak definition or an undefined
          * reference does not replace storage promised by a common symbol. */
@@ -39,29 +50,43 @@ int ark_common_merge(ArkResolverSymbol* selected, const ArkResolverSymbol* candi
     return 1;
 }
 
-ArkLinkResult ark_common_layout(ArkResolverSymbol* symbols, size_t count,
-                               uint32_t section_index, ArkSectionBuffer* section) {
-    if (!symbols || !section) return ARK_LINK_ERR_INVALID_ARGUMENT;
+ArkLinkResult ark_common_layout(ArkResolverSymbol* symbols, size_t count, uint32_t section_index,
+                                ArkSectionBuffer* section) {
+    if (!symbols || !section) {
+        return ARK_LINK_ERR_INVALID_ARGUMENT;
+    }
     memset(section, 0, sizeof(*section));
     uint64_t bytes = 0;
     uint32_t alignment = 1;
     /* Validate the complete layout before publishing any symbol definition. */
     for (size_t i = 0; i < count; ++i) {
         ArkResolverSymbol* symbol = &symbols[i];
-        if (!valid_common(symbol)) return ARK_LINK_ERR_FORMAT;
-        if (!symbol->common_alignment) continue;
+        if (!valid_common(symbol)) {
+            return ARK_LINK_ERR_FORMAT;
+        }
+        if (!symbol->common_alignment) {
+            continue;
+        }
         uint32_t required = symbol->common_alignment;
         bytes = (bytes + required - 1) & ~(uint64_t)(required - 1);
         uint32_t storage = symbol->size ? symbol->size : 1;
-        if (bytes > UINT32_MAX || storage > UINT32_MAX - bytes) return ARK_LINK_ERR_FORMAT;
+        if (bytes > UINT32_MAX || storage > UINT32_MAX - bytes) {
+            return ARK_LINK_ERR_FORMAT;
+        }
         bytes += storage;
-        if (required > alignment) alignment = required;
+        if (required > alignment) {
+            alignment = required;
+        }
     }
-    if (!bytes) return ARK_LINK_OK;
+    if (!bytes) {
+        return ARK_LINK_OK;
+    }
     uint64_t cursor = 0;
     for (size_t i = 0; i < count; ++i) {
         ArkResolverSymbol* symbol = &symbols[i];
-        if (!symbol->common_alignment) continue;
+        if (!symbol->common_alignment) {
+            continue;
+        }
         cursor = (cursor + symbol->common_alignment - 1) & ~(uint64_t)(symbol->common_alignment - 1);
         symbol->section_index = section_index;
         symbol->value = (uint32_t)cursor;

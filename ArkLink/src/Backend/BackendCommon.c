@@ -131,8 +131,8 @@ size_t ark_buffer_append(ArkBuffer* buf, const void* data, size_t len) {
 
     /* Appending an existing slice must survive realloc and overlapping ranges. */
     size_t source_offset = 0;
-    int internal = data && (uintptr_t)data >= (uintptr_t)buf->data &&
-                   (uintptr_t)data - (uintptr_t)buf->data < buf->capacity;
+    int internal =
+        data && (uintptr_t)data >= (uintptr_t)buf->data && (uintptr_t)data - (uintptr_t)buf->data < buf->capacity;
     if (internal) {
         source_offset = (uintptr_t)data - (uintptr_t)buf->data;
         if (source_offset > buf->size || len > buf->size - source_offset) {
@@ -725,8 +725,8 @@ int ark_reloc_process_all(ArkResolverReloc* relocs, size_t count, ArkRelocApplyF
         uint64_t p_vaddr = sec->virtual_address + reloc->offset;
 
         if (apply_fn(section_data, section_size, &proc, p_vaddr) != 0) {
-            fprintf(stderr, "[KrtError] failed to apply relocation type %d in section %u at offset %u\n", (int)reloc->type,
-                    reloc->section_index, reloc->offset);
+            fprintf(stderr, "[KrtError] failed to apply relocation type %d in section %u at offset %u\n",
+                    (int)reloc->type, reloc->section_index, reloc->offset);
             failures++;
         }
     }
