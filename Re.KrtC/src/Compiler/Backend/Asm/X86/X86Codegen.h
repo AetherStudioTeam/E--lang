@@ -6,13 +6,17 @@
 #include "../../../Middle/Ir/Ir.h"
 
 #define X86_MAX_REGISTERS 14
-#define X86_MAX_VAR_OFFSETS 100
+#define X86_MAX_VAR_OFFSETS 1024
 #define X86_MAX_VAR_NAME_LEN 64
 #define X86_MAX_TEMP_SPACE 256
 #define X86_REGISTER_COUNT 14
 #define X86_MAX_LABEL_LEN 256
 #define X86_STACK_ALIGNMENT KRT_STACK_ALIGNMENT
+#ifdef _WIN32
 #define X86_SHADOW_SPACE KRT_SHADOW_SPACE_SIZE
+#else
+#define X86_SHADOW_SPACE 0
+#endif
 #define X86_MIN_STACK_SIZE 48
 #define X86_TEMP_INITIAL_CAPACITY 256
 #define X86_TEMP_GROWTH_FACTOR 2
@@ -48,11 +52,15 @@ typedef struct {
     int stack_size;
     int temp_stack_base;
     struct {
-        char name[X86_MAX_VAR_NAME_LEN];
+        const char* name;
         int offset;
     } var_offsets[X86_MAX_VAR_OFFSETS];
     int var_count;
     int next_var_offset;
+    const char* callee_saved_used[5];
+    int callee_saved_offsets[5];
+    int callee_saved_count;
+    int failed;
     void* regalloc;
 } CodegenContext;
 
@@ -73,8 +81,7 @@ void codegen_set_temp_on_stack(CodegenContext* ctx, int temp_idx, int offset);
 const char* codegen_alloc_register(CodegenContext* ctx);
 /** @brief Mark reg as available for subsequent allocation. */
 void codegen_free_register(CodegenContext* ctx, const char* reg);
-/** @brief Find or assign a frame offset for var_name. */
-/** @brief Return the stack offset for var_name, registering it on first use. Returns -1 on failure. */
+/** @brief Return the stack offset for var_name, registered during frame planning. Returns -1 on failure. */
 int codegen_get_var_offset(CodegenContext* ctx, const char* var_name);
 
 /** @brief Emit a load of temp_idx into target_reg. */
