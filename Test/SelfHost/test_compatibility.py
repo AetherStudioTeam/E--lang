@@ -115,6 +115,72 @@ int main(){
                 self.command(COMPAT, source, f"-O{level}", "-o", output)
                 self.run_program(output)
 
+    def test_mixed_signed_unsigned_comparisons_follow_rekrtc_promotion(self):
+        source = self.work / "mixed-comparisons.krt"
+        source.write_text("""
+bool less5(uint32 value){return value<5;}
+bool lessMax(uint32 value){return value<(uint32)4294967295;}
+bool eqHigh(uint32 value){return value==(int32)-2147483648;}
+bool mixed(int32 left,uint32 right){return left<right;}
+bool narrow(int6 left,uint6 right){return left<right;}
+int main(){
+    uint32 a=1;int32 b=-1;
+    if(!(a<b)){return 1;}
+    if(a>b){return 2;}
+    if(a==b){return 3;}
+    if(!(b>a)){return 4;}
+    uint32 max=(uint32)-1;
+    if(!(max==b)){return 5;}
+    if(!(max>=b)){return 6;}
+    uint6 u=63;int6 s=-1;
+    if(u>s){return 7;}
+    if(!(u==s)){return 8;}
+    if(!(s<=u)){return 9;}
+    if(!(s==u)){return 10;}
+    int6 neg=-2;uint6 small=1;
+    if(!(neg>small)){return 11;}
+    if(neg==small){return 12;}
+    uint32 x=2147483648;int32 y=-2147483648;
+    if(!(x==y)){return 13;}
+    if(x!=y){return 14;}
+    if(y>x){return 15;}
+    if(!(x<4294967295)){return 16;}
+    if(x<2147483647){return 17;}
+    if(!(x==(uint32)2147483648)){return 18;}
+    if(!(x<(int32)-1)){return 19;}
+    if(!(x==(int32)-2147483648)){return 20;}
+    if(!less5(1)||less5(5)||less5(4294967295)){return 21;}
+    if(!lessMax(4294967294)||lessMax(4294967295)){return 22;}
+    if(!eqHigh(2147483648)||eqHigh(2147483647)){return 23;}
+    if(mixed(-1,1)||!mixed(1,4294967295)||mixed(-1,4294967295)){return 24;}
+    if(narrow(-1,63)||!narrow(0,63)||narrow(-2,1)||!narrow(1,2)){return 25;}
+    return 0;
+}
+""")
+        for level in range(4):
+            with self.subTest(level=level):
+                output = self.work / f"mixed-comparisons-{level}"
+                self.command(COMPAT, source, f"-O{level}", "-o", output)
+                self.run_program(output)
+
+    def test_default_mode_keeps_existing_mixed_comparison_semantics(self):
+        source = self.work / "default-comparisons.krt"
+        source.write_text("""
+int main(){
+    uint32 a=1;int32 b=-1;
+    if(a<b){return 1;}
+    if(!(b<a)){return 2;}
+    uint6 u=63;int6 s=-1;
+    if(!(u>s)){return 3;}
+    return 0;
+}
+""")
+        for level in range(4):
+            with self.subTest(level=level):
+                output = self.work / f"default-comparisons-{level}"
+                self.command(source, f"-O{level}", "-o", output)
+                self.run_program(output)
+
     def test_memory_permission_is_lexical_and_independent_of_ffi(self):
         for name, body in {
             "ffi": "unsafe(using Acme.FFI;){let q=&x;}",

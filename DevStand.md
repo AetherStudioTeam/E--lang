@@ -102,6 +102,7 @@ int function_name(int param)
 - **类型命名**: 使用大驼峰命名法 (PascalCase)
   - 正确: `KrtAstNode`, `KrtToken`
   - 错误: `ast_node_t`, `token_t`
+- **运行时 ABI 保留前缀例外**: `__Krt*`（如 `__KrtHostProtocol`、`__KrtGcRememberRoot`、`__KrtForeignCreate`、`__KrtPlatformThreadId`）是运行时/平台 ABI 保留符号前缀，供跨编译单元、生成代码和平台探测按名引用，不属于模块内部函数，不受上述 snake_case 规则约束；`__krt_seed_*` 等内部辅助函数仍使用 snake_case。
 
 #### 1.2.3 宏命名
 - **宏命名**: 使用全大写字母和下划线，以 `KRT_` 为前缀
@@ -122,6 +123,7 @@ int function_name(int param)
 - **特殊文件命名**: 配置文件、文档等也遵循 PascalCase
   - 正确: `CMakeLists.txt`, `ReadMe.md`, `DevStand.md`, `Version.json`
   - 错误: `cmakelists.txt`, `readme.md`, `devstand.md`, `version.json`
+  - **特殊文件名例外**: `project.krt` 是 Kairote 用户项目配置的标准文件名（类似 `package.json`），由 Re.KrtC 驱动、`KrtProject new` 模板与 SelfHost 驱动硬编码识别，保留全小写作为约定例外；其他源文件与配置文件仍须遵循 PascalCase。
 - **复合词处理**: 缩略词整体视为一个单词或每个字母都大写
   - 正确: `XmlParser.c`, `HtmlRenderer.c`, `IoManager.c`, `KrtCompiler.c`
   - 推荐: `JSONParser.c`, `HTMLRenderer.c`, `IOManager.c`
