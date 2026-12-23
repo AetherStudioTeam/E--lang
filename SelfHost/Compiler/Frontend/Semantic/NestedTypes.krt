@@ -11,7 +11,7 @@ void KrtParserSetMemberContexts(KrtAstNode declaration) {
 
 void KrtParserAppendNestedTypes(KrtAstNode module,KrtAstNode owner) {
     if (owner.syntax_nested_types == null) { return; }
-    KrtAstNode scope = KrtAstMake(KrtAstKind.Type,owner.name_start,owner.name_length);
+    KrtAstNode scope = KrtAstMake(KrtAstKind.Type,owner.name_start,owner.name_length); if (scope == null) { return; }
     scope.name_start = owner.name_start; scope.name_length = owner.name_length;
     scope.left = owner.native_scope; scope.native_using_scope = owner.native_using_scope;
     KrtAstNode nested_type = owner.syntax_nested_types;
@@ -212,7 +212,7 @@ KrtAstNode KrtNativeAliasContext(KrtAstNode caller,KrtAstNode directive) {
         while (item != null) { if (item == directive) { declared = frame; break; } item = item.next; }
         frame = frame.parent;
     }
-    KrtAstNode context = KrtAstMake(KrtAstKind.Type,directive.start,directive.length);
+    KrtAstNode context = KrtAstMake(KrtAstKind.Type,directive.start,directive.length); if (context == null) { return null; }
     context.native_scope = KrtNativeUsingNamespace(declared); context.native_using_scope = declared;
     context.native_context = caller.native_context; return context;
 }
@@ -226,7 +226,7 @@ bool KrtNativeAliasSeen(KrtAstNode visited,KrtAstNode identity) {
 }
 
 KrtAstNode KrtNativeAliasVisit(KrtAstNode visited,KrtAstNode identity) {
-    KrtAstNode record=KrtAstMake(KrtAstKind.Type,identity.start,0);
+    KrtAstNode record=KrtAstMake(KrtAstKind.Type,identity.start,0); if (record == null) { return null; }
     record.native_type=identity;record.next=visited;return record;
 }
 
@@ -402,49 +402,55 @@ class KrtNestedTypePath {
 }
 
 KrtNestedTypePath KrtNativeOpenTypePath(KrtAstNode syntax,KrtAstNode context,KrtAstNode module,int64 source) {
-    return KrtNativeOpenTypePathDepth(syntax,context,module,source,0);
+    return KrtNativeOpenTypePathDepth(syntax,context,module,source);
 }
 
-KrtNestedTypePath KrtNativeOpenTypePathDepth(KrtAstNode syntax,KrtAstNode context,KrtAstNode module,int64 source,int32 depth) {
+KrtNestedTypePath KrtNativeOpenTypePathDepth(KrtAstNode syntax,KrtAstNode context,KrtAstNode module,int64 source) {
     KrtAstNode component = syntax; KrtNestedTypePath path = null;
     KrtAstNode visited=null;KrtAstNode pending=null;
-    while (true) {
-        if(component==null){
-            if(pending==null){return path;}
-            KrtAstNode resumed=pending;pending=resumed.alternate;visited=resumed.next;
-            syntax=resumed.left;context=resumed.native_context;component=resumed.right;
-            if(path==null&&syntax.left!=null){return null;}
-            continue;
-        }
-        KrtAstNode declaration = null;
-        if (path == null) {
-            int64 length = component.name_start + component.name_length - syntax.name_start;
-            KrtAstNode alias = component == syntax ? KrtNativeUsingTypeAlias(context.native_using_scope,source,component.name_start,component.name_length) : null;
-            if (alias != null) {
-                KrtAstNode target = KrtNativeTypeSyntax(source,alias.name_start,alias.name_length);
-                if (target == null) { return null; } KrtAstNode last = target.right;
-                if (last == null) { last = target; } else { while (last.next != null) { last = last.next; } }
-                last.left = component.left;
-                if(KrtNativeAliasSeen(visited,alias)){return null;}
-                KrtAstNode record=KrtNativeAliasVisit(visited,alias);
-                record.left=syntax;record.right=syntax.right;record.native_context=context;record.alternate=pending;
-                pending=record;visited=record;
-                context=KrtNativeAliasContext(context,alias);syntax=target;component=target;path=null;
+    try {
+        while (true) {
+            if(component==null){
+                if(pending==null){KrtNestedTypePath result=path;path=null;return result;}
+                KrtAstNode resumed=pending;pending=resumed.alternate;visited=resumed.next;
+                syntax=resumed.left;context=resumed.native_context;component=resumed.right;
+                delete resumed;
+                if(path==null&&syntax.left!=null){return null;}
                 continue;
-            } else {
-                if (component.left == null) { declaration = KrtNativeFindContextType(module,source,syntax.name_start,length,context.native_scope,context.native_using_scope,context.native_context); }
-                if (declaration == null) { declaration = KrtNativeFindUsingTypeArity(module,source,syntax.name_start,length,context.native_scope,context.native_using_scope,KrtNativeTypeSyntaxArity(component)); }
-                if (declaration == null && component.left != null) { return null; }
             }
-        } else {
-            declaration = KrtNativeFindNestedType(module,path.declaration,source,component.name_start,component.name_length,KrtNativeTypeSyntaxArity(component));
-            if (declaration == null) { return null; }
+            KrtAstNode declaration = null;
+            if (path == null) {
+                int64 length = component.name_start + component.name_length - syntax.name_start;
+                KrtAstNode alias = component == syntax ? KrtNativeUsingTypeAlias(context.native_using_scope,source,component.name_start,component.name_length) : null;
+                if (alias != null) {
+                    KrtAstNode target = KrtNativeTypeSyntax(source,alias.name_start,alias.name_length);
+                    if (target == null) { return null; } KrtAstNode last = target.right;
+                    if (last == null) { last = target; } else { while (last.next != null) { last = last.next; } }
+                    last.left = component.left;
+                    if(KrtNativeAliasSeen(visited,alias)){return null;}
+                    KrtAstNode record=KrtNativeAliasVisit(visited,alias);
+                    record.left=syntax;record.right=syntax.right;record.native_context=context;record.alternate=pending;
+                    pending=record;visited=record;
+                    context=KrtNativeAliasContext(context,alias);syntax=target;component=target;path=null;
+                    continue;
+                } else {
+                    if (component.left == null) { declaration = KrtNativeFindContextType(module,source,syntax.name_start,length,context.native_scope,context.native_using_scope,context.native_context); }
+                    if (declaration == null) { declaration = KrtNativeFindUsingTypeArity(module,source,syntax.name_start,length,context.native_scope,context.native_using_scope,KrtNativeTypeSyntaxArity(component)); }
+                    if (declaration == null && component.left != null) { return null; }
+                }
+            } else {
+                declaration = KrtNativeFindNestedType(module,path.declaration,source,component.name_start,component.name_length,KrtNativeTypeSyntaxArity(component));
+                if (declaration == null) { return null; }
+            }
+            if (declaration != null) {
+                KrtNestedTypePath item = new KrtNestedTypePath(); item.declaration = KrtNativeNestedOrigin(declaration);
+                item.syntax = component; item.previous = path; path = item;
+            }
+            if (component == syntax) { component = syntax.right; } else { component = component.next; }
         }
-        if (declaration != null) {
-            KrtNestedTypePath item = new KrtNestedTypePath(); item.declaration = KrtNativeNestedOrigin(declaration);
-            item.syntax = component; item.previous = path; path = item;
-        }
-        if (component == syntax) { component = syntax.right; } else { component = component.next; }
+    } finally {
+        while (path != null) { KrtNestedTypePath previous = path.previous; delete path; path = previous; }
+        while (visited != null) { KrtAstNode next = visited.next; delete visited; visited = next; }
     }
 }
 
@@ -454,7 +460,7 @@ void KrtModuleGenericNestedPath(KrtAbiBytes bytes,KrtNestedTypePath path,KrtAstN
     if (component.left == null && declaration.native_generic_parameters != null) {
         KrtAstNode concrete = KrtNativeNestedContext(method.native_context,declaration);
         if (concrete == null) { bytes.ok = false; return; }
-        KrtAstNode shape = KrtAstMake(KrtAstKind.Type,concrete.start,0); shape.native_type = concrete;
+        KrtAstNode shape = KrtAstMake(KrtAstKind.Type,concrete.start,0); if (shape == null) { bytes.ok = false; return; } shape.native_type = concrete;
         KrtModuleGenericActual(bytes,shape,source,depth + 1); return;
     }
     if (declaration.native_owner != null) {
@@ -465,7 +471,7 @@ void KrtModuleGenericNestedPath(KrtAbiBytes bytes,KrtNestedTypePath path,KrtAstN
             KrtAstNode owner = KrtNativeNestedContext(method.native_context,KrtNativeNestedOrigin(declaration.native_owner));
             if (owner == null && !KrtNativeIsTemplate(declaration.native_owner)) { owner = declaration.native_owner; }
             if (owner == null) { bytes.ok = false; return; }
-            KrtAstNode shape = KrtAstMake(KrtAstKind.Type,owner.start,0); shape.native_type = owner;
+            KrtAstNode shape = KrtAstMake(KrtAstKind.Type,owner.start,0); if (shape == null) { bytes.ok = false; return; } shape.native_type = owner;
             KrtModuleGenericActual(bytes,shape,source,depth + 1);
         }
     }
@@ -563,7 +569,7 @@ KrtAstNode KrtNativeDeferredAliasFamily(KrtAstNode context,KrtAstNode syntax,Krt
         if (enclosing == null || KrtNativeIsTemplate(enclosing)) { return null; }
     }
     if (enclosing == owner.native_owner) { return owner; }
-    KrtAstNode view = KrtAstMake(KrtAstKind.TypeDeclaration,owner.start,owner.length);
+    KrtAstNode view = KrtAstMake(KrtAstKind.TypeDeclaration,owner.start,owner.length); if (view == null) { return null; }
     view.native_generic_origin = owner; view.native_owner = enclosing;
     view.syntax_modifiers = owner.syntax_modifiers; return view;
 }
@@ -572,7 +578,7 @@ bool KrtNativeBindDeferredUsingAlias(KrtAstNode statement,KrtNativeBinding bindi
     if (!KrtSourcesDeferredAlias(statement.start)) { return true; }
     KrtAstNode directive = statement.left;
     if (directive == null || directive.type_length <= 0) { return KrtNativeBindingError(binding,statement); }
-    KrtAstNode context = KrtAstMake(KrtAstKind.Type,statement.start,0);
+    KrtAstNode context = KrtAstMake(KrtAstKind.Type,statement.start,0); if (context == null) { return false; }
     context.native_scope = statement.native_scope; context.native_using_scope = statement.native_using_scope;
     context.native_context = binding.unit.native_context != null ? binding.unit.native_context : binding.unit.native_owner;
     KrtAstNode descriptor = KrtNativeAliasDescriptor(context,directive,binding.module,binding.source);
@@ -603,7 +609,7 @@ KrtUsingScope KrtNativeAliasNameFrame(KrtUsingScope original) {
     return first;
 }
 
-KrtAstNode KrtNativeAliasSymbolicPath(KrtAstNode syntax,KrtAstNode context,KrtNativeBinding binding,bool inherited,int32 depth) {
+KrtAstNode KrtNativeAliasSymbolicPath(KrtAstNode syntax,KrtAstNode context,KrtNativeBinding binding,bool inherited) {
     return KrtNativeAliasSymbolicPathVisited(syntax,context,binding,inherited,null);
 }
 
@@ -660,14 +666,14 @@ KrtAstNode KrtNativeAliasSymbolicPathVisited(KrtAstNode syntax,KrtAstNode contex
     }
 }
 
-KrtAstNode KrtNativeAliasSymbolicBase(KrtAstNode owner,KrtAstNode base_syntax,KrtNativeBinding binding,int32 depth) {
+KrtAstNode KrtNativeAliasSymbolicBase(KrtAstNode owner,KrtAstNode base_syntax,KrtNativeBinding binding) {
     return KrtNativeAliasSymbolicBaseVisited(owner,base_syntax,binding,null);
 }
 
 KrtAstNode KrtNativeAliasSymbolicBaseVisited(KrtAstNode owner,KrtAstNode base_syntax,KrtNativeBinding binding,KrtAstNode visited) {
     if(base_syntax==null||KrtNativeAliasSeen(visited,base_syntax)){return null;}
     visited=KrtNativeAliasVisit(visited,base_syntax);
-    KrtAstNode context = KrtAstMake(KrtAstKind.Type,base_syntax.start,0);
+    KrtAstNode context = KrtAstMake(KrtAstKind.Type,base_syntax.start,0); if (context == null) { return null; }
     context.native_scope = owner.native_scope; context.native_using_scope = owner.native_using_scope; context.native_context = owner;
     KrtAstNode syntax = base_syntax.syntax_type != null ? base_syntax.syntax_type : KrtNativeTypeSyntax(binding.source,base_syntax.type_start,base_syntax.type_length);
     return KrtNativeAliasSymbolicPathVisited(syntax,context,binding,false,visited);
@@ -676,13 +682,13 @@ KrtAstNode KrtNativeAliasSymbolicBaseVisited(KrtAstNode owner,KrtAstNode base_sy
 // Breadth first traversal shares a nominal ancestor and uses the nearest
 // declaration tier, matching concrete nested-name lookup. Source declaration
 // identity bounds the work without a fixed inheritance-depth limit.
-KrtAstNode KrtNativeAliasSymbolicOwners(KrtAstNode owner,KrtNativeBinding binding,int32 depth) {
+KrtAstNode KrtNativeAliasSymbolicOwners(KrtAstNode owner,KrtNativeBinding binding) {
     return KrtNativeAliasSymbolicOwnersVisited(owner,binding,null);
 }
 
 KrtAstNode KrtNativeAliasSymbolicOwnersVisited(KrtAstNode owner,KrtNativeBinding binding,KrtAstNode visited) {
     if (owner == null) { return null; }
-    KrtAstNode first = KrtAstMake(KrtAstKind.Type,owner.start,0); first.native_type = KrtNativeNestedOrigin(owner);
+    KrtAstNode first = KrtAstMake(KrtAstKind.Type,owner.start,0); if (first == null) { return null; } first.native_type = KrtNativeNestedOrigin(owner);
     KrtAstNode tail = first; KrtAstNode entry = first;
     while (entry != null) {
         KrtAstNode base_syntax = entry.native_type.left;
@@ -692,7 +698,7 @@ KrtAstNode KrtNativeAliasSymbolicOwnersVisited(KrtAstNode owner,KrtNativeBinding
                 parent = KrtNativeNestedOrigin(parent); KrtAstNode previous = first; bool seen = false;
                 while (previous != null) { if (previous.native_type == parent) { seen = true; break; } previous = previous.next; }
                 if (!seen) {
-                    KrtAstNode next = KrtAstMake(KrtAstKind.Type,parent.start,0); next.native_type = parent; next.native_size = entry.native_size + 1;
+                    KrtAstNode next = KrtAstMake(KrtAstKind.Type,parent.start,0); if (next == null) { return null; } next.native_type = parent; next.native_size = entry.native_size + 1;
                     tail.next = next; tail = next;
                 }
             }
@@ -703,7 +709,7 @@ KrtAstNode KrtNativeAliasSymbolicOwnersVisited(KrtAstNode owner,KrtNativeBinding
     return first;
 }
 
-KrtAstNode KrtNativeAliasSymbolicNested(KrtAstNode owner,int64 start,int64 length,int32 arity,KrtNativeBinding binding,int32 depth) {
+KrtAstNode KrtNativeAliasSymbolicNested(KrtAstNode owner,int64 start,int64 length,int32 arity,KrtNativeBinding binding) {
     return KrtNativeAliasSymbolicNestedVisited(owner,start,length,arity,binding,null);
 }
 
@@ -723,7 +729,7 @@ KrtAstNode KrtNativeAliasSymbolicNestedVisited(KrtAstNode owner,int64 start,int6
     return chosen;
 }
 
-bool KrtNativeAliasSymbolicDerives(KrtAstNode actual,KrtAstNode expected,KrtNativeBinding binding,int32 depth) {
+bool KrtNativeAliasSymbolicDerives(KrtAstNode actual,KrtAstNode expected,KrtNativeBinding binding) {
     return KrtNativeAliasSymbolicDerivesVisited(actual,expected,binding,null);
 }
 
@@ -734,7 +740,7 @@ bool KrtNativeAliasSymbolicDerivesVisited(KrtAstNode actual,KrtAstNode expected,
     return false;
 }
 
-bool KrtNativeAliasSymbolicAccess(KrtAstNode declaration,KrtNativeBinding binding,int32 depth) {
+bool KrtNativeAliasSymbolicAccess(KrtAstNode declaration,KrtNativeBinding binding) {
     if(declaration==null){return false;}
     KrtAstNode visited=null;
     while(declaration!=null){
@@ -776,7 +782,7 @@ bool KrtNativeAliasParameterName(KrtAstNode context,int64 start,int64 length,Krt
 
 bool KrtNativeAliasNamespaceScope(KrtAstNode scope,KrtAstNode target,KrtAstNode context,KrtNativeBinding binding) {
     while (scope != null && scope.name_length > 0) {
-        KrtAstNode declaration = KrtAstMake(KrtAstKind.TypeDeclaration,scope.start,scope.length);
+        KrtAstNode declaration = KrtAstMake(KrtAstKind.TypeDeclaration,scope.start,scope.length); if (declaration == null) { return false; }
         declaration.name_start = scope.name_start; declaration.name_length = scope.name_length; declaration.native_scope = scope.left;
         if (KrtNativeVisibleUsingName(declaration,context.native_scope,context.native_using_scope,binding.source,target.name_start,target.name_length)) { return true; }
         scope = scope.left;
@@ -788,7 +794,7 @@ bool KrtNativeAliasNamespaceSyntax(KrtAstNode reference,KrtAstNode target,KrtAst
     while (reference != null) {
         KrtAstNode declaration = reference.left;
         if (reference.kind == KrtAstKind.NamespaceDeclaration && declaration != null) {
-            KrtAstNode name = KrtAstMake(KrtAstKind.TypeDeclaration,declaration.start,declaration.length);
+            KrtAstNode name = KrtAstMake(KrtAstKind.TypeDeclaration,declaration.start,declaration.length); if (name == null) { return false; }
             name.name_start = declaration.name_start; name.name_length = declaration.name_length; name.native_scope = reference.native_scope;
             if (name.name_length > 0 && KrtNativeVisibleUsingName(name,context.native_scope,context.native_using_scope,binding.source,target.name_start,target.name_length)) { return true; }
             if (KrtNativeAliasNamespaceSyntax(reference.syntax_declarations,target,context,binding)) { return true; }
@@ -798,11 +804,11 @@ bool KrtNativeAliasNamespaceSyntax(KrtAstNode reference,KrtAstNode target,KrtAst
     return false;
 }
 
-bool KrtNativeAliasTargetAllowed(KrtAstNode directive,KrtAstNode context,KrtNativeBinding binding,KrtAstNode visited,int32 depth) {
+bool KrtNativeAliasTargetAllowed(KrtAstNode directive,KrtAstNode context,KrtNativeBinding binding,KrtAstNode visited) {
     while(directive!=null){
     KrtAstNode previous = visited;
     while (previous != null) { if (previous.native_type == directive) { return false; } previous = previous.next; }
-    KrtAstNode record = KrtAstMake(KrtAstKind.Type,directive.start,0); record.native_type = directive; record.next = visited;
+    KrtAstNode record = KrtAstMake(KrtAstKind.Type,directive.start,0); if (record == null) { return false; } record.native_type = directive; record.next = visited;
     KrtAstNode syntax = KrtNativeTypeSyntax(binding.source,directive.name_start,directive.name_length);
     if (syntax == null) { return false; }
     if (syntax.right == null && syntax.left == null) {
@@ -815,9 +821,9 @@ bool KrtNativeAliasTargetAllowed(KrtAstNode directive,KrtAstNode context,KrtNati
         KrtAstNode alias = KrtNativeUsingTypeAlias(context.native_using_scope,binding.source,syntax.name_start,syntax.name_length);
         if(alias!=null){context=KrtNativeAliasContext(context,alias);directive=alias;visited=record;continue;}
     }
-    KrtAstNode declaration = KrtNativeAliasSymbolicPath(syntax,context,binding,true,0);
+    KrtAstNode declaration = KrtNativeAliasSymbolicPath(syntax,context,binding,true);
     if (declaration != null) {
-        if (KrtNativeAliasSymbolicAccess(declaration,binding,0)) { return true; }
+        if (KrtNativeAliasSymbolicAccess(declaration,binding)) { return true; }
         KrtDiagnostic("E_ACCESS",8,directive.start); return KrtNativeAccessError(binding,directive);
     }
     KrtAstNode candidate = binding.module.declarations;
@@ -851,10 +857,10 @@ bool KrtNativeAliasTargetAllowed(KrtAstNode directive,KrtAstNode context,KrtNati
 bool KrtNativeValidateAliasSymbol(KrtAstNode statement,KrtNativeBinding binding) {
     KrtAstNode directive = statement.left;
     if (directive == null || directive.type_length <= 0) { return true; }
-    KrtAstNode context = KrtAstMake(KrtAstKind.Type,statement.start,0);
+    KrtAstNode context = KrtAstMake(KrtAstKind.Type,statement.start,0); if (context == null) { return false; }
     context.native_scope = statement.native_scope; context.native_using_scope = statement.native_using_scope;
     context.native_context = binding.unit.native_context != null ? binding.unit.native_context : binding.unit.native_owner;
-    if (KrtNativeAliasTargetAllowed(directive,context,binding,null,0)) { return true; }
+    if (KrtNativeAliasTargetAllowed(directive,context,binding,null)) { return true; }
     if (binding.module.native_error == 10) { return false; }
     KrtDiagnosticMessage("E_IMPORT",8,statement.start,"cannot resolve using alias target");
     return KrtNativeBindingError(binding,statement);
@@ -877,7 +883,7 @@ bool KrtNativeValidateDeclarationAliases(KrtAstNode module,int64 source,KrtNativ
     KrtNativeBinding binding = new KrtNativeBinding(); binding.module = module; binding.source = source; binding.error_start = -1;
     KrtAstNode declaration = module.declarations;
     while (declaration != null) {
-        KrtAstNode caller = KrtAstMake(KrtAstKind.Function,declaration.start,0);
+        KrtAstNode caller = KrtAstMake(KrtAstKind.Function,declaration.start,0); if (caller == null) { return false; }
         caller.native_owner = declaration; caller.native_context = declaration; caller.native_scope = declaration.native_scope;
         caller.native_using_scope = declaration.native_using_scope; binding.unit = caller;
         KrtAstNode reference = declaration.syntax_declarations;

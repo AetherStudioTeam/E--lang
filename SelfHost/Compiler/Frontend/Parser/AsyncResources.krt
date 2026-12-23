@@ -11,7 +11,7 @@ KrtAstNode KrtParserParseResourceUsing(KrtParser parser,bool asynchronous) {
             int64 name_start = probe.token.start; int64 name_length = probe.token.length; KrtLexerNext(probe.lexer,probe.token);
             if (KrtParserTokenText(probe,61)) {
                 KrtLexerNext(probe.lexer,probe.token); KrtParserCommit(parser,probe);
-                variable = KrtAstMake(KrtAstKind.Variable,type.start,name_start+name_length-type.start);
+                variable = KrtAstMake(KrtAstKind.Variable,type.start,name_start+name_length-type.start); if (variable == null) { return null; }
                 variable.syntax_type = type; variable.type_start = type.type_start; variable.type_length = type.type_length;
                 variable.name_start = name_start; variable.name_length = name_length;
                 variable.native_readonly = true; variable.syntax_modifiers = 4096;
@@ -23,7 +23,7 @@ KrtAstNode KrtParserParseResourceUsing(KrtParser parser,bool asynchronous) {
     KrtParserValueName previous_values=parser.value_names;
     if(variable!=null){KrtParserAddValueName(parser,variable.name_start,variable.name_length);}
     KrtAstNode body = KrtParserParseBody(parser);parser.value_names=previous_values;
-    KrtAstNode statement = KrtAstMake(KrtAstKind.UsingResource,start,parser.token.start-start);
+    KrtAstNode statement = KrtAstMake(KrtAstKind.UsingResource,start,parser.token.start-start); if (statement == null) { return null; }
     statement.left = value; statement.body = body; statement.declarations = variable;
     statement.syntax_modifiers = asynchronous ? 512 : 0; statement.child_count = variable == null ? 2 : 3;
     return statement;

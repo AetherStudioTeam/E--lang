@@ -29,8 +29,8 @@ bool KrtNativePrepareConstructorCalls(KrtAstNode type,KrtAstNode method,KrtAstNo
     while (parent != null && parent.native_type.value == 1) {
         call = method.native_base_call;
         while (call != null && call.native_type != parent.native_type) { call = call.next; }
-        if (call == null) { call = KrtAstMake(KrtAstKind.Call,method.start,0); call.op = 222; call.native_type = parent.native_type; }
-        KrtAstNode statement = KrtAstMake(KrtAstKind.Expression,call.start,call.length);
+        if (call == null) { call = KrtAstMake(KrtAstKind.Call,method.start,0); if (call == null) { return false; } call.op = 222; call.native_type = parent.native_type; }
+        KrtAstNode statement = KrtAstMake(KrtAstKind.Expression,call.start,call.length); if (statement == null) { return false; }
         statement.left = call; call.native_scope = method.native_scope; call.native_context = method.native_context;
         call.native_using_scope = method.native_using_scope;
         if (tail == null) { first = statement; } else { tail.next = statement; } tail = statement;
@@ -43,7 +43,7 @@ bool KrtNativePrepareConstructorCalls(KrtAstNode type,KrtAstNode method,KrtAstNo
 bool KrtNativeConstructorVisited(KrtNativeConstructorPlan plan,KrtAstNode owner) {
     KrtAstNode entry = plan.visited;
     while (entry != null) { if (entry.native_type == owner) { return true; } entry = entry.next; }
-    entry = KrtAstMake(KrtAstKind.Type,owner.start,0); entry.native_type = owner;
+    entry = KrtAstMake(KrtAstKind.Type,owner.start,0); if (entry == null) { return false; } entry.native_type = owner;
     entry.next = plan.visited; plan.visited = entry; return false;
 }
 
@@ -77,7 +77,7 @@ bool KrtNativeBindConstructorInPlan(KrtAstNode call,KrtNativeBinding binding) {
     KrtAstNode instance = KrtNativeCloneAst(origin,origin.native_context,false);
     instance.native_constructor_plan = plan; instance.native_constructor_origin = origin;
     instance.native_bound = false;
-    KrtAstNode entry = KrtAstMake(KrtAstKind.Type,origin.start,0); entry.native_target = instance;
+    KrtAstNode entry = KrtAstMake(KrtAstKind.Type,origin.start,0); if (entry == null) { return false; } entry.native_target = instance;
     entry.next = plan.instances; plan.instances = entry;
     KrtParserAppendDeclaration(binding.module,instance); call.native_target = instance;
     // Bind depth first so shared ancestors and their arguments follow source

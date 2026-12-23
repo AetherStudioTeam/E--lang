@@ -37,7 +37,7 @@ bool KrtNativePlatformIntrinsic(KrtAstNode node,KrtNativeBinding binding,string 
 bool KrtNativeForeignSignatureSupported(KrtAstNode declaration,KrtAstNode ast,int64 source){
     if(declaration.native_generic_parameters!=null||(declaration.native_owner!=null&&!declaration.native_static)){return false;}
     int32 index=-1;
-    while(index<declaration.parameter_count){KrtAstNode type=KrtAstMake(KrtAstKind.Type,declaration.start,0);
+    while(index<declaration.parameter_count){KrtAstNode type=KrtAstMake(KrtAstKind.Type,declaration.start,0); if (type == null) { return false; }
         if(!KrtNativeSignatureType(type,declaration,index,ast,source)){return false;}
         if(index>=0){type.native_ref=declaration.parameter_refs[index];}
         KrtForeignShape shape=KrtForeignShapeFromType(type,0);if(!shape.ok||(index>=0&&shape.kind==0)){return false;}index++;

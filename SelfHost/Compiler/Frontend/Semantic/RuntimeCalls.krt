@@ -13,7 +13,7 @@ KrtAstNode KrtNativeRuntimeFunction(KrtNativeBinding binding,string name) {
 }
 
 bool KrtNativeBindRuntimeArgument(KrtAstNode argument,KrtAstNode target,int32 index,KrtNativeBinding binding) {
-    KrtAstNode expected=KrtAstMake(KrtAstKind.Type,argument.start,0);
+    KrtAstNode expected=KrtAstMake(KrtAstKind.Type,argument.start,0); if (expected == null) { return false; }
     if(index<0||index>=target.parameter_count||target.parameter_refs[index]||
        !KrtNativeSignatureType(expected,target,index,binding.module,binding.source)){
         return KrtNativeBindingError(binding,argument);

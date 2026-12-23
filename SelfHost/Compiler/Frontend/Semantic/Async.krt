@@ -81,13 +81,13 @@ bool KrtNativePrepareAsync(KrtAstNode unit,KrtNativeBinding binding) {
     plan.dispose_future_requirement = KrtNativeGeneratorContract(unit.native_type,"DisposeAsync",binding);
     if (plan.move_requirement == null || plan.current_requirement == null || plan.dispose_requirement == null ||
         plan.completed_requirement == null || plan.awaiter_requirement == null || plan.dispose_future_requirement == null) { return KrtNativeAsyncError(binding,unit); }
-    KrtAstNode result = KrtAstMake(KrtAstKind.Type,unit.start,0);
+    KrtAstNode result = KrtAstMake(KrtAstKind.Type,unit.start,0); if (result == null) { return false; }
     if (!KrtNativeSignatureType(result,plan.move_requirement,-1,binding.module,binding.source) || !result.native_boolean ||
         !KrtNativeSignatureType(result,plan.completed_requirement,-1,binding.module,binding.source) || !result.native_boolean ||
         !KrtNativeSignatureType(result,plan.dispose_requirement,-1,binding.module,binding.source) || !KrtNativeVoidValue(result)) {
         return KrtNativeAsyncError(binding,unit);
     }
-    plan.element_type = KrtAstMake(KrtAstKind.Type,unit.start,0);
+    plan.element_type = KrtAstMake(KrtAstKind.Type,unit.start,0); if (plan.element_type == null) { return false; }
     if (!KrtNativeSignatureType(plan.element_type,plan.current_requirement,-1,binding.module,binding.source)) { return KrtNativeAsyncError(binding,unit); }
     if (!KrtNativeSignatureType(result,plan.awaiter_requirement,-1,binding.module,binding.source) ||
         result.native_type != unit.native_type || result.native_array || result.native_pointer_depth != 0) { return KrtNativeAsyncError(binding,unit); }
@@ -130,7 +130,7 @@ bool KrtNativeBindAsyncReturn(KrtAstNode statement,KrtNativeBinding binding) {
         if (statement.left != null && (!KrtNativeBindExpression(statement.left,binding) || KrtNativeVoidValue(statement.left) ||
             statement.left.kind == KrtAstKind.Null || statement.left.native_stack_borrow)) { return KrtNativeAsyncError(binding,statement); }
         if (plan.element_type == null) {
-            plan.element_type = KrtAstMake(KrtAstKind.Type,statement.start,0);
+            plan.element_type = KrtAstMake(KrtAstKind.Type,statement.start,0); if (plan.element_type == null) { return false; }
             if (statement.left == null) { plan.element_type.native_void_pointer = true; plan.element_type.native_width = 8; }
             else { KrtNativeCopyType(plan.element_type,statement.left); }
         } else if (statement.left != null && !KrtNativeCompatibleValue(plan.element_type,statement.left)) {
@@ -153,7 +153,7 @@ bool KrtNativeInferAsyncTask(KrtAstNode unit,KrtNativeBinding binding) {
     KrtNativeGeneratorPlan inferred = binding.generator;
     if (inferred == null || !inferred.inferred_task) { return KrtNativeAsyncError(binding,unit); }
     if (inferred.element_type == null) {
-        inferred.element_type = KrtAstMake(KrtAstKind.Type,unit.start,0); inferred.element_type.native_void_pointer = true; inferred.element_type.native_width = 8;
+        inferred.element_type = KrtAstMake(KrtAstKind.Type,unit.start,0); if (inferred.element_type == null) { return false; } inferred.element_type.native_void_pointer = true; inferred.element_type.native_width = 8;
     }
     bool is_void = KrtNativeVoidValue(inferred.element_type); KrtAstNode declaration = binding.module.declarations; KrtAstNode protocol = null;
     while (declaration != null) {
@@ -167,11 +167,11 @@ bool KrtNativeInferAsyncTask(KrtAstNode unit,KrtNativeBinding binding) {
     }
     if (protocol == null) { return KrtNativeAsyncError(binding,unit); }
     if (!is_void) {
-        KrtAstNode argument = KrtAstMake(KrtAstKind.Type,unit.start,0); KrtNativeCopyType(argument,inferred.element_type);
+        KrtAstNode argument = KrtAstMake(KrtAstKind.Type,unit.start,0); if (argument == null) { return false; } KrtNativeCopyType(argument,inferred.element_type);
         protocol = KrtNativeInstantiateClass(protocol,argument,binding.module);
         if (protocol == null || !KrtNativeResolveInheritance(protocol,binding.module,binding.source)) { return KrtNativeAsyncError(binding,unit); }
     }
-    KrtAstNode result = KrtAstMake(KrtAstKind.Type,unit.start,0); result.native_type = protocol; result.native_width = 8;
+    KrtAstNode result = KrtAstMake(KrtAstKind.Type,unit.start,0); if (result == null) { return false; } result.native_type = protocol; result.native_width = 8;
     result.native_storage_size = 8; result.native_alignment = 8;
     unit.native_closure_signature.native_type = result; unit.native_closure_signature.native_readonly = false; KrtNativeCopyType(unit,result);
     return KrtNativePrepareAsync(unit,binding);

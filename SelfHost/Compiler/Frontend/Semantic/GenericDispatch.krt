@@ -26,11 +26,29 @@ bool KrtNativePrepareGenericDispatch(KrtAstNode module, int64 source) {
                     KrtAstNode implementation = declaration.native_owner.value == 3 ?
                         KrtNativeFindInterfaceImplementation(actual,declaration,module,source) :
                         KrtNativeFindVirtualImplementation(actual,slot);
-                    if (implementation == null || implementation.native_abstract || implementation.native_generic_parameters == null ||
-                        !KrtNativeCheckConstraints(implementation,instance.native_type_arguments,module,source)) { return false; }
+                    if (implementation == null) {
+                        module.native_error = 4; module.native_offset = (int32)actual.start;
+                        KrtDiagnostic("E_UNDEFINED_METHOD",18,actual.start); return false;
+                    }
+                    if (implementation.native_abstract || implementation.native_generic_parameters == null) {
+                        module.native_error = 4; module.native_offset = (int32)implementation.start;
+                        KrtDiagnostic("E_UNDEFINED_METHOD",18,implementation.start); return false;
+                    }
+                    if (!KrtNativeCheckConstraints(implementation,instance.native_type_arguments,module,source)) {
+                        module.native_error = 6; module.native_offset = (int32)implementation.start;
+                        KrtDiagnostic("E_GENERIC_CONSTRAINT",20,implementation.start); return false;
+                    }
                     KrtAstNode specialized = KrtNativeInstantiateFunction(implementation,instance.native_type_arguments,module);
-                    if (specialized == null) { return false; }
+                    if (specialized == null) {
+                        if (module.native_error == 0) { module.native_error = 18; }
+                        module.native_offset = (int32)implementation.start;
+                        KrtNativeBindingDiagnostic(module,implementation.start); return false;
+                    }
                     KrtAstNode entry = KrtAstMake(KrtAstKind.Type,actual.start,0);
+                    if (entry == null) {
+                        module.native_offset = (int32)actual.start;
+                        KrtDiagnostic("E_MEMORY",8,actual.start); return false;
+                    }
                     entry.native_type = actual; entry.native_target = specialized;
                     entry.native_offset = implementation.native_owner.value == 2 ? 16 : 0;
                     if (first == null) { first = entry; } else { tail.next = entry; } tail = entry;

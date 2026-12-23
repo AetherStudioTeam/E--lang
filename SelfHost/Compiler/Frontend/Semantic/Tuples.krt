@@ -5,7 +5,7 @@ bool KrtNativeDescribeTuple(KrtAstNode node, KrtAstNode fields, KrtAstNode modul
     KrtAstNode type = module.native_tuple_types;
     while (type != null && !KrtNativeTypeListEqual(type.body,fields)) { type = type.next; }
     if (type == null) {
-        type = KrtAstMake(KrtAstKind.TupleType,node.start,0);
+        type = KrtAstMake(KrtAstKind.TupleType,node.start,0); if (type == null) { return false; }
         type.value = 2; type.syntax_modifiers = 1;
         type.body = fields; type.native_inheritance_state = 2;
         type.next = module.native_tuple_types; module.native_tuple_types = type;
@@ -22,7 +22,7 @@ bool KrtNativeAnnotateTuple(KrtAstNode node, KrtAstNode module, int64 source, in
     KrtAstNode item = syntax.left;
     KrtAstNode first = null; KrtAstNode last = null;
     while (item != null) {
-        KrtAstNode field = KrtAstMake(KrtAstKind.Variable,item.start,item.length);
+        KrtAstNode field = KrtAstMake(KrtAstKind.Variable,item.start,item.length); if (field == null) { return false; }
         field.native_context = node.native_context; field.native_scope = node.native_scope;
         field.native_using_scope = node.native_using_scope;
         field.type_start = item.type_start; field.type_length = item.type_length;
@@ -69,7 +69,7 @@ bool KrtNativeBindTuple(KrtAstNode node, KrtAstNode expected, KrtNativeBinding b
         if (expected == null) {
             if (!KrtNativeBindExpression(value,binding)) { return false; }
             if (KrtNativeVoidValue(value) || value.kind == KrtAstKind.Null) { return KrtNativeBindingError(binding,value); }
-            field = KrtAstMake(KrtAstKind.Variable,value.start,0);
+            field = KrtAstMake(KrtAstKind.Variable,value.start,0); if (field == null) { return false; }
             KrtNativeCopyType(field,value); field.native_stack_borrow = false;
             if (first == null) { first = field; } else { last.next = field; }
             last = field;
