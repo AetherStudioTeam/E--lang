@@ -1969,7 +1969,15 @@ ASTNode* parser_parse_statement(Parser* parser) {
         int capacity = 0;
         char* alias = NULL;
 
-        if (parser->current_token.type == TOKEN_IDENTIFIER && parser_peek_after(parser, 1) == TOKEN_ASSIGN) {
+        bool has_alias = false;
+        if (parser->current_token.type == TOKEN_IDENTIFIER) {
+            ParserLookahead look;
+            parser_lookahead_begin(parser, &look);
+            parser_lookahead_advance(&look);
+            has_alias = look.current == TOKEN_ASSIGN;
+            parser_lookahead_end(&look);
+        }
+        if (has_alias) {
             alias = KrtParserStrdup(parser, parser->current_token.value);
             parser_advance(parser);
             parser_advance(parser);
