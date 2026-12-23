@@ -2535,6 +2535,7 @@ bool KrtSemanticValidateCompilationUnit(KrtAstNode unit) {
 
 bool KrtSemanticValidateFunctionNames(KrtAstNode unit,int64 source){
     if(unit==null||unit.kind!=KrtAstKind.Program){return false;}
+    if(!KrtSemanticResolveForwardDeclarations(unit,source)){return false;}
     KrtAstNode types=null;KrtAstNode functions=null;
     bool indexed=false;bool result=false;
     try{
@@ -3358,7 +3359,9 @@ bool KrtSemanticValidateFunctionNamesIndexed(KrtAstNode unit, int64 source,KrtAs
             if (current.native_owner == other.native_owner && KrtNativeGenericArity(current) == KrtNativeGenericArity(other) && !KrtNativeAccessSeparateFiles(current,other) && KrtScopeEqual(current.native_scope, other.native_scope, source) && current.parameter_count == other.parameter_count &&
                 KrtSemanticSameName(source, current.name_start, current.name_length, other.name_start, other.name_length)) {
                 if (current.native_generic_parameters != null) {
-                    if (KrtNativeOpenMethodSignatureEqual(current,other,unit,source,false)) { return false; }
+                    if (KrtNativeOpenMethodSignatureEqual(current,other,unit,source,false)) {
+                        KrtSemanticFunctionDiagnostic(current,source,"duplicate function definition: "); return false;
+                    }
                     entry=KrtNativeFunctionCandidateNext(entry,functions,source);
                     other=entry==null?null:entry.declaration; continue;
                 }
@@ -3368,13 +3371,119 @@ bool KrtSemanticValidateFunctionNamesIndexed(KrtAstNode unit, int64 source,KrtAs
                         current.parameter_type_starts[index], current.parameter_type_lengths[index], other.parameter_type_starts[index], other.parameter_type_lengths[index])) { same = false; }
                     index = index + 1;
                 }
-                if (same) { return false; }
+                if (same) { KrtSemanticFunctionDiagnostic(current,source,"duplicate function definition: "); return false; }
             }
             entry=KrtNativeFunctionCandidateNext(entry,functions,source);
             other=entry==null?null:entry.declaration;
         }
         current = current.next;
     }
+    return true;
+}
+
+// Forward declarations (parser op 223) are signatures, not functions. A
+// matching definition consumes the declaration from the module function list
+// so it never becomes a second function or symbol. Unmatched declarations
+// remain for the existing lowering path, which rejects bodyless functions.
+bool KrtSemanticIsForwardDeclaration(KrtAstNode node) {
+    return node != null && node.kind == KrtAstKind.Function && node.native_owner == null &&
+        node.op == 223 && !node.native_abstract && !node.native_virtual;
+}
+
+bool KrtSemanticIsFunctionDefinition(KrtAstNode node) {
+    return node != null && node.kind == KrtAstKind.Function && node.native_owner == null &&
+        node.op == 0 && !node.native_abstract && !node.native_virtual;
+}
+
+bool KrtSemanticSameFunctionIdentity(KrtAstNode first, KrtAstNode second, int64 source) {
+    return first.native_owner == second.native_owner &&
+        KrtNativeGenericArity(first) == KrtNativeGenericArity(second) &&
+        !KrtNativeAccessSeparateFiles(first, second) &&
+        KrtScopeEqual(first.native_scope, second.native_scope, source) &&
+        KrtSemanticSameName(source, first.name_start, first.name_length, second.name_start, second.name_length);
+}
+
+// Free functions have no implicit receiver, so parameter comparison starts at 0.
+bool KrtSemanticFreeFunctionSignatureEqual(KrtAstNode first, KrtAstNode second, KrtAstNode module, int64 source, bool include_return) {
+    if (first.parameter_count != second.parameter_count) { return false; }
+    if (first.native_generic_parameters != null || second.native_generic_parameters != null) {
+        return KrtNativeOpenMethodSignatureEqual(first, second, module, source, include_return);
+    }
+    int32 index = 0;
+    while (index < first.parameter_count) {
+        if (first.parameter_refs[index] != second.parameter_refs[index]) { return false; }
+        KrtAstNode left = KrtAstMake(KrtAstKind.Type, first.start, 0);
+        left.native_scope = first.native_scope; left.native_context = first.native_context; left.native_using_scope = first.native_using_scope;
+        KrtAstNode right = KrtAstMake(KrtAstKind.Type, second.start, 0);
+        right.native_scope = second.native_scope; right.native_context = second.native_context; right.native_using_scope = second.native_using_scope;
+        if (!KrtNativeAnnotateType(left, module, source, first.parameter_type_starts[index], first.parameter_type_lengths[index]) ||
+            !KrtNativeAnnotateType(right, module, source, second.parameter_type_starts[index], second.parameter_type_lengths[index]) ||
+            !KrtNativeExactFunctionValue(left, right)) { return false; }
+        index = index + 1;
+    }
+    if (!include_return) { return true; }
+    bool first_void = first.type_length == 0 || KrtNativeSpanWord(source, first.type_start, first.type_length, "void");
+    bool second_void = second.type_length == 0 || KrtNativeSpanWord(source, second.type_start, second.type_length, "void");
+    if (first_void || second_void) { return first_void && second_void; }
+    KrtAstNode left_result = KrtAstMake(KrtAstKind.Type, first.start, 0);
+    left_result.native_scope = first.native_scope; left_result.native_context = first.native_context; left_result.native_using_scope = first.native_using_scope;
+    KrtAstNode right_result = KrtAstMake(KrtAstKind.Type, second.start, 0);
+    right_result.native_scope = second.native_scope; right_result.native_context = second.native_context; right_result.native_using_scope = second.native_using_scope;
+    return KrtNativeSignatureType(left_result, first, -1, module, source) &&
+        KrtNativeSignatureType(right_result, second, -1, module, source) &&
+        KrtNativeExactFunctionValue(left_result, right_result);
+}
+
+void KrtSemanticFunctionDiagnostic(KrtAstNode declaration, int64 source, string prefix) {
+    if (KrtCurrentDiagnostics == null) { return; }
+    int64 name = KrtDriverCopyString(source + declaration.name_start, declaration.name_length);
+    int64 message = KrtDriverConcat((int64)prefix, name);
+    KrtDiagnosticMessage("E_MODULE", 8, 0, (string)message);
+}
+
+bool KrtSemanticResolveForwardDeclarations(KrtAstNode unit, int64 source) {
+    if (unit == null || unit.kind != KrtAstKind.Program) { return false; }
+    KrtAstNode previous = null;
+    KrtAstNode current = unit.left;
+    bool changed = false;
+    while (current != null) {
+        KrtAstNode next = current.next;
+        if (KrtSemanticIsForwardDeclaration(current)) {
+            bool matched = false;
+            bool duplicate = false;
+            bool conflicting = false;
+            KrtAstNode other = unit.left;
+            while (other != null) {
+                if (other != current && KrtSemanticSameFunctionIdentity(current, other, source)) {
+                    if (KrtSemanticIsFunctionDefinition(other)) {
+                        if (KrtSemanticFreeFunctionSignatureEqual(current, other, unit, source, true)) { matched = true; }
+                        else { conflicting = true; }
+                    } else if (KrtSemanticIsForwardDeclaration(other)) {
+                        if (KrtSemanticFreeFunctionSignatureEqual(current, other, unit, source, true)) {
+                            if (other.start < current.start) { duplicate = true; }
+                        } else if (KrtSemanticFreeFunctionSignatureEqual(current, other, unit, source, false)) {
+                            conflicting = true;
+                        }
+                    }
+                }
+                other = other.next;
+            }
+            if (!matched && conflicting) {
+                KrtSemanticFunctionDiagnostic(current, source, "conflicting function declaration: ");
+                return false;
+            }
+            if (matched || duplicate) {
+                if (previous == null) { unit.left = next; } else { previous.next = next; }
+                unit.child_count = unit.child_count - 1;
+                changed = true;
+                current = next;
+                continue;
+            }
+        }
+        previous = current;
+        current = next;
+    }
+    if (changed) { KrtNativeFunctionIndexInvalidate(unit); }
     return true;
 }
 
@@ -3398,7 +3507,9 @@ bool KrtSemanticValidateFunctionNamesLinear(KrtAstNode unit, int64 source) {
             if (current.native_owner == other.native_owner && KrtNativeGenericArity(current) == KrtNativeGenericArity(other) && !KrtNativeAccessSeparateFiles(current,other) && KrtScopeEqual(current.native_scope, other.native_scope, source) && current.parameter_count == other.parameter_count &&
                 KrtSemanticSameName(source, current.name_start, current.name_length, other.name_start, other.name_length)) {
                 if (current.native_generic_parameters != null) {
-                    if (KrtNativeOpenMethodSignatureEqual(current,other,unit,source,false)) { return false; }
+                    if (KrtNativeOpenMethodSignatureEqual(current,other,unit,source,false)) {
+                        KrtSemanticFunctionDiagnostic(current,source,"duplicate function definition: "); return false;
+                    }
                     other = other.next; continue;
                 }
                 bool same = true; int32 index = 0;
@@ -3407,7 +3518,7 @@ bool KrtSemanticValidateFunctionNamesLinear(KrtAstNode unit, int64 source) {
                         current.parameter_type_starts[index], current.parameter_type_lengths[index], other.parameter_type_starts[index], other.parameter_type_lengths[index])) { same = false; }
                     index = index + 1;
                 }
-                if (same) { return false; }
+                if (same) { KrtSemanticFunctionDiagnostic(current,source,"duplicate function definition: "); return false; }
             }
             other = other.next;
         }
