@@ -1,7 +1,7 @@
 """Capture cells for patterns, value parameters and immediate callbacks."""
 import subprocess
 
-from Test.SelfHost.test_native_optimizer import COMPILER, NativeCompilerFixture
+from Test.SelfHost.test_native_optimizer import NativeCompilerFixture
 
 
 # Complete sources are frozen with the Native/VM O0/O2 candidate reports.

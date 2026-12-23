@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from Test.SelfHost.Bootstrap import KRTC, ROOT
+from Test.SelfHost.Bootstrap import KRTC
 
 
 @unittest.skipUnless(KRTC.is_file(), 'build the C seed first')

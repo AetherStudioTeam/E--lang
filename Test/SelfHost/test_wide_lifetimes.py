@@ -1,8 +1,9 @@
 """Wide scalar value storage, snapshots, sret and bounded temporary lifetime."""
-import os
 import select
 import subprocess
+import sys
 import time
+import unittest
 
 from Test.SelfHost import test_native_optimizer as native
 
@@ -72,6 +73,7 @@ Mark("DONE\\n",5);if(Gate()!=1){return 4;}return 0;}
 '''
 
 
+@unittest.skipUnless(sys.platform.startswith('linux'), 'requires /proc')
 class WideLifetimeTests(native.NativeCompilerFixture):
     def verify(self, source):
         for level in range(4):
@@ -123,7 +125,6 @@ class WideLifetimeTests(native.NativeCompilerFixture):
                     marker(process, b'READY'); before = memory(process)
                     process.stdin.write(b'x'); process.stdin.flush()
                     marker(process, b'DONE'); after = memory(process)
-                    print(f'wide memory O{level} before={before} after={after}')
                     self.assertLessEqual(after['VmRSS']-before['VmRSS'], 16*1024*1024, (before, after))
                     self.assertLessEqual(after['VmSize']-before['VmSize'], 16*1024*1024, (before, after))
                     stdout, stderr = process.communicate(b'x', timeout=15)

@@ -1,8 +1,7 @@
 """Undefined main stays undefined in native ELF and KRO symbol schemas."""
 import hashlib
-import os
 from pathlib import Path
-import struct
+import shutil
 
 from Test.SelfHost.test_compact_api import abi_entry_source
 from Test.SelfHost.test_native_linking import read_object
@@ -11,11 +10,12 @@ from Test.SelfHost.test_native_optimizer import LINKER, NativeCompilerFixture
 
 class NativeEntrySymbolsTests(NativeCompilerFixture):
     def assembly(self, name, source):
-        cc=next((Path(path) for path in ('/usr/bin/cc','/bin/cc') if Path(path).is_file()),None)
+        cc=shutil.which('cc') or next((path for path in ('/usr/bin/cc','/bin/cc') if Path(path).is_file()),None)
         self.assertIsNotNone(cc,'a host C assembler driver is required')
+        cc=Path(cc)
         path=self.work/(name+'.S');path.write_text(source);output=path.with_suffix('.o')
         result=self.run_process([str(cc),'-c',str(path),'-o',str(output)],cwd=self.work,
-             env=dict(self.env,PATH='/usr/bin:/bin'),capture_output=True,timeout=15,
+             env=dict(self.env,PATH=f'{cc.parent}:/usr/bin:/bin'),capture_output=True,timeout=15,
              metadata={'assembler_driver_sha256':hashlib.sha256(cc.read_bytes()).hexdigest()})
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         return output

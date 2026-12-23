@@ -10,7 +10,7 @@ COMPILER = Path(os.environ.get('SELFHOST_COMPILER', ROOT / 'build/selfhost/stage
 LINKER = Path(os.environ.get('ARKLINK', ROOT / 'build/ArkLink/ArkLink')).resolve()
 
 
-@unittest.skipUnless(COMPILER.is_file(), 'build the self-hosted compiler first')
+@unittest.skipUnless(COMPILER.is_file() and LINKER.is_file(), 'build the self-hosted compiler and ArkLink first')
 class GlobalsAndFunctionPointers(unittest.TestCase):
     def run_source(self, source, expected=0, rejected=False, optimization=2):
         with tempfile.TemporaryDirectory(prefix='kairote-globals-functions-') as directory:

@@ -6,8 +6,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPILER = Path(os.environ.get("SELFHOST_COMPILER", ROOT / "build/selfhost/stage2/program"))
-LINKER = Path(os.environ.get("ARKLINK", ROOT / "build/ArkLink/ArkLink"))
+COMPILER = Path(os.environ.get("SELFHOST_COMPILER", ROOT / "build/selfhost/stage2/program")).resolve()
+LINKER = Path(os.environ.get("ARKLINK", ROOT / "build/ArkLink/ArkLink")).resolve()
 
 STUB_TYPES = """
 class KrtAstNode {
@@ -24,6 +24,7 @@ KrtAstNode KrtNativeArrayElement(KrtAstNode type){return type.body;}
 """
 
 
+@unittest.skipUnless(COMPILER.is_file() and LINKER.is_file(), "build the native compiler and ArkLink first")
 class ForeignAbiTests(unittest.TestCase):
     def test_sysv_and_windows_register_stack_sret_and_variadic_plans(self):
         with tempfile.TemporaryDirectory(prefix="kairote-foreign-abi-") as directory:

@@ -661,7 +661,6 @@ int32 main(){return Apply(&AddSeven,5)==12?0:1;}
                     process.stdin.write(b'1');process.stdin.flush()
                     read_marker(process, b'DONE\n')
                     after = memory(process)
-                    print(f'closure memory O{level} before={before} after={after}')
                     # One leaked touched mmap page per iteration is about
                     # 100 MiB. Retained VM metadata must also stay bounded.
                     self.assertLessEqual(after['VmRSS'] - before['VmRSS'], 16 * 1024 * 1024,

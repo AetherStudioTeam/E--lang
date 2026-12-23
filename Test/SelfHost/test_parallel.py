@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -12,6 +13,7 @@ COMPILER = Path(os.environ.get('SELFHOST_COMPILER', ROOT / 'build/selfhost/stage
 
 
 @unittest.skipUnless(COMPILER.is_file(), 'build the native self-hosted compiler first')
+@unittest.skipUnless(sys.platform.startswith('linux'), 'requires /proc')
 class NativeParallelTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix='kairote parallel ')

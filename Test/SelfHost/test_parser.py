@@ -77,6 +77,14 @@ class ParserTests(unittest.TestCase):
     # once and execute every probe in its own process, including subtests.
     @classmethod
     def setUpClass(cls):
+        compiler = os.environ.get("SELFHOST_COMPILER")
+        if compiler:
+            if not Path(compiler).resolve().is_file():
+                raise unittest.SkipTest(f'SELFHOST_COMPILER not found: {compiler}')
+            if not ARKLINK.is_file():
+                raise unittest.SkipTest(f'ArkLink not found: {ARKLINK}')
+        elif not KRTC.is_file():
+            raise unittest.SkipTest(f'Seed compiler not found: {KRTC}')
         cls.probes = {}
 
         def collect(source_text, assertions, compilation_unit=False, expected_errors=0):
@@ -93,7 +101,6 @@ class ParserTests(unittest.TestCase):
         cls.work = Path(directory.name)
         cls.binary = cls.work / 'parser-test'
         source = cls.work / 'ParserTest.krt'
-        compiler = os.environ.get("SELFHOST_COMPILER")
         parts = ('Compiler/Frontend/Lexer/Lexer.krt', 'Compiler/Frontend/Parser/Parser.krt')
         prelude = compiler_prelude(parts, native=bool(compiler))
         functions = [cls.probe_source(index, *key) for key, index in cls.probes.items()]
@@ -279,23 +286,6 @@ int32 ParserProbe{index}() {{
     if(malformed.kind!=KrtAstKind.Invalid || malformed.left.left.right.kind!=KrtAstKind.Invalid || malformed.left.left.right.syntax_argument_name_length!=5){return 2;}
     if(malformed.next.kind!=KrtAstKind.Return || malformed.next.left.value!=42){return 3;}
 ''',expected_errors=1)
-
-    def test_seed_executes_function_cast_typed_stackalloc_and_ordered_names(self):
-        cases={
-            'integer_cast':('int32 main(){return int8(258);}',2),
-            'nested_cast':('int32 main(){return int32(float32(42.75));}',42),
-            'cast_operand_once':('int32 main(){int32 n=41;int32 r=int32(n++);if(n!=42||r!=41){return 1;}return n;}',42),
-            'typed_stackalloc':('int32 main(){unsafe(using krt.mem;){int32 n=42;int32** p=stackalloc int32*[1];p[0]=&n;return *p[0];}}',42),
-            'ordered_names':('int32 pack(int32 a,int32 b){return a*10+b;}int32 main(){return pack(a:4,b:2);}',42),
-        }
-        with tempfile.TemporaryDirectory(prefix='krt-seed-parser-') as directory:
-            work=Path(directory)
-            for name,(text,expected) in cases.items():
-                with self.subTest(case=name):
-                    source=work/f'{name}.krt';source.write_text(text);binary=work/name
-                    compiled=subprocess.run([str(KRTC),'-O0',str(source),'output',str(binary)],cwd=work,capture_output=True,text=True,timeout=30)
-                    self.assertEqual(compiled.returncode,0,compiled.stdout+compiled.stderr)
-                    self.assertEqual(subprocess.run([str(binary)],cwd=work,timeout=10).returncode,expected)
 
     def test_parameter_boundaries_preserve_all_types_and_receiver_offsets(self):
         parameters=', '.join(f'int32 p{index}' for index in range(127))+', ref int64 p127'
@@ -825,3 +815,23 @@ int32 ParserProbe{index}() {{
     if(unit.left==null || unit.left.next==null || unit.left.next.left.left.left.value!=42){return 2;}
     if(parser.diagnostics.next.expected!=KrtTokenKind.RightBrace){return 3;}
 ''',compilation_unit=True,expected_errors=2)
+
+
+@unittest.skipUnless(KRTC.is_file(), 'build the C seed first')
+class SeedParserTests(unittest.TestCase):
+    def test_seed_executes_function_cast_typed_stackalloc_and_ordered_names(self):
+        cases={
+            'integer_cast':('int32 main(){return int8(258);}',2),
+            'nested_cast':('int32 main(){return int32(float32(42.75));}',42),
+            'cast_operand_once':('int32 main(){int32 n=41;int32 r=int32(n++);if(n!=42||r!=41){return 1;}return n;}',42),
+            'typed_stackalloc':('int32 main(){unsafe(using krt.mem;){int32 n=42;int32** p=stackalloc int32*[1];p[0]=&n;return *p[0];}}',42),
+            'ordered_names':('int32 pack(int32 a,int32 b){return a*10+b;}int32 main(){return pack(a:4,b:2);}',42),
+        }
+        with tempfile.TemporaryDirectory(prefix='krt-seed-parser-') as directory:
+            work=Path(directory)
+            for name,(text,expected) in cases.items():
+                with self.subTest(case=name):
+                    source=work/f'{name}.krt';source.write_text(text);binary=work/name
+                    compiled=subprocess.run([str(KRTC),'-O0',str(source),'output',str(binary)],cwd=work,capture_output=True,text=True,timeout=30)
+                    self.assertEqual(compiled.returncode,0,compiled.stdout+compiled.stderr)
+                    self.assertEqual(subprocess.run([str(binary)],cwd=work,timeout=10).returncode,expected)

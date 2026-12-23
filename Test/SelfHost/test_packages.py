@@ -5,6 +5,8 @@ import http.server
 import json
 import os
 from pathlib import Path
+import shutil
+import struct
 import subprocess
 import ssl
 import tempfile
@@ -13,10 +15,11 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPILER = Path(os.environ.get("SELFHOST_COMPILER", ROOT / "build/selfhost/stage2/program"))
-LINKER = Path(os.environ.get("ARKLINK", ROOT / "build/ArkLink/ArkLink"))
+COMPILER = Path(os.environ.get("SELFHOST_COMPILER", ROOT / "build/selfhost/stage2/program")).resolve()
+LINKER = Path(os.environ.get("ARKLINK", ROOT / "build/ArkLink/ArkLink")).resolve()
 
 
+@unittest.skipUnless(COMPILER.is_file() and LINKER.is_file(), "build the native compiler and ArkLink first")
 class PackageTests(unittest.TestCase):
     def setUp(self):
         artifacts = os.environ.get("SELFHOST_TEST_ARTIFACT_DIR")
@@ -94,6 +97,22 @@ class PackageTests(unittest.TestCase):
         self.run_native("pkg", "pack", source_dir, "-o", output)
         self.assertTrue(output.is_file())
         return source_dir, output
+
+    def write_archive(self, output, name, version, dependencies=None, source="int32 PackageValue(){return 41;}"):
+        files = {
+            "package.json": json.dumps({"name": name, "version": version,
+                                        "dependencies": dependencies or {}}).encode(),
+            f"src/{name}.krt": source.encode(),
+        }
+        archive = bytearray(struct.pack("<QII", 0x31474B5054524B, 1, len(files)))
+        for relative in sorted(files):
+            data = files[relative]
+            encoded = relative.encode()
+            archive += struct.pack("<IQI", len(encoded), len(data), 420)
+            archive += encoded + data
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(bytes(archive))
+        return output
 
     def manifest(self, dependencies):
         (self.project / "package.json").write_text(json.dumps({"name": "application", "version": "1.0.0",
@@ -177,9 +196,17 @@ Secret restored=(Secret)boxed;return (int32)restored.value;}
 
     def test_dependency_graph_exceeds_old_depth_limit_and_keeps_locked_identity(self):
         count = 1050
+        generated = {}
         for index in range(count):
             dependencies = {f"node{index+1:04}": "1.0.0"} if index + 1 < count else {}
-            self.package(f"node{index:04}", "1.0.0", dependencies, "")
+            output = self.write_archive(self.registry / f"node{index:04}" / "1.0.0.krpkg",
+                                        f"node{index:04}", "1.0.0", dependencies, "")
+            if index in (0, count - 1):
+                generated[index] = output.read_bytes()
+        for index in (0, count - 1):
+            dependencies = {f"node{index+1:04}": "1.0.0"} if index + 1 < count else {}
+            _, output = self.package(f"node{index:04}", "1.0.0", dependencies, "")
+            self.assertEqual(output.read_bytes(), generated[index])
         self.manifest({"node0000": "1.0.0"})
         self.restore()
         lock = self.project / "kairote.lock"
@@ -259,15 +286,20 @@ Secret restored=(Secret)boxed;return (int32)restored.value;}
         self.assertEqual(lock_path.read_bytes(), original_lock)
 
     def test_https_registry_validates_artifacts_and_locked_cache_works_offline(self):
+        openssl = shutil.which("openssl")
+        if openssl is None:
+            self.skipTest("openssl is required to generate the test certificate")
         _, accepted = self.package("math", "1.0.0")
         _, newer = self.package("math", "2.0.0")
         versions = [{"version": "1.0.0", "sha256": hashlib.sha256(accepted.read_bytes()).hexdigest()},
                     {"version": "2.0.0", "sha256": hashlib.sha256(newer.read_bytes()).hexdigest()}]
         (self.registry / "math" / "index.json").write_text(json.dumps({"versions": versions}))
         certificate, key = self.work / "certificate.pem", self.work / "key.pem"
-        generated = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        generated = subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                                     "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
                                     "-keyout", str(key), "-out", str(certificate)], capture_output=True, timeout=30)
+        if generated.returncode != 0 and b"addext" in generated.stderr:
+            self.skipTest(f"openssl does not support -addext: {generated.stderr.decode(errors='replace').strip()}")
         self.assertEqual(generated.returncode, 0, generated.stderr)
         requests = []
 

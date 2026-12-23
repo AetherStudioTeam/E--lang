@@ -106,6 +106,9 @@ def outcome(result, expected):
     return "correct_execution" if result["run"]["returncode"] == expected else "wrong_execution"
 
 
+@unittest.skipUnless(KRTC.is_file() and ARKLINK.is_file() and
+                     ("SELFHOST_COMPILER" not in os.environ or Path(os.environ["SELFHOST_COMPILER"]).resolve().is_file()),
+                     "build the seed compiler and ArkLink first")
 class FrontendParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

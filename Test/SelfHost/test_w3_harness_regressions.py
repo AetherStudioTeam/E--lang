@@ -103,8 +103,12 @@ class BootstrapEvidenceTests(unittest.TestCase):
         for attribute in ("KRTC", "ARKLINK"):
             with self.subTest(attribute=attribute):
                 setattr(Bootstrap, attribute, Path(self.directory.name) / "missing")
+                build = Bootstrap.Bootstrap(self.work)
                 with self.assertRaisesRegex(RuntimeError, "Cannot verify artifact"):
-                    Bootstrap.Bootstrap(self.work)
+                    if attribute == "KRTC":
+                        build.seed()
+                    else:
+                        build.compile(self.seed, "int32 main(){return 0;}", "missing-linker")
                 setattr(Bootstrap, attribute, self.seed if attribute == "KRTC" else self.linker)
 
     def test_main_reports_missing_seed_and_catches_oserror(self):

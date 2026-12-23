@@ -1,6 +1,5 @@
 """Exercise observable SSA graphs and native phi edge copies."""
 import re
-import subprocess
 
 from Test.SelfHost.test_native_optimizer import NativeCompilerFixture
 

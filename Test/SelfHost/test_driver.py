@@ -11,7 +11,7 @@ if 'ARKLINK' not in os.environ and not LINKER.exists():
     LINKER = ROOT / 'ArkLink/build/ArkLink'
 
 
-@unittest.skipUnless(COMPILER.is_file(), 'build the native self-hosted compiler first')
+@unittest.skipUnless(COMPILER.is_file() and LINKER.is_file(), 'build the native self-hosted compiler and ArkLink first')
 class SourceLoadingTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='krt source loading ')

@@ -43,8 +43,12 @@ def wide_differential_source():
 
 CASES['wide_differential'] = wide_differential_source()
 
+SELFHOST_COMPILER = os.environ.get('SELFHOST_COMPILER')
 
 
+@unittest.skipUnless(ARKLINK.is_file() and
+                     (Path(SELFHOST_COMPILER).resolve().is_file() if SELFHOST_COMPILER else KRTC.is_file()),
+                     'build the native compiler or seed compiler and ArkLink first')
 class NativeFloatingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

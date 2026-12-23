@@ -10,17 +10,21 @@ from Test.SelfHost.Bootstrap import compiler_sources, seed_source_bundle
 ROOT = Path(__file__).resolve().parents[2]
 SEED = Path(os.environ.get('KRTC', ROOT / 'build/Re.KrtC/KrtC')).resolve()
 LINKER = Path(os.environ.get('ARKLINK', ROOT / 'build/ArkLink/ArkLink')).resolve()
+SELFHOST_COMPILER = os.environ.get('SELFHOST_COMPILER')
+COMPILER_AVAILABLE = (Path(SELFHOST_COMPILER).resolve().is_file() if SELFHOST_COMPILER else SEED.is_file())
 
 
+@unittest.skipUnless(LINKER.is_file() and COMPILER_AVAILABLE, 'build the native compiler and ArkLink first')
 class NamespaceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temporary = tempfile.TemporaryDirectory(prefix='krt-namespaces-')
+        cls.addClassCleanup(cls.temporary.cleanup)
         cls.work = Path(cls.temporary.name)
-        if 'SELFHOST_COMPILER' in os.environ:
-            cls.compiler = Path(os.environ['SELFHOST_COMPILER']).resolve()
+        if SELFHOST_COMPILER:
+            cls.compiler = Path(SELFHOST_COMPILER).resolve()
             if not cls.compiler.is_file():
-                raise AssertionError(f'SELFHOST_COMPILER not found: {cls.compiler}')
+                raise unittest.SkipTest(f'SELFHOST_COMPILER not found: {cls.compiler}')
             return
         source = cls.work / 'compiler.krt'
         source.write_text(seed_source_bundle(compiler_sources()))
@@ -29,10 +33,6 @@ class NamespaceTests(unittest.TestCase):
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
         cls.compiler.chmod(0o755)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.temporary.cleanup()
 
     def check(self, source, expected=0, invalid=False):
         with tempfile.TemporaryDirectory(dir=self.work) as directory:

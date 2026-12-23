@@ -11,7 +11,7 @@ COMPILER = Path(os.environ.get('SELFHOST_COMPILER', ROOT / 'build/selfhost/stage
 LINKER = Path(os.environ.get('ARKLINK', ROOT / 'build/ArkLink/ArkLink')).resolve()
 
 
-@unittest.skipUnless(COMPILER.is_file(), 'build the self-hosted compiler first')
+@unittest.skipUnless(COMPILER.is_file() and LINKER.is_file(), 'build the self-hosted compiler and ArkLink first')
 class LanguageProjectTest(unittest.TestCase):
     def test_virtual_interface_generic_project(self):
         with tempfile.TemporaryDirectory(prefix='krt-dispatch-project-') as directory:

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -100,13 +101,14 @@ class CompactApiTests(NativeCompilerFixture):
         cls.harness.chmod(0o755)
         # Compact raw objects expose a callable main. A real System V caller
         # supplies process startup without altering their byte/ABI contract.
-        cc=next((Path(path) for path in ('/usr/bin/cc','/bin/cc') if Path(path).is_file()),None)
+        cc=shutil.which('cc') or next((path for path in ('/usr/bin/cc','/bin/cc') if Path(path).is_file()),None)
         if cc is None:
             raise AssertionError('a host C assembler driver is required for the ABI caller')
+        cc=Path(cc)
         assembly=work/'Entry.S';assembly.write_text(abi_entry_source())
         cls.entry_object=work/'Entry.o'
         result=subprocess.run([str(cc),'-c',str(assembly),'-o',str(cls.entry_object)],cwd=work,
-                              env=dict(os.environ,PATH='/usr/bin:/bin'),capture_output=True,timeout=15)
+                              env=dict(os.environ,PATH=f'{cc.parent}:/usr/bin:/bin'),capture_output=True,timeout=15)
         (work/'entry-build.stdout').write_bytes(result.stdout);(work/'entry-build.stderr').write_bytes(result.stderr)
         (work/'entry-build.json').write_text(json.dumps({'argv':[str(cc),'-c',str(assembly),'-o',str(cls.entry_object)],
              'returncode':result.returncode,'assembler_driver_sha256':hashlib.sha256(cc.read_bytes()).hexdigest(),

@@ -4,9 +4,11 @@ from pathlib import Path
 import re
 import select
 import subprocess
+import sys
 import time
+import unittest
 
-from Test.SelfHost.test_native_optimizer import COMPILER, NativeCompilerFixture
+from Test.SelfHost.test_native_optimizer import NativeCompilerFixture
 
 
 PREFIX = 'using System.Collections.Generic;\n'
@@ -78,6 +80,7 @@ Mark("DONE\\n",5);if(Gate()!=1){return 202;}return 0;}
 '''
 
 
+@unittest.skipUnless(sys.platform.startswith('linux'), 'requires /proc')
 class NativeIteratorBoxingTests(NativeCompilerFixture):
     def check_case(self, name):
         path = self.work / (name + '.krt'); path.write_text(PREFIX + POSITIVE_CASES[name])
@@ -130,7 +133,6 @@ class NativeIteratorBoxingTests(NativeCompilerFixture):
                 try:
                     marker(process, b'READY\n'); before = memory(process)
                     process.stdin.write(b'1'); process.stdin.flush(); marker(process, b'DONE\n'); after = memory(process)
-                    print(f'boxed cursor memory O{level} before={before} after={after}')
                     self.assertLessEqual(after['VmRSS'] - before['VmRSS'], 16 * 1024 * 1024, (before, after))
                     self.assertLessEqual(after['VmSize'] - before['VmSize'], 32 * 1024 * 1024, (before, after))
                     process.stdin.write(b'2'); process.stdin.flush(); stdout, stderr = process.communicate(timeout=15)

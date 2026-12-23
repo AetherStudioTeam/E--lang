@@ -1,18 +1,25 @@
 """Execute typed integer programs so binding, lowering, and extension agree."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
-from Test.SelfHost.Bootstrap import Bootstrap
+from Test.SelfHost.Bootstrap import ARKLINK, KRTC, Bootstrap
+
+SELFHOST_COMPILER = os.environ.get("SELFHOST_COMPILER")
 
 
+@unittest.skipUnless(ARKLINK.is_file() and
+                     (Path(SELFHOST_COMPILER).resolve().is_file() if SELFHOST_COMPILER else KRTC.is_file()),
+                     "build the native compiler or seed compiler and ArkLink first")
 class NativeNumericTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory(prefix="krt-native-numeric-")
         cls.build = Bootstrap(Path(cls.directory.name))
-        cls.compiler = cls.build.seed()
+        cls.compiler = (Path(SELFHOST_COMPILER).resolve()
+                        if SELFHOST_COMPILER else cls.build.seed())
 
     @classmethod
     def tearDownClass(cls):

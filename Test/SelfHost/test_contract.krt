@@ -90,7 +90,7 @@ int32 main() {
     KrtParserInit(real_call_parser, real_call_lexer, real_call_token);
     KrtAstNode real_call_unit = KrtParserParseCompilationUnit(real_call_parser);
     KrtKroObject real_call_object = new KrtKroObject();
-if (!KrtKroEmitConstantHelperCall(real_call_unit, real_call_object) || real_call_object.text_size != 20 ||
+    if (!KrtKroEmitConstantHelperCall(real_call_unit, real_call_object) || real_call_object.text_size != 20 ||
         !KrtKroWriteObjectToPath(real_call_object, "real-call.kro")) { return 47; }
     delete real_call_object; delete real_call_unit; delete real_call_parser; delete real_call_token; delete real_call_lexer;
     string unit_source = "int32 helper() { return 7; } int32 main() { return 0; }";

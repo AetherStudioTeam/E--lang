@@ -5,10 +5,6 @@ import subprocess
 from Test.SelfHost.test_native_optimizer import COMPILER, LINKER, NativeCompilerFixture
 
 
-# Source bytes are retained from the independent candidate audit.
-BASELINE_COMPILER_SHA256 = "5a60ec2b856afb63be5dbd66a71785f28c37980dc7736cb4e9f9ee90ad25a766"
-VERIFIED_COMPILER_SHA256 = "bfe445f727e46907e355393745c9373b7db7063be5aa2c33ced5f380189d2f1b"
-
 POSITIVE_CASES = {
     "ternary_pattern_context": "class Box {public int32 value;} int32 main(){var box=new Box();box.value=40;fn(int32)->int32 callback=box is Box live ? function(amount)=>live.value+amount : function(amount)=>amount;int32 result=callback(2);delete callback;delete box;return result==42?0:1;}\n",
     "ternary_pattern_typed": "class Box {public int32 value;} int32 main(){var box=new Box();box.value=40;var callback=box is Box live ? function(int32 amount)=>live.value+amount : function(int32 amount)=>amount;int32 result=callback(2);delete callback;delete box;return result==42?0:1;}\n",
