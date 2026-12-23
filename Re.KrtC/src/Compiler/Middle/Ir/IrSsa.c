@@ -721,7 +721,7 @@ KrtIRDominanceInfo* KrtIrComputeDominance(KrtIRFunction* func, KrtIRMemoryArena*
                 if (pred_idx < 0 || pred_idx >= n) {
                     continue;
                 }
-                if (info->dom[pred_idx * n + x] && x != y && !info->dom[y * n + x]) {
+                if (info->dom[pred_idx * n + x] && x != y && !info->dom[y * n + x] && info->df[x]) {
                     bool found = false;
                     for (int d = 0; d < info->df_count[x]; d++) {
                         if (info->df[x][d] == y) {
@@ -754,9 +754,9 @@ bool KrtIrSsaDominates(KrtIRDominanceInfo* dom, int b1, int b2) {
     return dom->dom[b2 * dom->block_count + b1] != 0;
 }
 
-void KrtIrSsaInsertPhisForVar(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func, const char* var_name,
-                              KrtIRDominanceInfo* dom_info) {
-    if (!ssa_builder || !func || !var_name || !dom_info) {
+static void ssa_insert_phis_for_var(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func, const char* var_name,
+                                    KrtIRDominanceInfo* dom_info) {
+    if (!ssa_builder || !func || !var_name || !dom_info || !dom_info->df || !dom_info->df_count) {
         return;
     }
 
@@ -832,6 +832,9 @@ void KrtIrSsaInsertPhisForVar(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func,
         if (b < 0 || b >= dom_info->block_count) {
             continue;
         }
+        if (!dom_info->df[b]) {
+            continue;
+        }
         for (int d = 0; d < dom_info->df_count[b]; d++) {
             int df_block = dom_info->df[b][d];
             if (df_block < 0 || df_block >= n || has_phi[df_block]) {
@@ -865,6 +868,23 @@ void KrtIrSsaInsertPhisForVar(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func,
     KRT_FREE(in_worklist);
 }
 
+static void ssa_insert_phis_with_dominance(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func,
+                                           KrtIRDominanceInfo* dom_info) {
+    if (!ssa_builder || !func || !dom_info) {
+        return;
+    }
+
+    int var_count = 0;
+    char** vars = KrtIrSsaCollectVars(ssa_builder->arena, func, &var_count);
+
+    for (int i = 0; i < var_count; i++) {
+        ssa_insert_phis_for_var(ssa_builder, func, vars[i], dom_info);
+        KRT_FREE(vars[i]);
+    }
+
+    KRT_FREE(vars);
+}
+
 void KrtIrSsaInsertPhis(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func) {
     if (!ssa_builder || !func) {
         return;
@@ -875,15 +895,7 @@ void KrtIrSsaInsertPhis(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func) {
         return;
     }
 
-    int var_count = 0;
-    char** vars = KrtIrSsaCollectVars(ssa_builder->arena, func, &var_count);
-
-    for (int i = 0; i < var_count; i++) {
-        KrtIrSsaInsertPhisForVar(ssa_builder, func, vars[i], dom_info);
-        KRT_FREE(vars[i]);
-    }
-
-    KRT_FREE(vars);
+    ssa_insert_phis_with_dominance(ssa_builder, func, dom_info);
 }
 
 typedef struct {
@@ -1169,12 +1181,12 @@ void KrtIrSsaConstruct(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func) {
         return;
     }
 
-    KrtIrSsaInsertPhis(ssa_builder, func);
-
     KrtIRDominanceInfo* dom_info = KrtIrComputeDominance(func, ssa_builder->arena);
     if (!dom_info) {
         return;
     }
+
+    ssa_insert_phis_with_dominance(ssa_builder, func, dom_info);
 
     int max_blocks = count_blocks(func);
     if (max_blocks <= 0) {
@@ -1319,16 +1331,6 @@ void KrtIrSsaRemoveStoreInsts(KrtIRFunction* func) {
 void KrtIrSsaLowerPhis(KrtIRFunction* func, KrtIRMemoryArena* arena) {
     if (!func || !arena) {
         return;
-    }
-
-    if (func->name && strcmp(func->name, "main") == 0 && func->entry_block) {
-        KrtIRBasicBlock* b = func->entry_block;
-        int count = 0;
-        KrtIRInst* inst = b->first_inst;
-        while (inst) {
-            fprintf(stderr, "[LowerPhis] Before: main block inst[%d] opcode=%d\n", count++, inst->opcode);
-            inst = inst->next;
-        }
     }
 
     KrtIRBasicBlock* block = func->entry_block;
@@ -1704,16 +1706,6 @@ static void ssa_merge_blocks(KrtIRFunction* func) {
         KRT_FREE(next_block->phi_list);
         KRT_FREE(next_block);
         continue;
-    }
-
-    if (func->name && strcmp(func->name, "main") == 0 && func->entry_block) {
-        KrtIRBasicBlock* b = func->entry_block;
-        int count = 0;
-        KrtIRInst* inst = b->first_inst;
-        while (inst) {
-            fprintf(stderr, "[LowerPhis] After: main block inst[%d] opcode=%d\n", count++, inst->opcode);
-            inst = inst->next;
-        }
     }
 }
 

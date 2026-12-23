@@ -174,9 +174,17 @@
         }                                                                                                              \
     } while (0)
 
+/* Allocate count elements of type, rejecting negative counts and size overflow. */
 #define KRT_IR_ALLOC_ARRAY_CHECKED(ptr, type, count, arena)                                                            \
     do {                                                                                                               \
-        (ptr) = (type*)KrtIrArenaAlloc((arena), sizeof(type) * (count));                                               \
+        size_t krt_ir_array_bytes_ = 0;                                                                                \
+        long long krt_ir_array_count_ = (long long)(count);                                                            \
+        (ptr) = NULL;                                                                                                  \
+        if (KRT_IR_UNLIKELY(krt_ir_array_count_ < 0 ||                                                                 \
+                            !KrtSizeMultiply((size_t)krt_ir_array_count_, sizeof(type), &krt_ir_array_bytes_))) {      \
+            KRT_IR_HANDLE_ALLOC_FAIL("Failed to allocate array of " #type);                                            \
+        }                                                                                                              \
+        (ptr) = (type*)KrtIrArenaAlloc((arena), krt_ir_array_bytes_);                                                  \
         if (KRT_IR_UNLIKELY(!(ptr))) {                                                                                 \
             KRT_IR_HANDLE_ALLOC_FAIL("Failed to allocate array of " #type);                                            \
         }                                                                                                              \
@@ -384,7 +392,8 @@ struct KrtIRBuilder {
         const char* ir_name;
         int token;
         int is_array;
-        int unmanaged; /* array view over a caller-supplied buffer: no length header */
+        /* Array view over a caller-supplied buffer: no length header. */
+        int unmanaged;
     }* var_types;
     int var_type_count;
     int var_type_capacity;
@@ -393,9 +402,13 @@ struct KrtIRBuilder {
     int use_lazy_alloc;
     void* extensions;
 };
+/** @brief Create a builder owning an arena and an empty module. @return The builder, or NULL on allocation failure. */
 KrtIRBuilder* KrtIrBuilderCreate(void);
+/** @brief Release the builder, its module, and all arena memory it owns. */
 void KrtIrBuilderDestroy(KrtIRBuilder* builder);
+/** @brief Create an empty module with default optimization level 2. @return The module, or NULL on allocation failure. */
 KrtIRModule* KrtIrModuleCreate(void);
+/** @brief Release a module and all functions, blocks, instructions, and strings it owns. */
 void KrtIrModuleDestroy(KrtIRModule* module);
 /**
  * @brief Create a module-owned function, reusing an unresolved declaration when possible.
@@ -405,32 +418,55 @@ void KrtIrModuleDestroy(KrtIRModule* module);
  */
 KrtIRFunction* KrtIrFunctionCreate(KrtIRBuilder* builder, const char* name, KrtIRParam* params, int param_count,
                                    KrtTokenType return_type);
+/** @brief Select func as current and create or reuse its entry block. */
 void KrtIrFunctionSetEntry(KrtIRBuilder* builder, KrtIRFunction* func);
+/** @brief Append a block to the current function. @return The block, or NULL on invalid arguments or allocation failure. */
 KrtIRBasicBlock* KrtIrBlockCreate(KrtIRBuilder* builder, const char* label);
+/** @brief Select block as the insertion point for new instructions. */
 void KrtIrBlockSetCurrent(KrtIRBuilder* builder, KrtIRBasicBlock* block);
 
+/** @brief Return the number of instructions in block, or 0 when block is NULL. */
 int KrtIrBlockGetInstCount(KrtIRBasicBlock* block);
+/** @brief Return instruction index in block, or NULL when out of range. */
 KrtIRInst* KrtIrBlockGetInst(KrtIRBasicBlock* block, int index);
+/** @brief Return the first instruction in block, or NULL when empty. */
 KrtIRInst* KrtIrBlockGetFirstInst(KrtIRBasicBlock* block);
+/** @brief Return the last instruction in block, or NULL when empty. */
 KrtIRInst* KrtIrBlockGetLastInst(KrtIRBasicBlock* block);
 
+/** @brief Append pred to block's predecessor list; aborts on allocation failure. */
 void KrtIrBlockAddPred(KrtIRBuilder* builder, KrtIRBasicBlock* block, KrtIRBasicBlock* pred);
+/** @brief Append succ to block's successor list; aborts on allocation failure. */
 void KrtIrBlockAddSucc(KrtIRBuilder* builder, KrtIRBasicBlock* block, KrtIRBasicBlock* succ);
+/** @brief Return the number of predecessors, or 0 when block is NULL. */
 int KrtIrBlockGetPredCount(KrtIRBasicBlock* block);
+/** @brief Return the number of successors, or 0 when block is NULL. */
 int KrtIrBlockGetSuccCount(KrtIRBasicBlock* block);
+/** @brief Return predecessor at index, or NULL when out of range. */
 KrtIRBasicBlock* KrtIrBlockGetPred(KrtIRBasicBlock* block, int index);
+/** @brief Return successor at index, or NULL when out of range. */
 KrtIRBasicBlock* KrtIrBlockGetSucc(KrtIRBasicBlock* block, int index);
 
+/** @brief Emit a load of the named slot or global. @return The loaded value, or a void value on failure. */
 KrtIRValue KrtIrLoad(KrtIRBuilder* builder, const char* name);
+/** @brief Emit a store of value into the named slot or global. */
 void KrtIrStore(KrtIRBuilder* builder, const char* name, KrtIRValue value);
+/** @brief Emit a stack slot allocation for name. */
 void KrtIrAlloc(KrtIRBuilder* builder, const char* name);
+/** @brief Emit a pointer load at byte offset. @return The loaded value, or a void value on failure. */
 KrtIRValue KrtIrLoadPtr(KrtIRBuilder* builder, KrtIRValue base, int offset);
+/** @brief Emit a pointer load with an explicit access size. @return The loaded value, or a void value on failure. */
 KrtIRValue KrtIrLoadPtrSized(KrtIRBuilder* builder, KrtIRValue base, int offset, int size);
+/** @brief Emit a pointer store at byte offset. */
 void KrtIrStorePtr(KrtIRBuilder* builder, KrtIRValue base, int offset, KrtIRValue value);
+/** @brief Emit a pointer store with an explicit access size. */
 void KrtIrStorePtrSized(KrtIRBuilder* builder, KrtIRValue base, int offset, KrtIRValue value, int size);
+/** @brief Emit an array element store. */
 void KrtIrArrayStore(KrtIRBuilder* builder, KrtIRValue array, KrtIRValue index, KrtIRValue value);
+/** @brief Emit an array element store with an explicit element size. */
 void KrtIrArrayStoreSized(KrtIRBuilder* builder, KrtIRValue array, KrtIRValue index, KrtIRValue value,
                           int element_size);
+/** @brief Emit an integer addition. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrAdd(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
 /** @brief Construct an integer constant normalized to the declared width and signedness. */
 KrtIRValue KrtIrInteger(KrtUInt128 integer, KrtTokenType type);
@@ -442,34 +478,63 @@ KrtIRValue KrtIrInteger(KrtUInt128 integer, KrtTokenType type);
 bool KrtIrFoldInteger(KrtIROpcode op, KrtIRValue lhs, KrtIRValue rhs, KrtIRValue* result);
 /** @brief Annotate a value and its matching last instruction with a storage type. */
 KrtIRValue KrtIrTyped(KrtIRBuilder* builder, KrtIRValue value, KrtTokenType type);
+/** @brief Create a double immediate value typed as TOKEN_FLOAT64. */
 KrtIRValue KrtIrImmF(KrtIRBuilder* builder, double value);
+/** @brief Emit a floating-point binary operation or comparison. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrFloatBinary(KrtIRBuilder* builder, KrtIROpcode op, KrtIRValue lhs, KrtIRValue rhs);
+/** @brief Emit an integer subtraction. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrSub(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
+/** @brief Emit an integer multiplication. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrMul(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
+/** @brief Emit an integer division. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrDiv(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
+/** @brief Emit an integer modulo. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrMod(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
+/** @brief Emit a bitwise AND. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrAnd(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
+/** @brief Emit a bitwise OR. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrOr(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
+/** @brief Emit a bitwise XOR. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrXor(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
+/** @brief Emit a left shift. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrLshift(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
+/** @brief Emit a right shift. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrRshift(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
+/** @brief Emit string concatenation. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrStrcat(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
+/** @brief Emit integer-to-string conversion. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrIntToString(KrtIRBuilder* builder, KrtIRValue value);
+/** @brief Emit double-to-string conversion. @return The result value, or a void value on failure. */
 KrtIRValue KrtIrDoubleToString(KrtIRBuilder* builder, KrtIRValue value);
+/** @brief Emit a cast of value to target_type. @return The cast value, or a void value on failure. */
 KrtIRValue KrtIrCast(KrtIRBuilder* builder, KrtIRValue value, KrtTokenType target_type);
+/** @brief Emit an integer comparison producing a bool value. @return The bool result, or a void value on failure. */
 KrtIRValue KrtIrCompare(KrtIRBuilder* builder, KrtIROpcode op, KrtIRValue lhs, KrtIRValue rhs);
+/** @brief Terminate the current block with an unconditional jump to target. */
 void KrtIrJump(KrtIRBuilder* builder, KrtIRBasicBlock* target);
+/** @brief Terminate the current block with a conditional branch on cond. */
 void KrtIrBranch(KrtIRBuilder* builder, KrtIRValue cond, KrtIRBasicBlock* true_block, KrtIRBasicBlock* false_block);
+/** @brief Emit a direct call. @return The call result, or a void value on invalid arguments or allocation failure. */
 KrtIRValue KrtIrCall(KrtIRBuilder* builder, const char* func_name, KrtIRValue* args, int arg_count);
+/** @brief Emit a syscall with up to 6 arguments. @return The syscall result, or a void value on failure. */
 KrtIRValue KrtIrSyscall(KrtIRBuilder* builder, KrtIRValue syscall_num, KrtIRValue* args, int arg_count);
+/** @brief Emit a return of value from the current function. */
 void KrtIrReturn(KrtIRBuilder* builder, KrtIRValue value);
+/** @brief Emit a label marker in the current block. */
 void KrtIrLabel(KrtIRBuilder* builder, const char* label);
+/** @brief Emit a no-op instruction. */
 void KrtIrNop(KrtIRBuilder* builder);
+/** @brief Push continue/break targets for a loop onto the builder stack. */
 void KrtIrPushLoopContext(KrtIRBuilder* builder, KrtIRBasicBlock* continue_block, KrtIRBasicBlock* break_block);
+/** @brief Pop the innermost loop context. */
 void KrtIrPopLoopContext(KrtIRBuilder* builder);
+/** @brief Return the innermost loop's continue block, or NULL when outside a loop. */
 KrtIRBasicBlock* KrtIrGetCurrentContinueBlock(KrtIRBuilder* builder);
+/** @brief Return the innermost loop's break block, or NULL when outside a loop. */
 KrtIRBasicBlock* KrtIrGetCurrentBreakBlock(KrtIRBuilder* builder);
+/** @brief Create an integer immediate with default (untyped) integer semantics. */
 KrtIRValue KrtIrImm(KrtIRBuilder* builder, double value);
+/** @brief Load a variable by name. @return The loaded value, or a void value when builder or name is NULL. */
 KrtIRValue KrtIrVar(KrtIRBuilder* builder, const char* name);
 /** @brief Emit the address of storage, or return a void value if instruction creation fails. */
 KrtIRValue KrtIrAddressOf(KrtIRBuilder* builder, KrtIRValue storage);
@@ -485,24 +550,37 @@ KrtIRValue KrtIrStackAlloc(KrtIRBuilder* builder, KrtIRValue count, int element_
  */
 KrtIRValue KrtIrCallIndirect(KrtIRBuilder* builder, KrtIRValue callee, KrtIRValue* args, int count,
                              KrtFunctionType* signature);
+/** @brief Create a reference to function parameter index. */
 KrtIRValue KrtIrArg(KrtIRBuilder* builder, int index);
+/** @brief Intern str in the module and return a string constant value. @return The constant, or a void value on failure. */
 KrtIRValue KrtIrStringConst(KrtIRBuilder* builder, const char* str);
+/** @brief Add or return a module global. @return The global, or NULL on invalid arguments or allocation failure. */
 KrtIRGlobal* KrtIrModuleAddGlobal(KrtIRBuilder* builder, const char* name, KrtTokenType type);
+/** @brief Find a module global by name, or NULL when absent. */
 KrtIRGlobal* KrtIrModuleFindGlobal(KrtIRModule* module, const char* name);
+/** @brief Set a numeric initializer, clearing any previous integer initializer state. */
 void KrtIrModuleSetGlobalNumberInitializer(KrtIRGlobal* global, double value);
 /** Return the storage bits of a global initializer for native object emission. */
 KrtUInt128 KrtIrGlobalInitialBits(const KrtIRGlobal* global);
+/** @brief Push a local variable type entry for name. */
 void KrtIrVarTypePush(KrtIRBuilder* builder, const char* name, int token, int is_array);
 /** Expose class storage by its source name without allocating a new local slot. */
 void KrtIrVarTypeBindGlobal(KrtIRBuilder* builder, const char* name, const KrtIRGlobal* global, int token,
                             int is_array);
+/** @brief Find a variable type entry. @param out_token Receives the token type when non-NULL. @param out_is_array Receives the array flag when non-NULL. @return 1 when found, 0 otherwise. */
 int KrtIrVarTypeFind(KrtIRBuilder* builder, const char* name, int* out_token, int* out_is_array);
+/** @brief Mark an existing array variable as an unmanaged view over a caller-supplied buffer. */
 void KrtIrVarTypeMarkUnmanaged(KrtIRBuilder* builder, const char* name);
+/** @brief Return 1 when name is a marked unmanaged array view, 0 otherwise. */
 int KrtIrVarTypeIsUnmanaged(KrtIRBuilder* builder, const char* name);
+/** @brief Resolve a source variable name to its IR slot name, or NULL when unknown. */
 const char* KrtIrVarTypeResolveIRName(KrtIRBuilder* builder, const char* name);
+/** @brief Truncate the variable type stack to count entries. */
 void KrtIrVarTypeTruncate(KrtIRBuilder* builder, int count);
 
+/** @brief Generate IR for ast into builder using semantic_analyzer. @return Whether generation succeeded. */
 bool KrtIrGenerateFromAst(KrtIRBuilder* builder, ASTNode* ast, void* semantic_analyzer);
+/** @brief Print a textual IR dump of module to output. */
 void KrtIrPrint(KrtIRModule* module, FILE* output);
 
 typedef struct KrtIRFieldOffset {
@@ -528,15 +606,21 @@ typedef struct KrtIRClassLayout {
 void KrtIrRegisterClassLayout(KrtIRBuilder* builder, const char* class_name, ASTNode* class_body, bool is_struct);
 /** @brief Return the class index in this compilation, or -1 if unavailable. */
 int KrtIrLayoutFindIndex(const KrtIRBuilder* builder, const char* class_name);
+/** @brief Return the byte offset of field_name in class_name, or -1 when unavailable. */
 int KrtIrLayoutGetOffset(KrtIRBuilder* builder, const char* class_name, const char* field_name);
+/** @brief Return 1 when class_name is registered as a struct, 0 otherwise. */
 int KrtIrLayoutIsStruct(KrtIRBuilder* builder, const char* class_name);
 /** @brief Look up a field's storage type, returning TOKEN_EOF when unavailable. */
 KrtTokenType KrtIrLayoutGetType(KrtIRBuilder* builder, const char* class_name, const char* field_name);
+/** @brief Return the registered storage size of class_name, or 0 when unavailable. */
 int KrtIrLayoutGetSize(KrtIRBuilder* builder, const char* class_name);
 
+/** @brief Return a heap-allocated copy of the named parameter node, or NULL when absent. @note Release the node with KRT_FREE; node->name is borrowed. */
 KrtIRParamNode* KrtIrFunctionFindParam(KrtIRFunction* func, const char* name);
+/** @brief Return the index of the named parameter, or -1 when absent. */
 int KrtIrFunctionGetParamIndex(KrtIRFunction* func, const char* name);
 
+/** @brief Create an untyped integer immediate without a builder. */
 KRT_IR_INLINE KrtIRValue KrtIrImmFast(double value) {
     KrtIRValue result = {0};
     result.type = KRT_IR_VALUE_IMM;
@@ -544,6 +628,7 @@ KRT_IR_INLINE KrtIRValue KrtIrImmFast(double value) {
     return result;
 }
 
+/** @brief Allocate the next temporary index from counter. */
 KRT_IR_INLINE KrtIRValue KrtIrTempFast(int* counter) {
     KrtIRValue result = {0};
     result.type = KRT_IR_VALUE_TEMP;
@@ -551,6 +636,7 @@ KRT_IR_INLINE KrtIRValue KrtIrTempFast(int* counter) {
     return result;
 }
 
+/** @brief Create a parameter reference for index. */
 KRT_IR_INLINE KrtIRValue KrtIrArgFast(int index) {
     KrtIRValue result = {0};
     result.type = KRT_IR_VALUE_ARG;
@@ -558,10 +644,12 @@ KRT_IR_INLINE KrtIRValue KrtIrArgFast(int index) {
     return result;
 }
 
+/** @brief Return block instruction count, or 0 when block is NULL. */
 KRT_IR_INLINE int KrtIrBlockInstCountFast(KrtIRBasicBlock* block) {
     return KRT_IR_LIKELY(block != NULL) ? block->inst_count : 0;
 }
 
+/** @brief Return instruction at index, or NULL when block is NULL or index is out of range. */
 KRT_IR_INLINE KrtIRInst* KrtIrBlockInstFast(KrtIRBasicBlock* block, int index) {
     if (KRT_IR_UNLIKELY(block == NULL || index < 0 || index >= block->inst_count)) {
         return NULL;
@@ -569,47 +657,58 @@ KRT_IR_INLINE KrtIRInst* KrtIrBlockInstFast(KrtIRBasicBlock* block, int index) {
     return block->insts[index];
 }
 
+/** @brief Return inst opcode, or KRT_IR_NOP when inst is NULL. */
 KRT_IR_INLINE KrtIROpcode KrtIrInstOpcodeFast(KrtIRInst* inst) {
     return KRT_IR_LIKELY(inst != NULL) ? inst->opcode : KRT_IR_NOP;
 }
 
+/** @brief Return inst operand count, or 0 when inst is NULL. */
 KRT_IR_INLINE int KrtIrInstOperandCountFast(KrtIRInst* inst) {
     return KRT_IR_LIKELY(inst != NULL) ? inst->operand_count : 0;
 }
 
+/** @brief Return inst operand array, or NULL when inst is NULL. */
 KRT_IR_INLINE KrtIRValue* KrtIrInstOperandsFast(KrtIRInst* inst) {
     return KRT_IR_LIKELY(inst != NULL) ? inst->operands : NULL;
 }
 
+/** @brief Return whether builder has an arena and module. */
 KRT_IR_INLINE bool KrtIrBuilderIsValid(KrtIRBuilder* builder) {
     return builder && builder->arena && builder->module;
 }
 
+/** @brief Return whether func has a name and a valid parameter count (including -1). */
 KRT_IR_INLINE bool KrtIrFunctionIsValid(KrtIRFunction* func) {
     return func && func->name && func->param_count >= -1;
 }
 
+/** @brief Return whether block has a label. */
 KRT_IR_INLINE bool KrtIrBlockIsValid(KrtIRBasicBlock* block) {
     return block && block->label;
 }
 
+/** @brief Return whether inst has a valid opcode and operand bounds. */
 KRT_IR_INLINE bool KrtIrInstIsValid(KrtIRInst* inst) {
     return inst && inst->opcode >= KRT_IR_LOAD && inst->opcode < KRT_IR_OPCODE_COUNT && inst->operand_count >= 0 &&
            inst->operand_count <= inst->operand_capacity;
 }
 
+/** @brief Return whether value has a valid value kind. */
 KRT_IR_INLINE bool KrtIrValueIsValid(KrtIRValue* value) {
     return value && value->type >= KRT_IR_VALUE_VOID && value->type < KRT_IR_VALUE_COUNT;
 }
 
+/** @brief Return whether arena has an active pool and positive pool size. */
 KRT_IR_INLINE bool KrtIrArenaIsValid(KrtIRMemoryArena* arena) {
     return arena && arena->current_pool && arena->pool_size > 0;
 }
 
+/** @brief Return whether index addresses an operand of inst. */
 KRT_IR_INLINE bool KrtIrOperandIndexIsValid(KrtIRInst* inst, int index) {
     return inst && index >= 0 && index < inst->operand_count;
 }
 
+/** @brief Return whether index addresses a parameter of func. */
 KRT_IR_INLINE bool KrtIrParamIndexIsValid(KrtIRFunction* func, int index) {
     return func && index >= 0 && index < func->param_count;
 }

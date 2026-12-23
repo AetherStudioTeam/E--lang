@@ -13,7 +13,7 @@ enum {
     OPT_STRENGTH_REDUCTION = 1 << 6,
     OPT_FUNCTION_INLINING = 1 << 7,
     OPT_CONTROL_FLOW_OPTIMIZATION = 1 << 8,
-    OPT_ALL = 0xFFFFFFFF
+    OPT_ALL = -1
 };
 
 typedef unsigned int OptimizationFlags;
