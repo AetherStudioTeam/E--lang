@@ -8,7 +8,7 @@
 
 ## 等价实现与计时口径
 
-C 使用 [NativeFib/Fib.c](../NativeFib/Fib.c)，函数名通过 `-DFIB_NAME=Fib` 设置：
+C 使用 [NativeFib/Fib.c](../NativeFib/Fib.c)，函数名通过 `-DKRT_FIB_NAME=Fib` 设置：
 
 ```c
 __attribute__((noinline)) int32_t Fib(int32_t n) {
@@ -21,7 +21,7 @@ Krt 使用现有 [test_fib35.krt](../Runtime/test_fib35.krt) 和 [test_fib40.krt
 
 - GCC 双递归：`-O2 -fwrapv -fno-lto -fno-pie -fno-optimize-sibling-calls`，反汇编保留两个递归调用点。
 - GCC 普通优化：`-O2 -fwrapv -fno-lto -fno-pie`，其余条件相同，允许 GCC 将一支递归循环化。
-- C 的 [Driver.c](Driver.c) 分别以 `-DFIB_INPUT=35/40` 编译，调用独立目标文件中的 Fib。两边都通过 `syscall` 读取 `CLOCK_MONOTONIC`，仅计时一次 Fib 调用，不计编译、进程启动、辅助分配、结果校验和输出。
+- C 的 [Driver.c](Driver.c) 分别以 `-DKRT_FIB_INPUT=35/40` 编译，调用独立目标文件中的 Fib。两边都通过 `syscall` 读取 `CLOCK_MONOTONIC`，仅计时一次 Fib 调用，不计编译、进程启动、辅助分配、结果校验和输出。
 
 每种实现、每个输入均运行十次，每轮轮换先后顺序，串行执行，不剔除样本。每个样本验证 fib35=9227465、fib40=102334155；正式计时前，C 驱动检查 -100、0、1、2、10，包括装载原 KRO 函数字节的对照版，不运行完整 fib35/fib40 预热。Krt 的 fib35/40 函数字节完全相同，仅调用者输入不同。
 

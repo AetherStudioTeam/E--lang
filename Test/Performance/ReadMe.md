@@ -14,7 +14,7 @@
 | 每个字符遍历所有宏 | [Preprocessor.c](../../Re.KrtC/src/Compiler/Driver/Preprocessor.c) 一次扫描完整标识符，再查可扩容哈希索引；同时保护字符串、字符和注释，不再替换较长标识符内部的宏名 |
 | 标准库反复解析 | [StdlibCache.inc](../../Re.KrtC/src/Compiler/Pipeline/StdlibCache.inc) 缓存解析树；预加载标准库和语义分析期间的库导入共用缓存 |
 | 符号双重扫描 | [SymbolTable.c](../../Re.KrtC/src/Compiler/Frontend/Semantic/SymbolTable.c) 为每个作用域建立哈希索引，并按负载扩容全局索引；类内精确查找直接使用作用域链索引 |
-| 小文件线程和 Pipeline 开销 | [ParallelCompiler.c](../../Re.KrtC/src/Compiler/Driver/ParallelCompiler.c) 按批领取任务，每个工作线程复用一个 Pipeline；源文件总量不足 128 KiB 时顺序执行，不创建线程池 |
+| 小文件线程和 Pipeline 开销 | [ParallelCompiler.c](../../Re.KrtC/src/Compiler/Driver/ParallelCompiler.c) 按批领取任务，每个工作线程复用一个 Pipeline；可用工作线程达到 2 个时创建线程池并行执行，否则顺序执行 |
 | 重复 epilogue | 每个函数生成一份寄存器恢复、栈帧恢复和 `ret`，所有显式 `return` 跳到该位置 |
 | `_start` 后半段不可达 | `main` 正常返回，由 `_start` 执行自动退出序列 |
 | 零值加载过长 | 使用 `xor eax, eax` 等短指令；可补零扩展的非零立即数使用 32 位 `mov` |
@@ -41,7 +41,7 @@ python3 -m unittest discover -s Test/IntegerWidths -p 'test_*.py'
 bash Test/SyntaxAudit/run.sh
 ```
 
-性能回归脚本需要系统 C 编译器、`objdump` 和已构建的 `ArkLink/build/libarklink`。10 项检查覆盖宏边界和索引扩容、符号遮蔽和嵌套作用域、缓存修改隔离和失效、并发读取、Pipeline 重用、大小文件调度，以及实际机器码与运行结果；其中包含普通整数冗余高位指令检查。整数专项另有 12 项测试覆盖所有偶数位宽、溢出、运算、调用、内存布局和寄存器打包。
+性能回归脚本需要系统 C 编译器、`objdump` 和已构建的 `ArkLink/build/libarklink`。13 项检查覆盖宏边界和索引扩容、符号遮蔽和嵌套作用域、缓存修改隔离和失效、并发读取、Pipeline 重用、大小文件调度、失败路径清理（部分线程创建失败时回收已建线程、`clock_gettime` 失败报告），以及实际机器码与运行结果；其中包含普通整数冗余高位指令检查。整数专项另有 12 项测试覆盖所有偶数位宽、溢出、运算、调用、内存布局和寄存器打包。
 
 2026-09-12 更新：原有枚举、泛型、命名空间和 `ref` 四项问题已修复，当前完整语法审计 **75/75 通过**；性能测量仍保留各次实验的原始结果。
 

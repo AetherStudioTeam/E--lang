@@ -60,7 +60,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='kairote-native-fib-') as temporary:
         directory = Path(temporary)
         checked([cc, *flags, '-fno-optimize-sibling-calls', '-c', SOURCES / 'Fib.c', '-o', directory / 'strict.o'])
-        checked([cc, *flags, '-DFIB_NAME=fib_c_o2', '-c', SOURCES / 'Fib.c', '-o', directory / 'o2.o'])
+        checked([cc, *flags, '-DKRT_FIB_NAME=fib_c_o2', '-c', SOURCES / 'Fib.c', '-o', directory / 'o2.o'])
         binary = directory / 'fib'
         checked([cc, *flags, SOURCES / 'Driver.c', SOURCES / 'Fib.S',
                  directory / 'strict.o', directory / 'o2.o', '-o', binary])
