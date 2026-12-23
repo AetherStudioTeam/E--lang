@@ -87,7 +87,7 @@ void KrtErrorReportDestroy(KrtErrorReport* report) {
 }
 
 void KrtErrorReportSetSourceCode(KrtErrorReport* report, const char* source_code) {
-    if (!report) {
+    if (!report || source_code == report->source_code) {
         return;
     }
 
@@ -239,17 +239,25 @@ void KrtErrorReportPrint(KrtErrorReport* report) {
 
     int error_count = 0;
     int warning_count = 0;
+    int note_count = 0;
     for (int i = 0; i < report->error_count; i++) {
-        if (report->errors[i].severity >= KRT_ERROR_ERROR) {
+        KrtErrorSeverity severity = report->errors[i].severity;
+        if (severity >= KRT_ERROR_ERROR) {
             error_count++;
-        } else {
+        } else if (severity == KRT_ERROR_WARNING) {
             warning_count++;
+        } else {
+            note_count++;
         }
     }
 
-    fprintf(stderr, "%s%d%s %s, %s%d%s %s\n", KRT_COL_RED, error_count, KRT_COL_RESET,
+    fprintf(stderr, "%s%d%s %s, %s%d%s %s", KRT_COL_RED, error_count, KRT_COL_RESET,
             error_count == 1 ? "error" : "errors", KRT_COL_YELLOW, warning_count, KRT_COL_RESET,
             warning_count == 1 ? "warning" : "warnings");
+    if (note_count > 0) {
+        fprintf(stderr, ", %s%d%s %s", KRT_COL_CYAN, note_count, KRT_COL_RESET, note_count == 1 ? "note" : "notes");
+    }
+    fprintf(stderr, "\n");
 
     for (int i = 0; i < report->error_count; i++) {
         KrtCompileError* error = &report->errors[i];

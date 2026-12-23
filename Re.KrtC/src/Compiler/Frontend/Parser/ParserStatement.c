@@ -728,6 +728,9 @@ ASTNode* parser_parse_return_statement(Parser* parser) {
     if (parser->current_token.type != TOKEN_SEMICOLON && parser->current_token.type != TOKEN_RIGHT_BRACE &&
         parser->current_token.type != TOKEN_EOF) {
         value = parser_parse_expression(parser);
+        if (!value) {
+            return NULL;
+        }
     }
     /* A return can also be the body of a case or an unbraced if. Those
      * callers need to see the following case/default/else immediately. */
@@ -778,7 +781,6 @@ ASTNode* parser_parse_print_statement(Parser* parser) {
     }
     parser_advance(parser);
 
-    bool has_newline = true;
     if (parser->current_token.type != TOKEN_SEMICOLON) {
         parser_report_error(parser, parser->current_token.line, parser->current_token.column,
                             "expected ';' after print statement");
@@ -789,7 +791,7 @@ ASTNode* parser_parse_print_statement(Parser* parser) {
     ASTNode* node = KrtParserCreateNode(parser, AST_PRINT_STATEMENT, line, col);
     node->data.print_stmt.values = values;
     node->data.print_stmt.value_count = count;
-    node->data.print_stmt.has_newline = has_newline;
+    node->data.print_stmt.has_newline = true;
     return node;
 }
 
@@ -942,6 +944,11 @@ ASTNode* parser_parse_switch_statement(Parser* parser) {
             }
             cases[case_count++] = clause;
         } else if (parser->current_token.type == TOKEN_DEFAULT) {
+            if (default_case) {
+                parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                                    "duplicate 'default' clause in switch");
+                goto cleanup;
+            }
             parser_advance(parser);
             if (parser->current_token.type != TOKEN_COLON) {
                 parser_report_error(parser, parser->current_token.line, parser->current_token.column,
@@ -1144,7 +1151,6 @@ ASTNode* parser_parse_for_statement(Parser* parser) {
         if (parser->current_token.type == TOKEN_ASSIGN || KrtTokenIsCompoundAssignment(parser->current_token.type)) {
             ASTNode* asg = parser_parse_assignment_from_left(parser, increment);
             if (!asg) {
-                ast_destroy_node(increment);
                 if (init) {
                     ast_destroy_node(init);
                 }
@@ -1203,8 +1209,25 @@ ASTNode* parser_parse_foreach_statement(Parser* parser) {
     parser_advance(parser);
 
     KrtTokenType t = parser->current_token.type;
-    if ((t >= TOKEN_INT2 && t <= TOKEN_VOID) || t == TOKEN_TYPE_STRING || (t >= TOKEN_UINT2 && t <= TOKEN_UINT128)) {
+    if (t == TOKEN_VAR || t == TOKEN_LET || t == TOKEN_AUTO) {
         parser_advance(parser);
+    } else if (parser_is_type_keyword(t) || t == TOKEN_FN) {
+        KrtSourceType element_type = {0};
+        if (!KrtParseSourceType(parser, &element_type)) {
+            return NULL;
+        }
+    } else if (t == TOKEN_IDENTIFIER) {
+        Token next = lexer_peek_token(parser->lexer);
+        bool type_follows = next.type == TOKEN_IDENTIFIER || next.type == TOKEN_LESS || next.type == TOKEN_DOT ||
+                            next.type == TOKEN_MULTIPLY || next.type == TOKEN_POWER || next.type == TOKEN_QUESTION ||
+                            next.type == TOKEN_LEFT_BRACKET;
+        token_free(&next);
+        if (type_follows) {
+            KrtSourceType element_type = {0};
+            if (!KrtParseSourceType(parser, &element_type)) {
+                return NULL;
+            }
+        }
     }
 
     if (parser->current_token.type != TOKEN_IDENTIFIER) {
@@ -1666,7 +1689,14 @@ ASTNode* parser_parse_statement(Parser* parser) {
         if (parser->current_token.type != TOKEN_LEFT_BRACE) {
             goto unsafe_error;
         }
+        int errors_before = parser->error_count;
         node->data.unsafe_call.expression = parser_parse_block(parser);
+        if (!node->data.unsafe_call.expression) {
+            if (parser->error_count == errors_before) {
+                goto unsafe_error;
+            }
+            return NULL;
+        }
         return node;
     unsafe_error:
         parser_report_error(parser, token.line, token.column, "expected unsafe(using namespace, ...;) { ... }");

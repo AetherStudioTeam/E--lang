@@ -22,8 +22,13 @@ ASTNode* parser_parse(Parser* parser) {
     int statement_count = 0, capacity = 0;
 
     while (parser->current_token.type != TOKEN_EOF) {
+        int errors_before = parser->error_count;
         ASTNode* stmt = parser_parse_statement(parser);
         if (!stmt) {
+            if (parser->error_count == errors_before) {
+                parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                                    "unexpected token '%s'", token_type_to_string(parser->current_token.type));
+            }
             if (parser->current_token.type != TOKEN_EOF) {
                 parser_advance(parser);
             }

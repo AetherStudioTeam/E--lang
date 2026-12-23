@@ -175,6 +175,7 @@ ASTNode* KrtAstClone(KrtArena* arena, const ASTNode* node) {
         KRT_CLONE_STRING(static_variable_decl.name);
         KRT_CLONE_NODE(static_variable_decl.value);
         KRT_CLONE_NODE(static_variable_decl.array_size);
+        KRT_CLONE_STRING(static_variable_decl.template_instantiation_type);
         break;
     case AST_ASSIGNMENT:
         KRT_CLONE_STRING(assignment.name);

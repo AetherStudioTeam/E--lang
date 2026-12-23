@@ -213,7 +213,6 @@ typedef struct {
     int position;
     int line;
     int column;
-    Token current_token;
     KrtArena* arena;
     int error_count;
     int error_line;
@@ -222,9 +221,11 @@ typedef struct {
 
 Lexer* lexer_create(const char* source);
 void lexer_destroy(Lexer* lexer);
+/** @brief Rewind to the start of the source and clear error state; the arena is kept until lexer_destroy. */
 void lexer_reset(Lexer* lexer);
 Token lexer_next_token(Lexer* lexer);
 Token lexer_peek_token(Lexer* lexer);
+/** @brief Peek the nth token ahead (1-based); n < 1 yields TOKEN_EOF at the current position. */
 Token lexer_peek_nth_token(Lexer* lexer, int n);
 void token_free(Token* token);
 /** @brief Return the even integer width, or zero for a non-integer token. */

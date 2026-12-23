@@ -613,9 +613,15 @@ void lexer_destroy(Lexer* lexer) {
 }
 
 void lexer_reset(Lexer* lexer) {
+    if (!lexer) {
+        return;
+    }
     lexer->position = 0;
     lexer->line = 1;
     lexer->column = 1;
+    lexer->error_count = 0;
+    lexer->error_line = 0;
+    lexer->error_message[0] = '\0';
 }
 
 Token lexer_next_token(Lexer* lexer) {
@@ -896,6 +902,16 @@ Token lexer_peek_token(Lexer* lexer) {
 }
 
 Token lexer_peek_nth_token(Lexer* lexer, int n) {
+    if (!lexer || n <= 0) {
+        Token token = {0};
+        token.type = TOKEN_EOF;
+        token.value = "";
+        if (lexer) {
+            token.line = lexer->line;
+            token.column = lexer->column;
+        }
+        return token;
+    }
     int saved_position = lexer->position;
     int saved_line = lexer->line;
     int saved_column = lexer->column;
@@ -945,6 +961,8 @@ const char* token_type_to_string(KrtTokenType type) {
         return "CHAR_LITERAL";
     case TOKEN_TYPE_STRING:
         return "STRING";
+    case TOKEN_OBJECT:
+        return "OBJECT";
     case TOKEN_PLUS:
         return "PLUS";
     case TOKEN_MINUS:
@@ -953,6 +971,8 @@ const char* token_type_to_string(KrtTokenType type) {
         return "MULTIPLY";
     case TOKEN_DIVIDE:
         return "DIVIDE";
+    case TOKEN_MODULO:
+        return "MODULO";
     case TOKEN_ASSIGN:
         return "ASSIGN";
     case TOKEN_EQUAL:
@@ -981,6 +1001,8 @@ const char* token_type_to_string(KrtTokenType type) {
         return "SEMICOLON";
     case TOKEN_FUNCTION:
         return "FUNCTION";
+    case TOKEN_FN:
+        return "FN";
     case TOKEN_VAR:
         return "VAR";
     case TOKEN_LET:
@@ -991,8 +1013,14 @@ const char* token_type_to_string(KrtTokenType type) {
         return "ELSE";
     case TOKEN_WHILE:
         return "WHILE";
+    case TOKEN_DO:
+        return "DO";
     case TOKEN_FOR:
         return "FOR";
+    case TOKEN_FOREACH:
+        return "FOREACH";
+    case TOKEN_IN:
+        return "IN";
     case TOKEN_RETURN:
         return "RETURN";
     case TOKEN_PRINT:
@@ -1023,6 +1051,14 @@ const char* token_type_to_string(KrtTokenType type) {
         return "POINT";
     case TOKEN_CLASS:
         return "CLASS";
+    case TOKEN_STRUCT:
+        return "STRUCT";
+    case TOKEN_INTERFACE:
+        return "INTERFACE";
+    case TOKEN_ENUM:
+        return "ENUM";
+    case TOKEN_NAMESPACE:
+        return "NAMESPACE";
     case TOKEN_NEW:
         return "NEW";
     case TOKEN_DELETE:
@@ -1045,6 +1081,18 @@ const char* token_type_to_string(KrtTokenType type) {
         return "OVERRIDE";
     case TOKEN_TILDE:
         return "TILDE";
+    case TOKEN_BITWISE_AND:
+        return "BITWISE_AND";
+    case TOKEN_BITWISE_OR:
+        return "BITWISE_OR";
+    case TOKEN_BITWISE_XOR:
+        return "BITWISE_XOR";
+    case TOKEN_LSHIFT:
+        return "LSHIFT";
+    case TOKEN_RSHIFT:
+        return "RSHIFT";
+    case TOKEN_POWER:
+        return "POWER";
     case TOKEN_COLON:
         return "COLON";
     case TOKEN_DOUBLE_COLON:
@@ -1075,6 +1123,20 @@ const char* token_type_to_string(KrtTokenType type) {
         return "QUESTION";
     case TOKEN_QUESTION_COLON:
         return "QUESTION_COLON";
+    case TOKEN_NULL_COALESCING:
+        return "NULL_COALESCING";
+    case TOKEN_QUESTION_DOT:
+        return "QUESTION_DOT";
+    case TOKEN_SWITCH:
+        return "SWITCH";
+    case TOKEN_CASE:
+        return "CASE";
+    case TOKEN_BREAK:
+        return "BREAK";
+    case TOKEN_CONTINUE:
+        return "CONTINUE";
+    case TOKEN_DEFAULT:
+        return "DEFAULT";
 #define KRT_INTEGER_WIDTH(bits)                                                                                        \
     case TOKEN_INT##bits:                                                                                              \
         return "INT" #bits;                                                                                            \
@@ -1088,6 +1150,8 @@ const char* token_type_to_string(KrtTokenType type) {
         return "FLOAT64";
     case TOKEN_BOOL:
         return "BOOL";
+    case TOKEN_CHAR:
+        return "CHAR";
     case TOKEN_VOID:
         return "VOID";
     case TOKEN_BASE:
@@ -1149,6 +1213,8 @@ const char* token_type_to_string(KrtTokenType type) {
         return "INTO";
     case TOKEN_LAMBDA:
         return "LAMBDA";
+    case TOKEN_ATTRIBUTE:
+        return "ATTRIBUTE";
     case TOKEN_IS:
         return "IS";
     case TOKEN_AS:
@@ -1231,6 +1297,8 @@ const char* token_type_to_string(KrtTokenType type) {
         return "op_Implicit";
     case TOKEN_OP_EXPLICIT:
         return "op_Explicit";
+    case TOKEN_AUTO:
+        return "AUTO";
     default:
         return "UNKNOWN";
     }

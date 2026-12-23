@@ -1,6 +1,6 @@
 /* Shared traversal keeps specialization consistent with cached AST cloning. */
 void KrtAstVisit(ASTNode* node, bool (*visitor)(ASTNode*, void*), void* context) {
-    if (!node || !visitor(node, context)) {
+    if (!node || !visitor || !visitor(node, context)) {
         return;
     }
     switch (node->type) {

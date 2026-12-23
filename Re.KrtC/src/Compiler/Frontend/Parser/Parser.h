@@ -26,6 +26,7 @@ typedef struct {
 void parser_report_error(Parser* parser, int line, int col, const char* format, ...) KRT_PRINTF_FORMAT(4, 5);
 
 Parser* parser_create(Lexer* lexer);
+/** @brief Create a parser; arena_size 0 selects the default arena size. */
 Parser* parser_create_with_arena(Lexer* lexer, size_t arena_size);
 void parser_destroy(Parser* parser);
 ASTNode* parser_parse(Parser* parser);
