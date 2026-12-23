@@ -11,6 +11,17 @@ static size_t hash_string(const char* str) {
     return hash;
 }
 
+void KrtIrParamTableDestroy(KrtIRParamTable* table) {
+    if (!table) {
+        return;
+    }
+
+    table->buckets = NULL;
+    table->bucket_count = 0;
+    table->param_count = 0;
+    table->arena = NULL;
+}
+
 KrtIRParamTable* KrtIrParamTableCreate(KrtIRMemoryArena* arena, int initial_bucket_count) {
     if (!arena || initial_bucket_count <= 0) {
         return NULL;
@@ -49,7 +60,7 @@ KrtIRParamTable* KrtIrParamTableCreate(KrtIRMemoryArena* arena, int initial_buck
 }
 
 bool KrtIrParamTableAdd(KrtIRParamTable* table, const char* name, KrtTokenType type, int index) {
-    if (!table || !name) {
+    if (!table || !name || !table->buckets || table->bucket_count <= 0) {
         return false;
     }
 
@@ -81,7 +92,7 @@ bool KrtIrParamTableAdd(KrtIRParamTable* table, const char* name, KrtTokenType t
 }
 
 KrtIRParamNode* KrtIrParamTableFind(KrtIRParamTable* table, const char* name) {
-    if (!table || !name) {
+    if (!table || !name || !table->buckets || table->bucket_count <= 0) {
         return NULL;
     }
 

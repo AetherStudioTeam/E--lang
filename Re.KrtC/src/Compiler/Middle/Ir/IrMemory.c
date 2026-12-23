@@ -187,6 +187,8 @@ static void pool_grow(KrtIRObjectPool* pool, KrtIRMemoryArena* arena) {
     for (size_t i = 0; i < pool->block_size; i++) {
         KrtPoolNode* node = (void*)(block_mem + i * node_size);
         node->next = pool->free_list;
+        node->owner = pool;
+        node->in_use = 0;
         pool->free_list = node;
     }
 }
@@ -215,6 +217,15 @@ void KrtIrPoolManagerDestroy(KrtIRPoolManager* manager) {
     }
 }
 
+static void* pool_take_node(KrtIRObjectPool* pool) {
+    KrtPoolNode* node = pool->free_list;
+    pool->free_list = node->next;
+    node->next = NULL;
+    node->in_use = 1;
+    memset(node->data, 0, pool->object_size);
+    return node->data;
+}
+
 void* KrtIrPoolAlloc(KrtIRPoolManager* manager, KrtPoolObjectType type) {
     if (!manager || type < 0 || type >= KRT_POOL_COUNT) {
         return NULL;
@@ -224,22 +235,15 @@ void* KrtIrPoolAlloc(KrtIRPoolManager* manager, KrtPoolObjectType type) {
     pool->alloc_count++;
 
     if (pool->free_list) {
-        KrtPoolNode* node = pool->free_list;
-        pool->free_list = node->next;
         pool->hit_count++;
-
-        memset(node->data, 0, pool->object_size);
-        return node->data;
+        return pool_take_node(pool);
     }
 
     pool->miss_count++;
     pool_grow(pool, manager->arena);
 
     if (pool->free_list) {
-        KrtPoolNode* node = pool->free_list;
-        pool->free_list = node->next;
-        memset(node->data, 0, pool->object_size);
-        return node->data;
+        return pool_take_node(pool);
     }
 
     return NULL;
@@ -267,12 +271,17 @@ void KrtIrPoolFree(KrtIRPoolManager* manager, KrtPoolObjectType type, void* obj)
     }
 
     KrtIRObjectPool* pool = &manager->pools[type];
-    pool->free_count++;
-
     KrtPoolNode* node = (void*)((char*)obj - offsetof(KrtPoolNode, data));
+    if (node->owner != pool || !node->in_use) {
+        KrtError("KrtIrPoolFree: ignoring %s object not owned by this pool or already freed",
+                 pool->name ? pool->name : "unknown");
+        return;
+    }
 
+    node->in_use = 0;
     node->next = pool->free_list;
     pool->free_list = node;
+    pool->free_count++;
 }
 
 void KrtIrPoolFreeInst(KrtIRPoolManager* manager, KrtIRInst* inst) {

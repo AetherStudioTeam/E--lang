@@ -31,6 +31,7 @@ typedef struct KrtRecursiveContinuation {
     KrtRecursiveMap map;
     int result_id;
     int depth;
+    KrtIRBasicBlock* source_block;
     const struct KrtRecursiveContinuation* next;
 } KrtRecursiveContinuation;
 
@@ -105,7 +106,7 @@ static bool recursive_check_block(KrtIRFunction* function, KrtIRBasicBlock* bloc
         if (call) {
             (*calls)++;
             for (int i = 0; i < function->param_count; i++) {
-                if (inst->operands[i + 1].value_type != function->params[i].type) {
+                if (!inline_type_matches(inst->operands[i + 1], function->params[i].type)) {
                     return false;
                 }
             }
@@ -144,7 +145,7 @@ static bool recursive_check_block(KrtIRFunction* function, KrtIRBasicBlock* bloc
         }
         if (terminal) {
             if (inst->opcode == KRT_IR_RETURN) {
-                return inst->operand_count == 1 && inst->operands[0].value_type == function->return_type;
+                return inst->operand_count == 1 && inline_type_matches(inst->operands[0], function->return_type);
             }
             int successors = inst->opcode == KRT_IR_BRANCH ? 2 : 1;
             if (block->succ_count != successors || inst->operand_count != successors - 1) {
@@ -405,8 +406,8 @@ static void recursive_emit_path(KrtRecursiveExpansion* expansion, KrtIRBasicBloc
                                       recursive_value(&map, inst->operands[0]))) {
                 return;
             }
-            recursive_emit_path(expansion, output, NULL, continuation->first, resumed, continuation->depth,
-                                continuation->next);
+            recursive_emit_path(expansion, output, continuation->source_block, continuation->first, resumed,
+                                continuation->depth, continuation->next);
             return;
         }
         if (depth && recursive_self_call(expansion->function, inst) &&
@@ -415,7 +416,8 @@ static void recursive_emit_path(KrtRecursiveExpansion* expansion, KrtIRBasicBloc
             for (int i = 0; i < expansion->function->param_count; i++) {
                 arguments.arguments[i] = recursive_value(&map, inst->operands[i + 1]);
             }
-            KrtRecursiveContinuation next = {inst->next, map, inst->result.data.index, depth, continuation};
+            KrtRecursiveContinuation next = {inst->next, map,          inst->result.data.index,
+                                             depth,      source_block, continuation};
             expansion->inline_count++;
             recursive_emit_path(expansion, output, expansion->function->entry_block,
                                 expansion->function->entry_block->first_inst, arguments, depth - 1, &next);

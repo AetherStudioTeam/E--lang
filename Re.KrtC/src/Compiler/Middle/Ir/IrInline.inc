@@ -10,7 +10,15 @@ typedef struct {
 } KrtInlineCandidate;
 
 static bool inline_scalar(KrtIRValue value) {
-    return KrtTokenIntegerBits(value.value_type) || value.value_type == TOKEN_BOOL;
+    if (KrtTokenIntegerBits(value.value_type) || value.value_type == TOKEN_BOOL) {
+        return true;
+    }
+    return value.value_type == TOKEN_EOF && (value.type == KRT_IR_VALUE_IMM || value.type == KRT_IR_VALUE_TEMP);
+}
+
+static bool inline_type_matches(KrtIRValue value, KrtTokenType expected) {
+    return value.value_type == expected || (value.value_type == TOKEN_EOF && KrtTokenIntegerBits(expected) &&
+                                            (value.type == KRT_IR_VALUE_IMM || value.type == KRT_IR_VALUE_TEMP));
 }
 
 static int inline_body_size(KrtIRFunction* function) {
@@ -27,7 +35,7 @@ static int inline_body_size(KrtIRFunction* function) {
     for (KrtIRInst* inst = function->entry_block->first_inst; inst; inst = inst->next) {
         bool terminal = inst->opcode == KRT_IR_RETURN;
         if (terminal) {
-            if (inst->operand_count != 1 || inst->operands[0].value_type != function->return_type) {
+            if (inst->operand_count != 1 || !inline_type_matches(inst->operands[0], function->return_type)) {
                 return 0;
             }
         } else if (!is_pure_operation(inst->opcode) && inst->opcode != KRT_IR_COPY && inst->opcode != KRT_IR_CAST) {
@@ -128,7 +136,7 @@ static bool inline_call(KrtIRBasicBlock* block, KrtIRInst* previous, KrtIRInst* 
         return false;
     }
     for (int i = 0; i < callee->param_count; i++) {
-        if (call->operands[i + 1].value_type != callee->params[i].type) {
+        if (!inline_type_matches(call->operands[i + 1], callee->params[i].type)) {
             return false;
         }
     }

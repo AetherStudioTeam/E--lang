@@ -717,7 +717,6 @@ bool ir_optimize_strength_reduction(KrtIRModule* module, IROptimizer* stats) {
                         } else if (val == 1) {
                             inst->opcode = KRT_IR_COPY;
                             inst->operand_count = 1;
-                            inst->operands[0] = inst->operands[0];
                             changed = true;
                             reduce_count++;
                         } else if (val == 2) {
@@ -932,6 +931,7 @@ void ir_optimizer_print_stats(IROptimizer* optimizer) {
     printf("  Strength reduction: %d\n", optimizer->strength_reduce_count);
     printf("  Dead code elimination: %d\n", optimizer->dead_code_count);
     printf("  Common subexpression elimination: %d\n", optimizer->cse_count);
+    printf("  Function inlining: %d\n", optimizer->function_inline_count);
     printf("  Control flow optimization: %d\n", optimizer->control_flow_count);
 }
 

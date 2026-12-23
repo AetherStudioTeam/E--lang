@@ -31,9 +31,18 @@ static bool cse_integer(KrtTokenType type) {
     return KrtTokenIntegerBits(type) || type == TOKEN_BOOL;
 }
 
+static bool cse_scalar_type(KrtTokenType type) {
+    return cse_integer(type) || type == TOKEN_EOF;
+}
+
 static bool cse_scalar(KrtIRValue value) {
-    return cse_integer(value.value_type) && (value.type == KRT_IR_VALUE_INTEGER || value.type == KRT_IR_VALUE_IMM ||
-                                             value.type == KRT_IR_VALUE_TEMP || value.type == KRT_IR_VALUE_ARG);
+    return cse_scalar_type(value.value_type) && (value.type == KRT_IR_VALUE_INTEGER || value.type == KRT_IR_VALUE_IMM ||
+                                                 value.type == KRT_IR_VALUE_TEMP || value.type == KRT_IR_VALUE_ARG);
+}
+
+static bool cse_type_matches(KrtIRValue value, KrtTokenType expected) {
+    return value.value_type == expected || (value.value_type == TOKEN_EOF && cse_integer(expected) &&
+                                            (value.type == KRT_IR_VALUE_IMM || value.type == KRT_IR_VALUE_TEMP));
 }
 
 static int compare_pure_functions(const void* left, const void* right) {
@@ -62,7 +71,7 @@ static int find_pure_function(KrtPureFunction* functions, int count, const char*
 
 static bool cse_scalar_operands(KrtIRInst* inst) {
     if (inst->operand_count < 1 || inst->operand_count > 2 || inst->result.type != KRT_IR_VALUE_TEMP ||
-        !cse_integer(inst->result.value_type)) {
+        !cse_scalar_type(inst->result.value_type)) {
         return false;
     }
     for (int i = 0; i < inst->operand_count; i++) {
@@ -98,7 +107,7 @@ static int cse_direct_callee(KrtPureFunction* functions, int count, KrtIRInst* c
     }
     for (int i = 0; i < callee->param_count; i++) {
         if (callee->params[i].is_array || !cse_scalar(call->operands[i + 1]) ||
-            call->operands[i + 1].value_type != callee->params[i].type) {
+            !cse_type_matches(call->operands[i + 1], callee->params[i].type)) {
             return -1;
         }
     }
