@@ -19,10 +19,14 @@ static inline KrtUInt128 KrtIntegerMask(int bits) {
     return bits >= 128 ? ~(KrtUInt128)0 : (((KrtUInt128)1 << bits) - 1);
 }
 
-/** Truncate to bits and sign-extend signed integers; nonpositive bits leaves value unchanged. */
+/** Truncate to bits and sign-extend signed integers; nonpositive bits leaves value unchanged.
+ * Widths above 128 clamp to 128. */
 static inline KrtUInt128 KrtIntegerNormalize(KrtUInt128 value, int bits, bool is_unsigned) {
     if (bits <= 0) {
         return value;
+    }
+    if (bits > 128) {
+        bits = 128;
     }
     KrtUInt128 mask = KrtIntegerMask(bits);
     value &= mask;

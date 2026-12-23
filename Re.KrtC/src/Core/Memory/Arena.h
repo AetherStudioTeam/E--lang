@@ -39,6 +39,8 @@ typedef struct {
 
 /** Create a thread-confined arena without locking; return NULL if allocation fails. */
 KrtArena* KrtArenaCreateLocal(size_t block_size);
+/** Create an arena whose allocations are serialized by an internal mutex; return NULL if allocation fails. */
+KrtArena* KrtArenaCreateShared(size_t block_size);
 void KrtArenaDestroy(KrtArena* arena);
 
 void* KrtArenaAlloc(KrtArena* arena, size_t size);

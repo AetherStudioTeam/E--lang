@@ -9,14 +9,18 @@
 
 #define KRT_STRCPY_S(dest, dest_size, src)                                                                             \
     do {                                                                                                               \
-        if ((dest) != NULL && (dest_size) > 0 && (src) != NULL) {                                                      \
-            size_t src_len = strlen(src);                                                                              \
-            size_t copy_len = (src_len < (dest_size) - 1) ? src_len : (dest_size) - 1;                                 \
-            memcpy(dest, src, copy_len);                                                                               \
-            (dest)[copy_len] = '\0';                                                                                   \
-            if (src_len > copy_len) {                                                                                  \
-                KrtMemoryReportError("STRING_TRUNCATION", (dest), __FILE__, __LINE__,                                  \
-                                     "String of %zu bytes truncated to %zu bytes", src_len, copy_len);                 \
+        if ((dest) != NULL && (dest_size) > 0) {                                                                       \
+            if ((src) != NULL) {                                                                                       \
+                size_t src_len = strlen(src);                                                                          \
+                size_t copy_len = (src_len < (dest_size) - 1) ? src_len : (dest_size) - 1;                             \
+                memcpy(dest, src, copy_len);                                                                           \
+                (dest)[copy_len] = '\0';                                                                               \
+                if (src_len > copy_len) {                                                                              \
+                    KrtMemoryReportError("STRING_TRUNCATION", (dest), __FILE__, __LINE__,                              \
+                                         "String of %zu bytes truncated to %zu bytes", src_len, copy_len);             \
+                }                                                                                                      \
+            } else {                                                                                                   \
+                (dest)[0] = '\0';                                                                                      \
             }                                                                                                          \
         }                                                                                                              \
     } while (0)
@@ -26,8 +30,10 @@
         if ((dest) != NULL && (dest_size) > 0 && (src) != NULL) {                                                      \
             size_t dest_len = strlen(dest);                                                                            \
             if (dest_len >= (dest_size) - 1) {                                                                         \
-                KrtMemoryReportError("STRING_TRUNCATION", (dest), __FILE__, __LINE__,                                  \
-                                     "Append to a full buffer of %zu bytes dropped", (size_t)(dest_size));             \
+                if ((src)[0] != '\0') {                                                                                \
+                    KrtMemoryReportError("STRING_TRUNCATION", (dest), __FILE__, __LINE__,                              \
+                                         "Append to a full buffer of %zu bytes dropped", (size_t)(dest_size));         \
+                }                                                                                                      \
             } else {                                                                                                   \
                 size_t src_len = strlen(src);                                                                          \
                 size_t remaining = (dest_size) - dest_len - 1;                                                         \

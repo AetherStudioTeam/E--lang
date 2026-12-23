@@ -41,6 +41,12 @@ static KRT_PRINTF_FORMAT(2, 0) int format_and_output(FILE* stream, const char* f
     return result;
 }
 
+static KRT_PRINTF_FORMAT(1, 0) int print_stdout(const char* format, va_list args) {
+    int result = vfprintf(stdout, format, args);
+    fflush(stdout);
+    return result;
+}
+
 int KrtPrintFormat(const char* format, ...) {
     if (!format) {
         return -1;
@@ -48,9 +54,8 @@ int KrtPrintFormat(const char* format, ...) {
 
     va_list args;
     va_start(args, format);
-    int result = vfprintf(stdout, format, args);
+    int result = print_stdout(format, args);
     va_end(args);
-    fflush(stdout);
     return result;
 }
 
@@ -62,9 +67,7 @@ int KrtFprintf(FILE* stream, const char* format, ...) {
     va_start(args, format);
     int result = format_and_output(stream, format, args);
     va_end(args);
-    if (stream) {
-        fflush(stream);
-    }
+    fflush(stream ? stream : stdout);
     return result;
 }
 
@@ -75,8 +78,7 @@ int KrtPrintf(const char* format, ...) {
 
     va_list args;
     va_start(args, format);
-    int result = vfprintf(stdout, format, args);
+    int result = print_stdout(format, args);
     va_end(args);
-    fflush(stdout);
     return result;
 }

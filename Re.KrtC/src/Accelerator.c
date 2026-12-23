@@ -159,8 +159,8 @@ uint32_t accelerator_hash_string(const char* str) {
     }
 
     uint32_t hash = 5381;
-    char c;
-    while ((c = *str++)) {
+    unsigned char c;
+    while ((c = (unsigned char)*str++)) {
         hash = ((hash << 5) + hash) + c;
     }
     return hash;

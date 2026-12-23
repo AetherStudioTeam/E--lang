@@ -21,6 +21,9 @@ static void* thread_pool_worker(void* arg) {
 
         ThreadTask* task = pool->task_queue;
         pool->task_queue = task->next;
+        if (pool->task_queue == NULL) {
+            pool->task_tail = NULL;
+        }
         pool->active_tasks++;
 
         pthread_mutex_unlock(&pool->queue_mutex);
@@ -55,6 +58,7 @@ ThreadPool* thread_pool_create(int thread_count) {
     }
 
     pool->task_queue = NULL;
+    pool->task_tail = NULL;
     pool->thread_count = thread_count;
     pool->shutdown = 0;
     pool->active_tasks = 0;
@@ -114,6 +118,8 @@ void thread_pool_destroy(ThreadPool* pool) {
         KRT_FREE(task);
         task = next;
     }
+    pool->task_queue = NULL;
+    pool->task_tail = NULL;
 
     pthread_mutex_destroy(&pool->queue_mutex);
     pthread_cond_destroy(&pool->queue_cond);
@@ -137,14 +143,18 @@ void thread_pool_submit(ThreadPool* pool, void (*function)(void* arg), void* arg
 
     pthread_mutex_lock(&pool->queue_mutex);
 
+    if (pool->shutdown) {
+        pthread_mutex_unlock(&pool->queue_mutex);
+        KRT_FREE(task);
+        return;
+    }
+
     if (pool->task_queue == NULL) {
         pool->task_queue = task;
+        pool->task_tail = task;
     } else {
-        ThreadTask* last = pool->task_queue;
-        while (last->next) {
-            last = last->next;
-        }
-        last->next = task;
+        pool->task_tail->next = task;
+        pool->task_tail = task;
     }
 
     pthread_cond_broadcast(&pool->queue_cond);

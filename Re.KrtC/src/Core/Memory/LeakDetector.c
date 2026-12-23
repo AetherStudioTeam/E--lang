@@ -4,16 +4,68 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 MemoryLeakDetector g_memory_leak_detector = {0};
+
+#ifdef _WIN32
+static CRITICAL_SECTION g_leak_detector_mutex;
+static INIT_ONCE g_leak_detector_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK initialize_leak_detector_mutex(PINIT_ONCE once, PVOID parameter, PVOID* context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    InitializeCriticalSection(&g_leak_detector_mutex);
+    return TRUE;
+}
+
+static void leak_detector_lock(void) {
+    InitOnceExecuteOnce(&g_leak_detector_once, initialize_leak_detector_mutex, NULL, NULL);
+    EnterCriticalSection(&g_leak_detector_mutex);
+}
+
+static void leak_detector_unlock(void) {
+    LeaveCriticalSection(&g_leak_detector_mutex);
+}
+#else
+static pthread_mutex_t g_leak_detector_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void leak_detector_lock(void) {
+    pthread_mutex_lock(&g_leak_detector_mutex);
+}
+
+static void leak_detector_unlock(void) {
+    pthread_mutex_unlock(&g_leak_detector_mutex);
+}
+#endif
 
 void KrtMemoryLeakDetectorInit(void) {
     if (!KRT_LEAK_DETECTION_ENABLED) {
         return;
     }
 
+    leak_detector_lock();
+    if (g_memory_leak_detector.enabled || g_memory_leak_detector.allocations) {
+        leak_detector_unlock();
+        return;
+    }
+
+    MemoryAllocationInfo* allocations = KRT_MALLOC(sizeof(MemoryAllocationInfo) * 1024);
+    if (!allocations) {
+        g_memory_leak_detector.allocations = NULL;
+        g_memory_leak_detector.capacity = 0;
+        g_memory_leak_detector.enabled = 0;
+        leak_detector_unlock();
+        return;
+    }
+
+    g_memory_leak_detector.allocations = allocations;
     g_memory_leak_detector.capacity = 1024;
-    g_memory_leak_detector.allocations = KRT_MALLOC(sizeof(MemoryAllocationInfo) * g_memory_leak_detector.capacity);
     g_memory_leak_detector.count = 0;
     g_memory_leak_detector.total_allocated = 0;
     g_memory_leak_detector.total_freed = 0;
@@ -21,19 +73,41 @@ void KrtMemoryLeakDetectorInit(void) {
     g_memory_leak_detector.allocation_count = 0;
     g_memory_leak_detector.start_time = (uint64_t)time(NULL);
     g_memory_leak_detector.enabled = 1;
+    leak_detector_unlock();
+}
 
-    if (!g_memory_leak_detector.allocations) {
-        g_memory_leak_detector.enabled = 0;
-        return;
+/* Caller holds leak_detector_lock. */
+static bool leak_report_values_locked(size_t* count, size_t* total_leaked, size_t* total_allocated,
+                                      size_t* total_freed) {
+    if (g_memory_leak_detector.count == 0) {
+        return false;
     }
+
+    size_t leaked = 0;
+    for (size_t i = 0; i < g_memory_leak_detector.count; i++) {
+        leaked += g_memory_leak_detector.allocations[i].size;
+    }
+
+    *count = g_memory_leak_detector.count;
+    *total_leaked = leaked;
+    *total_allocated = g_memory_leak_detector.total_allocated;
+    *total_freed = g_memory_leak_detector.total_freed;
+    return true;
 }
 
 void KrtMemoryLeakDetectorCleanup(void) {
-    if (!KRT_LEAK_DETECTION_ENABLED || !g_memory_leak_detector.enabled) {
+    if (!KRT_LEAK_DETECTION_ENABLED) {
         return;
     }
 
-    KrtReportMemoryLeaks();
+    size_t count = 0, total_leaked = 0, total_allocated = 0, total_freed = 0;
+    leak_detector_lock();
+    if (!g_memory_leak_detector.enabled) {
+        leak_detector_unlock();
+        return;
+    }
+
+    bool has_leaks = leak_report_values_locked(&count, &total_leaked, &total_allocated, &total_freed);
 
     if (g_memory_leak_detector.allocations) {
         KRT_FREE(g_memory_leak_detector.allocations);
@@ -47,8 +121,15 @@ void KrtMemoryLeakDetectorCleanup(void) {
     g_memory_leak_detector.peak_allocated = 0;
     g_memory_leak_detector.allocation_count = 0;
     g_memory_leak_detector.enabled = 0;
+    leak_detector_unlock();
+
+    if (has_leaks) {
+        KrtError("Memory leak report: blk=%zu, bytes=%zu, alloc=%zu, free=%zu", count, total_leaked, total_allocated,
+                 total_freed);
+    }
 }
 
+/* Caller holds leak_detector_lock. */
 static bool expand_allocation_array(void) {
     if (g_memory_leak_detector.capacity == 0 || g_memory_leak_detector.capacity > SIZE_MAX / 2) {
         return false;
@@ -70,12 +151,19 @@ static bool expand_allocation_array(void) {
 }
 
 void KrtRecordAllocation(void* ptr, size_t size, const char* file, int line, const char* function, const char* type) {
-    if (!KRT_LEAK_DETECTION_ENABLED || !g_memory_leak_detector.enabled || !ptr) {
+    if (!KRT_LEAK_DETECTION_ENABLED || !ptr) {
+        return;
+    }
+
+    leak_detector_lock();
+    if (!g_memory_leak_detector.enabled) {
+        leak_detector_unlock();
         return;
     }
 
     if (g_memory_leak_detector.count >= g_memory_leak_detector.capacity) {
         if (!expand_allocation_array()) {
+            leak_detector_unlock();
             return;
         }
     }
@@ -96,13 +184,20 @@ void KrtRecordAllocation(void* ptr, size_t size, const char* file, int line, con
     if (current > g_memory_leak_detector.peak_allocated) {
         g_memory_leak_detector.peak_allocated = current;
     }
+    leak_detector_unlock();
 }
 
 void KrtRecordDeallocation(void* ptr, const char* file, int line, const char* function) {
     (void)file;
     (void)line;
     (void)function;
-    if (!KRT_LEAK_DETECTION_ENABLED || !g_memory_leak_detector.enabled || !ptr) {
+    if (!KRT_LEAK_DETECTION_ENABLED || !ptr) {
+        return;
+    }
+
+    leak_detector_lock();
+    if (!g_memory_leak_detector.enabled) {
+        leak_detector_unlock();
         return;
     }
 
@@ -117,31 +212,50 @@ void KrtRecordDeallocation(void* ptr, const char* file, int line, const char* fu
             }
 
             g_memory_leak_detector.count--;
-
+            leak_detector_unlock();
             return;
         }
     }
+    leak_detector_unlock();
 }
 
 void KrtReportMemoryLeaks(void) {
-    if (!KRT_LEAK_DETECTION_ENABLED || !g_memory_leak_detector.enabled) {
-        return;
-    }
-    if (g_memory_leak_detector.count == 0) {
+    if (!KRT_LEAK_DETECTION_ENABLED) {
         return;
     }
 
-    size_t total_leaked = 0;
-    for (size_t i = 0; i < g_memory_leak_detector.count; i++) {
-        total_leaked += g_memory_leak_detector.allocations[i].size;
-    }
+    size_t count = 0, total_leaked = 0, total_allocated = 0, total_freed = 0;
+    leak_detector_lock();
+    bool has_leaks = g_memory_leak_detector.enabled &&
+                     leak_report_values_locked(&count, &total_leaked, &total_allocated, &total_freed);
+    leak_detector_unlock();
 
-    KrtError("[LEAK] blk=%zu, bytes=%zu, alloc=%zu, free=%zu\n", g_memory_leak_detector.count, total_leaked,
-             g_memory_leak_detector.total_allocated, g_memory_leak_detector.total_freed);
+    if (has_leaks) {
+        KrtError("Memory leak report: blk=%zu, bytes=%zu, alloc=%zu, free=%zu", count, total_leaked, total_allocated,
+                 total_freed);
+    }
 }
 
 void KrtGetMemoryStats(size_t* current_usage, size_t* peak_usage, size_t* total_allocations, size_t* total_leaks) {
-    if (!KRT_LEAK_DETECTION_ENABLED || !g_memory_leak_detector.enabled) {
+    if (!KRT_LEAK_DETECTION_ENABLED) {
+        if (current_usage) {
+            *current_usage = 0;
+        }
+        if (peak_usage) {
+            *peak_usage = 0;
+        }
+        if (total_allocations) {
+            *total_allocations = 0;
+        }
+        if (total_leaks) {
+            *total_leaks = 0;
+        }
+        return;
+    }
+
+    leak_detector_lock();
+    if (!g_memory_leak_detector.enabled) {
+        leak_detector_unlock();
         if (current_usage) {
             *current_usage = 0;
         }
@@ -169,6 +283,7 @@ void KrtGetMemoryStats(size_t* current_usage, size_t* peak_usage, size_t* total_
     if (total_leaks) {
         *total_leaks = g_memory_leak_detector.count;
     }
+    leak_detector_unlock();
 }
 
 void* KrtMallocLeakDetected(size_t size, const char* file, int line) {
@@ -188,6 +303,14 @@ void* KrtCallocLeakDetected(size_t count, size_t size, const char* file, int lin
 }
 
 void* KrtReallocLeakDetected(void* ptr, size_t size, const char* file, int line) {
+    if (size == 0) {
+        if (ptr) {
+            KrtRecordDeallocation(ptr, file, line, __func__);
+            KRT_FREE(ptr);
+        }
+        return NULL;
+    }
+
     void* new_ptr = KRT_REALLOC(ptr, size);
     if (new_ptr) {
         if (ptr) {
@@ -197,9 +320,6 @@ void* KrtReallocLeakDetected(void* ptr, size_t size, const char* file, int line)
         return new_ptr;
     }
 
-    if (ptr && size == 0) {
-        KrtRecordDeallocation(ptr, file, line, __func__);
-    }
     return NULL;
 }
 

@@ -37,6 +37,9 @@ char* KrtStrcatSafe(char* dest, size_t dest_size, const char* src) {
 
     size_t dest_len = strlen(dest);
     if (dest_len >= dest_size - 1) {
+        if (src[0] != '\0') {
+            KRT_WARNING("String truncation in strcat_safe");
+        }
         return dest;
     }
 
@@ -61,7 +64,7 @@ KRT_PRINTF_FORMAT(3, 4) int KrtSprintfSafe(char* buffer, size_t buffer_size, con
 
     va_end(args);
 
-    if (result >= (int)buffer_size) {
+    if (result < 0 || (size_t)result >= buffer_size) {
         KRT_WARNING("String truncation in sprintf_safe");
     }
 
@@ -69,15 +72,18 @@ KRT_PRINTF_FORMAT(3, 4) int KrtSprintfSafe(char* buffer, size_t buffer_size, con
 }
 
 size_t KrtStrlcpy(char* dest, const char* src, size_t dest_size) {
-    if (!dest || dest_size == 0) {
-        return 0;
-    }
     if (!src) {
-        dest[0] = '\0';
+        if (dest && dest_size > 0) {
+            dest[0] = '\0';
+        }
         return 0;
     }
 
     size_t src_len = strlen(src);
+    if (!dest || dest_size == 0) {
+        return src_len;
+    }
+
     size_t copy_len = (src_len < dest_size - 1) ? src_len : dest_size - 1;
 
     memcpy(dest, src, copy_len);
@@ -87,19 +93,20 @@ size_t KrtStrlcpy(char* dest, const char* src, size_t dest_size) {
 }
 
 size_t KrtStrlcat(char* dest, const char* src, size_t dest_size) {
-    if (!dest || dest_size == 0) {
+    if (!dest) {
         return 0;
-    }
-    if (!src) {
-        return strlen(dest);
     }
 
     size_t dest_len = strlen(dest);
-    if (dest_len >= dest_size - 1) {
-        return dest_len + strlen(src);
+    if (!src) {
+        return dest_len;
     }
 
     size_t src_len = strlen(src);
+    if (dest_size == 0 || dest_len >= dest_size - 1) {
+        return dest_len + src_len;
+    }
+
     size_t remaining = dest_size - dest_len - 1;
     size_t copy_len = (src_len < remaining) ? src_len : remaining;
 
@@ -110,11 +117,23 @@ size_t KrtStrlcat(char* dest, const char* src, size_t dest_size) {
 }
 
 size_t KrtCalculateConcatenatedSize(const char* base, const char** parts, int part_count) {
-    size_t total_size = strlen(base) + 1;
+    if (!base || part_count < 0 || (part_count > 0 && !parts)) {
+        return 0;
+    }
+
+    size_t total_size = strlen(base);
+    if (total_size == SIZE_MAX) {
+        return 0;
+    }
+    total_size++;
 
     for (int i = 0; i < part_count; i++) {
         if (parts[i]) {
-            total_size += strlen(parts[i]);
+            size_t part_len = strlen(parts[i]);
+            if (part_len > SIZE_MAX - total_size) {
+                return 0;
+            }
+            total_size += part_len;
         }
     }
 

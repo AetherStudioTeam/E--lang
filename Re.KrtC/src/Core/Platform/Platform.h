@@ -7,9 +7,11 @@
 #ifdef _WIN32
 #define KRT_PLATFORM_WINDOWS 1
 #define KRT_PLATFORM_LINUX 0
+#define KRT_PLATFORM_MACOS 0
 #elif defined(__linux__)
 #define KRT_PLATFORM_WINDOWS 0
 #define KRT_PLATFORM_LINUX 1
+#define KRT_PLATFORM_MACOS 0
 #elif defined(__APPLE__)
 #define KRT_PLATFORM_WINDOWS 0
 #define KRT_PLATFORM_LINUX 0
@@ -155,23 +157,52 @@ typedef pthread_mutex_t KrtMutexT;
 
 #ifdef _WIN32
 #include <time.h>
-#define KrtTimeMs() GetTickCount64()
-#define KrtTimeUs() (GetTickCount64() * 1000)
-#define KrtSleepMs(ms) Sleep(ms)
-#else
-#include <sys/time.h>
-#include <unistd.h>
-static inline unsigned long long KrtTimeMs(void) {
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return (unsigned long long)(tv.tv_sec) * 1000 + (unsigned long long)(tv.tv_usec) / 1000;
+static inline unsigned long long krt_win32_time_us(void) {
+    LARGE_INTEGER frequency;
+    LARGE_INTEGER counter;
+    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0 || !QueryPerformanceCounter(&counter)) {
+        return 0;
+    }
+    unsigned long long ticks = (unsigned long long)counter.QuadPart;
+    unsigned long long freq = (unsigned long long)frequency.QuadPart;
+    unsigned long long seconds = ticks / freq;
+    unsigned long long remainder = ticks % freq;
+    return seconds * 1000000ULL + (remainder * 1000000ULL) / freq;
 }
-#define KrtTimeUs() (KrtTimeMs() * 1000)
-#define KrtSleepMs(ms) usleep((ms) * 1000)
+static inline unsigned long long KrtTimeMs(void) {
+    return krt_win32_time_us() / 1000ULL;
+}
+#define KrtTimeUs() krt_win32_time_us()
+#define KrtSleepMs(ms) Sleep((DWORD)(ms))
+#else
+#include <time.h>
+#include <errno.h>
+static inline unsigned long long krt_time_us(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+    return (unsigned long long)ts.tv_sec * 1000000ULL + (unsigned long long)ts.tv_nsec / 1000ULL;
+}
+static inline unsigned long long KrtTimeMs(void) {
+    return krt_time_us() / 1000ULL;
+}
+static inline void krt_sleep_ms(unsigned long long ms) {
+    struct timespec request;
+    request.tv_sec = (time_t)(ms / 1000ULL);
+    request.tv_nsec = (long)((ms % 1000ULL) * 1000000ULL);
+    while (nanosleep(&request, &request) != 0 && errno == EINTR) {
+    }
+}
+#define KrtTimeUs() krt_time_us()
+#define KrtSleepMs(ms) krt_sleep_ms(ms)
 #endif
 
 #ifdef _WIN32
-#define KrtFileExists(path) (GetFileAttributes(path) != INVALID_FILE_ATTRIBUTES)
+static inline int KrtFileExists(const char* path) {
+    DWORD attributes = GetFileAttributesA(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
 #define KrtDirectoryExists(path)                                                                                       \
     (GetFileAttributes(path) != INVALID_FILE_ATTRIBUTES && GetFileAttributes(path) & FILE_ATTRIBUTE_DIRECTORY)
 #define KrtPlatformCreateDirectory(path) CreateDirectory(path, NULL)
@@ -270,6 +301,13 @@ typedef void* KrtLibHandleT;
 #define KRT_LINKER_LIB_PATH_FLAG "-L"
 #define KRT_LINKER_RUNTIME_LIBS "-lkernel32 -luser32 -lmsvcrt"
 #define KRT_LINKER_CMD "ld.exe"
+#elif defined(__APPLE__)
+#define KRT_LINKER_OUTPUT_FLAG "-o"
+#define KRT_LINKER_CONSOLE_FLAG
+#define KRT_LINKER_ENTRY_FLAG "-e"
+#define KRT_LINKER_LIB_PATH_FLAG "-L"
+#define KRT_LINKER_RUNTIME_LIBS "-lSystem"
+#define KRT_LINKER_CMD "ld"
 #else
 #define KRT_LINKER_OUTPUT_FLAG "-o"
 #define KRT_LINKER_CONSOLE_FLAG
@@ -283,6 +321,10 @@ typedef void* KrtLibHandleT;
 #define KRT_ASM_FORMAT "win64"
 #define KRT_ASM_OUTPUT_FLAG "-f"
 #define KRT_ASM_CMD "nasm.exe"
+#elif defined(__APPLE__)
+#define KRT_ASM_FORMAT "macho64"
+#define KRT_ASM_OUTPUT_FLAG "-f"
+#define KRT_ASM_CMD "nasm"
 #else
 #define KRT_ASM_FORMAT "elf64"
 #define KRT_ASM_OUTPUT_FLAG "-f"

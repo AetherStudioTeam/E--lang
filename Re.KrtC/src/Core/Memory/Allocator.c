@@ -167,6 +167,8 @@ static void report_alloc_failure(int failure, size_t size, const char* file, int
                              size);
     } else if (failure == KRT_ALLOC_FAILED_TRACK) {
         KrtMemoryReportError("MALLOC_FAILED", NULL, file, line, "Failed to track allocation of %zu bytes", size);
+    } else if (failure == KRT_ALLOC_OVERFLOW) {
+        KrtMemoryReportError("MALLOC_FAILED", NULL, file, line, "Allocation size overflow: %zu bytes", size);
     }
 }
 
@@ -270,7 +272,7 @@ void* KrtSafeRealloc(void* old_ptr, size_t new_size, const char* file, int line)
 
     if (new_size == 0) {
         KrtSafeFree(old_ptr, file, line);
-        return NULL;
+        return KrtSafeMalloc(0, file, line);
     }
 
     memory_lock();
@@ -356,7 +358,12 @@ bool KrtBoundsCheck(const void* array, size_t index, size_t element_size, size_t
         return false;
     }
 
-    if (index >= array_size) {
+    size_t offset;
+    if (!KrtSizeMultiply(index, element_size, &offset)) {
+        return false;
+    }
+
+    if (offset > array_size || element_size > array_size - offset) {
         return false;
     }
 
@@ -364,8 +371,12 @@ bool KrtBoundsCheck(const void* array, size_t index, size_t element_size, size_t
 }
 
 bool KrtBufferCheck(const void* buffer, size_t offset, size_t size, size_t buffer_size) {
-    if (!buffer || size == 0) {
+    if (!buffer) {
         return false;
+    }
+
+    if (size == 0) {
+        return offset <= buffer_size;
     }
 
     if (offset > buffer_size || size > buffer_size - offset) {
@@ -447,8 +458,14 @@ void KrtMemoryReportError(const char* error_type, const void* ptr, const char* f
     fprintf(stderr, "[KrtMemoryError] %s: %s at %s:%d (ptr=%p)\n", error_type ? error_type : "UNKNOWN", detail,
             file ? file : "<unknown>", line, ptr);
     fflush(stderr);
-#ifdef KRT_DEBUG
+#if KRT_DEBUG_ENABLED
+#if defined(_MSC_VER)
     __debugbreak();
+#elif defined(__GNUC__) || defined(__clang__)
+    __builtin_trap();
+#else
+    abort();
+#endif
 #endif
 }
 

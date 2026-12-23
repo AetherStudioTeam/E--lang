@@ -49,31 +49,29 @@ int KrtPathGetFilename(const char* path, char* filename, size_t size) {
         return -1;
     }
 
-    const char* basename = NULL;
-
-    for (const char* p = path; *p; p++) {
-        if (*p == '/' || *p == '\\') {
-            basename = p;
-        }
+    size_t end = strlen(path);
+    while (end > 0 && (path[end - 1] == '/' || path[end - 1] == '\\')) {
+        end--;
+    }
+    if (end == 0 || (end == 2 && path[1] == ':')) {
+        filename[0] = '\0';
+        return -1;
     }
 
-    if (basename) {
-        basename++;
-    } else {
-        basename = path;
+    size_t start = end;
+    while (start > 0 && path[start - 1] != '/' && path[start - 1] != '\\') {
+        start--;
     }
 
-    size_t len = 0;
-    for (const char* p = basename; *p; p++) {
-        len++;
-    }
+    size_t len = end - start;
     if (len >= size) {
         filename[0] = '\0';
         KrtError("File name is too long: %s", path);
         return -1;
     }
 
-    KRT_STRCPY_S(filename, size, basename);
+    memcpy(filename, path + start, len);
+    filename[len] = '\0';
     return 0;
 }
 
@@ -93,11 +91,11 @@ char* KrtGetDirectory(const char* path) {
         return KRT_STRDUP(".");
     }
 
-    if (last == path) {
-        return KRT_STRDUP("/");
-    }
-
     size_t len = (size_t)(last - path);
+    bool root = (len == 0) || (len == 2 && path[1] == ':');
+    if (root) {
+        len++;
+    }
     char* dir = (char*)KRT_MALLOC(len + 1);
     if (!dir) {
         return NULL;
@@ -122,13 +120,19 @@ int KrtGetExecutableDirectory(char* result, size_t size) {
 
     char* last_slash = NULL;
     for (char* p = path; *p; p++) {
-        if (*p == '\\') {
+        if (*p == '\\' || *p == '/') {
             last_slash = p;
         }
     }
 
     if (last_slash) {
-        *last_slash = '\0';
+        if (last_slash == path) {
+            path[1] = '\0';
+        } else if (last_slash == path + 2 && path[1] == ':') {
+            last_slash[1] = '\0';
+        } else {
+            *last_slash = '\0';
+        }
     }
 
     if (strlen(path) >= size) {
@@ -156,7 +160,11 @@ int KrtGetExecutableDirectory(char* result, size_t size) {
 
     char* last_slash = strrchr(path, '/');
     if (last_slash) {
-        *last_slash = '\0';
+        if (last_slash == path) {
+            path[1] = '\0';
+        } else {
+            *last_slash = '\0';
+        }
     }
 
     if (strlen(path) >= size) {
@@ -216,26 +224,27 @@ int KrtPathJoin(char* result, size_t size, const char* path1, const char* path2)
         return -1;
     }
 
-    size_t len1 = 0;
-    for (const char* p = path1; *p; p++) {
-        len1++;
+    size_t len1 = strlen(path1);
+    size_t len2 = strlen(path2);
+    if (len1 > 0 && (path1[len1 - 1] == '/' || path1[len1 - 1] == '\\') && len2 > 0 &&
+        (path2[0] == '/' || path2[0] == '\\')) {
+        path2++;
+        len2--;
     }
-    size_t len2 = 0;
-    for (const char* p = path2; *p; p++) {
-        len2++;
-    }
-
-    if (len1 + len2 + 2 > size) {
+    bool need_separator = len1 > 0 && path1[len1 - 1] != '/' && path1[len1 - 1] != '\\' && len2 > 0 &&
+                          path2[0] != '/' && path2[0] != '\\';
+    size_t separator_len = need_separator ? 1 : 0;
+    if (len1 > size - 1 || separator_len > size - 1 - len1 || len2 > size - 1 - len1 - separator_len) {
         return -1;
     }
 
-    KRT_STRCPY_S(result, size, path1);
-
-    if (len1 > 0 && path1[len1 - 1] != '/' && path1[len1 - 1] != '\\') {
-        KRT_STRCAT_S(result, size, KRT_PATH_SEPARATOR_STR);
+    memcpy(result, path1, len1);
+    size_t offset = len1;
+    if (need_separator) {
+        result[offset++] = KRT_PATH_SEPARATOR;
     }
-
-    KRT_STRCAT_S(result, size, path2);
+    memcpy(result + offset, path2, len2);
+    result[offset + len2] = '\0';
     return 0;
 }
 

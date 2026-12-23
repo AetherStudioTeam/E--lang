@@ -4,8 +4,17 @@
 #include <string.h>
 #include <assert.h>
 #include "KrtCommon.h"
+#include "../Memory/Size.h"
 
 static KrtStackAnalyzer* g_stack_analyzer = NULL;
+
+static size_t align_stack_size(size_t size) {
+    size_t aligned;
+    if (!KrtSizeAlign(size, KRT_STACK_ALIGNMENT, &aligned)) {
+        return SIZE_MAX;
+    }
+    return aligned < KRT_MIN_STACK_SIZE ? KRT_MIN_STACK_SIZE : aligned;
+}
 
 #ifdef _WIN32
 static INIT_ONCE g_stack_analyzer_once = INIT_ONCE_STATIC_INIT;
@@ -128,7 +137,16 @@ void KrtStackFrameAddUsage(KrtStackFrame* frame, size_t size, KrtStackUsageType 
         return;
     }
 
+    if (size > SIZE_MAX - frame->used_size) {
+        KrtError("Stack usage overflow");
+        return;
+    }
+
     if (frame->usage_count >= frame->usage_capacity) {
+        if (frame->usage_capacity > SIZE_MAX / 2 / sizeof(KrtStackUsage)) {
+            KrtError("Failed to expand stack usage array");
+            return;
+        }
         size_t new_capacity = frame->usage_capacity * 2;
         KrtStackUsage* new_usages = KRT_REALLOC(frame->usages, sizeof(KrtStackUsage) * new_capacity);
         if (!new_usages) {
@@ -158,16 +176,7 @@ void KrtStackFrameOptimizeLayout(KrtStackFrame* frame) {
         return;
     }
 
-    size_t aligned_size = frame->used_size;
-    if (aligned_size % KRT_STACK_ALIGNMENT != 0) {
-        aligned_size = ((aligned_size + KRT_STACK_ALIGNMENT - 1) / KRT_STACK_ALIGNMENT) * KRT_STACK_ALIGNMENT;
-    }
-
-    if (aligned_size < KRT_MIN_STACK_SIZE) {
-        aligned_size = KRT_MIN_STACK_SIZE;
-    }
-
-    frame->total_size = aligned_size;
+    frame->total_size = align_stack_size(frame->used_size);
 }
 
 size_t KrtStackFrameGetTotalSize(const KrtStackFrame* frame) {
@@ -176,11 +185,7 @@ size_t KrtStackFrameGetTotalSize(const KrtStackFrame* frame) {
     }
 
     if (frame->total_size == 0) {
-        size_t aligned_size = frame->used_size;
-        if (aligned_size % KRT_STACK_ALIGNMENT != 0) {
-            aligned_size = ((aligned_size + KRT_STACK_ALIGNMENT - 1) / KRT_STACK_ALIGNMENT) * KRT_STACK_ALIGNMENT;
-        }
-        return aligned_size < KRT_MIN_STACK_SIZE ? KRT_MIN_STACK_SIZE : aligned_size;
+        return align_stack_size(frame->used_size);
     }
 
     return frame->total_size;
@@ -232,36 +237,40 @@ size_t KrtCalculateDynamicStackSize(const char* ir_code) {
     }
 
     size_t base_size = KRT_MIN_STACK_SIZE;
-    size_t dynamic_size = (instruction_count / 10) * 64;
-
-    size_t total_size = base_size + dynamic_size;
-
-    if (total_size % KRT_STACK_ALIGNMENT != 0) {
-        total_size = ((total_size + KRT_STACK_ALIGNMENT - 1) / KRT_STACK_ALIGNMENT) * KRT_STACK_ALIGNMENT;
+    size_t dynamic_size;
+    if (!KrtSizeMultiply(instruction_count / 10, 64, &dynamic_size) || dynamic_size > SIZE_MAX - base_size) {
+        return SIZE_MAX;
     }
 
-    return total_size;
+    size_t total_size = base_size + dynamic_size;
+    return align_stack_size(total_size);
 }
 
-size_t KrtPredictStackUsage(const char* function_signature __attribute__((unused)), size_t param_count,
-                            size_t local_var_count) {
+size_t KrtPredictStackUsage(const char* function_signature, size_t param_count, size_t local_var_count) {
+    (void)function_signature;
 
     size_t base_size = 16;
-    size_t param_size = param_count > 6 ? (param_count - 6) * 8 : 0;
-    size_t local_size = local_var_count * 8;
+    size_t param_size = 0;
+    if (param_count > 6 && !KrtSizeMultiply(param_count - 6, 8, &param_size)) {
+        return SIZE_MAX;
+    }
+    size_t local_size;
+    if (!KrtSizeMultiply(local_var_count, 8, &local_size)) {
+        return SIZE_MAX;
+    }
     size_t register_size = 5 * 8;
 
+    if (param_size > SIZE_MAX - base_size || local_size > SIZE_MAX - base_size - param_size ||
+        register_size > SIZE_MAX - base_size - param_size - local_size) {
+        return SIZE_MAX;
+    }
     size_t total_size = base_size + param_size + local_size + register_size;
 
     if (total_size < KRT_MIN_STACK_SIZE) {
         total_size = KRT_MIN_STACK_SIZE;
     }
 
-    if (total_size % KRT_STACK_ALIGNMENT != 0) {
-        total_size = ((total_size + KRT_STACK_ALIGNMENT - 1) / KRT_STACK_ALIGNMENT) * KRT_STACK_ALIGNMENT;
-    }
-
-    return total_size;
+    return align_stack_size(total_size);
 }
 
 KrtStackAnalyzer* KrtGetGlobalStackAnalyzer(void) {
