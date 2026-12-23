@@ -328,7 +328,8 @@ SymbolEntry* symbol_table_declare(SymbolTable* table, const char* name, SymbolTy
     if (!sym) {
         return NULL;
     }
-    sym->is_initialized = 1; /* only locals declared without a value clear this */
+    /* Only locals declared without a value clear this. */
+    sym->is_initialized = 1;
     sym->const_array_size = -1;
 
     sym->name = KRT_STRDUP(name);
@@ -558,14 +559,6 @@ struct SymbolScope* symbol_table_enter_nested_scope(SymbolTable* table, SymbolEn
         if (!entry->nested_table) {
             return NULL;
         }
-    }
-    if (!entry->nested_table->current_scope) {
-        if (!symbol_table_push_scope(entry->nested_table)) {
-            return NULL;
-        }
-    }
-    if (!entry->nested_table->current_scope) {
-        return NULL;
     }
 
     SymbolScope* previous = table->current_scope;

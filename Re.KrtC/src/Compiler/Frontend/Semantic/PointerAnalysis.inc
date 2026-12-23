@@ -886,9 +886,8 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
         if (!KrtTokenIntegerBits(KrtSourceStorage(count->resolved_type)) || KrtSourceIsPointer(count->resolved_type)) {
             return pointer_error(analyzer, expr, "stackalloc count must be an integer");
         }
-        if ((count->type == AST_UNARY_OPERATION && count->data.unary_op.operator== TOKEN_MINUS &&
-                                                   count->data.unary_op.operand->type == AST_NUMBER &&
-                                                   count->data.unary_op.operand->data.number_value> 0) ||
+        if ((count->type == AST_UNARY_OPERATION && (count->data.unary_op.operator) == TOKEN_MINUS &&
+             count->data.unary_op.operand->type == AST_NUMBER && count->data.unary_op.operand->data.number_value > 0) ||
             (!KrtSourceIsPointer(expr->declared_type) && !KrtTokenIntegerBits(expr->declared_type.token) &&
              expr->declared_type.token != TOKEN_FLOAT32 && expr->declared_type.token != TOKEN_FLOAT64 &&
              expr->declared_type.token != TOKEN_BOOL && expr->declared_type.token != TOKEN_CHAR)) {
