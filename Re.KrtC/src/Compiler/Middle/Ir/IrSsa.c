@@ -1,9 +1,9 @@
 #include "IrSsa.h"
+#include <limits.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-#define KRT_SSA_MAX_BLOCKS 4096
 #define KRT_SSA_HASH_BUCKETS 256
 #define KRT_SSA_DOM_INITIAL -1
 
@@ -223,10 +223,6 @@ KrtIRSSABuilder* KrtIrSsaBuilderCreate(KrtIRBuilder* builder) {
     ssa->builder = builder;
     ssa->arena = builder->arena;
     ssa->var_table = KrtIrVarTableCreate(ssa->arena, KRT_SSA_HASH_BUCKETS);
-    ssa->version_counters = NULL;
-    ssa->var_capacity = 0;
-    ssa->current_var_stack = NULL;
-    ssa->stack_capacity = 0;
 
     return ssa;
 }
@@ -240,7 +236,6 @@ void KrtIrSsaBuilderDestroy(KrtIRSSABuilder* ssa_builder) {
         KrtIrVarTableDestroy(ssa_builder->var_table);
     }
 
-    KRT_FREE(ssa_builder->current_var_stack);
     KRT_FREE(ssa_builder);
 }
 
@@ -256,21 +251,32 @@ static void add_var_name(VarNameList* list, const char* name) {
     }
 
     for (int i = 0; i < list->count; i++) {
-        if (strcmp(list->names[i], name) == 0) {
+        if (list->names[i] && strcmp(list->names[i], name) == 0) {
             return;
         }
     }
 
     if (list->count >= list->capacity) {
-        list->capacity = list->capacity > 0 ? list->capacity * 2 : 16;
-        char** new_names = (char**)KRT_REALLOC(list->names, list->capacity * sizeof(char*));
+        if (list->capacity > INT_MAX / 2) {
+            return;
+        }
+        int new_capacity = list->capacity > 0 ? list->capacity * 2 : 16;
+        if ((size_t)new_capacity > ((size_t)-1) / sizeof(char*)) {
+            return;
+        }
+        char** new_names = (char**)KRT_REALLOC(list->names, (size_t)new_capacity * sizeof(char*));
         if (!new_names) {
             return;
         }
         list->names = new_names;
+        list->capacity = new_capacity;
     }
 
-    list->names[list->count++] = KRT_STRDUP(name);
+    char* copy = KRT_STRDUP(name);
+    if (!copy) {
+        return;
+    }
+    list->names[list->count++] = copy;
 }
 
 char** KrtIrSsaCollectVars(KrtIRMemoryArena* arena, KrtIRFunction* func, int* count) {
@@ -330,45 +336,114 @@ static int count_blocks(KrtIRFunction* func) {
     return count;
 }
 
-static void collect_blocks(KrtIRFunction* func, KrtIRBasicBlock** blocks, int* block_to_index, int* count) {
-    int idx = 0;
-    KrtIRBasicBlock* block = func->entry_block;
+static int find_max_block_id(KrtIRFunction* func) {
+    int max_id = -1;
+    KrtIRBasicBlock* block = func ? func->entry_block : NULL;
     while (block) {
+        if (block->id > max_id) {
+            max_id = block->id;
+        }
+        block = block->next;
+    }
+    return max_id;
+}
+
+static int allocate_block_index_map(KrtIRMemoryArena* arena, KrtIRFunction* func, int** map_out) {
+    if (!arena || !func || !map_out) {
+        return 0;
+    }
+    *map_out = NULL;
+    int max_id = find_max_block_id(func);
+    if (max_id < 0 || max_id == INT_MAX) {
+        return 0;
+    }
+    int capacity = max_id + 1;
+    if ((size_t)capacity > ((size_t)-1) / sizeof(int)) {
+        return 0;
+    }
+    int* map = (int*)KrtIrArenaAlloc(arena, (size_t)capacity * sizeof(int));
+    if (!map) {
+        return 0;
+    }
+    memset(map, -1, (size_t)capacity * sizeof(int));
+    *map_out = map;
+    return capacity;
+}
+
+static int lookup_block_index(const int* block_to_index, int map_capacity, const KrtIRBasicBlock* block) {
+    if (!block_to_index || !block || block->id < 0 || block->id >= map_capacity) {
+        return -1;
+    }
+    return block_to_index[block->id];
+}
+
+static int collect_blocks(KrtIRFunction* func, KrtIRBasicBlock** blocks, int block_capacity, int* block_to_index,
+                          int map_capacity, int* count) {
+    int idx = 0;
+    KrtIRBasicBlock* block = func ? func->entry_block : NULL;
+    while (block && idx < block_capacity) {
         blocks[idx] = block;
-        block_to_index[block->id] = idx;
+        if (block_to_index && block->id >= 0 && block->id < map_capacity) {
+            block_to_index[block->id] = idx;
+        }
         idx++;
         block = block->next;
     }
-    *count = idx;
+    if (count) {
+        *count = idx;
+    }
+    return idx;
 }
 
+static int find_block_position(KrtIRBasicBlock** blocks, int block_count, const KrtIRBasicBlock* block) {
+    if (!blocks || !block) {
+        return -1;
+    }
+    for (int i = 0; i < block_count; i++) {
+        if (blocks[i] == block) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+typedef struct {
+    int block;
+    int next_succ;
+} PostorderFrame;
+
 int KrtIrComputePostorder(KrtIRFunction* func, int* order, int max_blocks) {
-    if (!func || !order) {
+    if (!func || !order || max_blocks <= 0 || !func->entry_block) {
         return 0;
     }
 
-    KrtIRBasicBlock** blocks =
-        (KrtIRBasicBlock**)KRT_CALLOC(max_blocks > 0 ? max_blocks : 64, sizeof(KrtIRBasicBlock*));
-    if (!blocks) {
+    int block_count = count_blocks(func);
+    if (block_count <= 0) {
         return 0;
     }
 
-    int* visited = (int*)KRT_CALLOC(max_blocks > 0 ? max_blocks : 64, sizeof(int));
-    if (!visited) {
+    KrtIRBasicBlock** blocks = (KrtIRBasicBlock**)KRT_CALLOC((size_t)block_count, sizeof(KrtIRBasicBlock*));
+    int* visited = (int*)KRT_CALLOC((size_t)block_count, sizeof(int));
+    PostorderFrame* stack = (PostorderFrame*)KRT_CALLOC((size_t)block_count, sizeof(PostorderFrame));
+    int* result = (int*)KRT_CALLOC((size_t)block_count, sizeof(int));
+    if (!blocks || !visited || !stack || !result) {
         KRT_FREE(blocks);
+        KRT_FREE(visited);
+        KRT_FREE(stack);
+        KRT_FREE(result);
         return 0;
     }
 
-    int block_count = 0;
+    int filled = 0;
     KrtIRBasicBlock* block = func->entry_block;
-    while (block) {
-        blocks[block_count++] = block;
+    while (block && filled < block_count) {
+        blocks[filled++] = block;
         block = block->next;
     }
+    block_count = filled;
 
-    int* stack = (int*)KRT_CALLOC(block_count > 0 ? block_count : 1, sizeof(int));
-    int* result = (int*)KRT_CALLOC(block_count > 0 ? block_count : 1, sizeof(int));
-    if (!stack || !result) {
+    int entry_idx = find_block_position(blocks, block_count, func->entry_block);
+    if (entry_idx < 0) {
         KRT_FREE(blocks);
         KRT_FREE(visited);
         KRT_FREE(stack);
@@ -378,41 +453,35 @@ int KrtIrComputePostorder(KrtIRFunction* func, int* order, int max_blocks) {
 
     int stack_top = 0;
     int result_top = 0;
-
-    int entry_idx = 0;
-    for (int i = 0; i < block_count; i++) {
-        if (blocks[i] == func->entry_block) {
-            entry_idx = i;
-            break;
-        }
-    }
-
-    stack[stack_top++] = entry_idx;
+    visited[entry_idx] = 1;
+    stack[stack_top].block = entry_idx;
+    stack[stack_top].next_succ = 0;
+    stack_top++;
 
     while (stack_top > 0) {
-        int current = stack[--stack_top];
-
-        if (visited[current]) {
-            continue;
-        }
-        visited[current] = 1;
-
-        KrtIRBasicBlock* blk = blocks[current];
-        for (int i = 0; i < blk->succ_count; i++) {
-            KrtIRBasicBlock* succ = blk->succs[i];
-            for (int j = 0; j < block_count; j++) {
-                if (blocks[j] == succ && !visited[j]) {
-                    stack[stack_top++] = j;
-                    break;
+        PostorderFrame* frame = &stack[stack_top - 1];
+        KrtIRBasicBlock* blk = blocks[frame->block];
+        if (blk && frame->next_succ < blk->succ_count) {
+            KrtIRBasicBlock* succ = blk->succs[frame->next_succ++];
+            int succ_idx = find_block_position(blocks, block_count, succ);
+            if (succ_idx >= 0 && !visited[succ_idx]) {
+                visited[succ_idx] = 1;
+                if (stack_top < block_count) {
+                    stack[stack_top].block = succ_idx;
+                    stack[stack_top].next_succ = 0;
+                    stack_top++;
                 }
             }
+        } else {
+            result[result_top++] = frame->block;
+            stack_top--;
         }
-
-        result[result_top++] = current;
     }
 
+    int written = 0;
     for (int i = 0; i < result_top && i < max_blocks; i++) {
-        order[i] = result[result_top - 1 - i];
+        order[i] = result[i];
+        written++;
     }
 
     KRT_FREE(blocks);
@@ -420,7 +489,7 @@ int KrtIrComputePostorder(KrtIRFunction* func, int* order, int max_blocks) {
     KRT_FREE(stack);
     KRT_FREE(result);
 
-    return result_top;
+    return written;
 }
 
 KrtIRDominanceInfo* KrtIrComputeDominance(KrtIRFunction* func, KrtIRMemoryArena* arena) {
@@ -429,7 +498,10 @@ KrtIRDominanceInfo* KrtIrComputeDominance(KrtIRFunction* func, KrtIRMemoryArena*
     }
 
     int max_blocks = count_blocks(func);
-    if (max_blocks == 0) {
+    if (max_blocks <= 0) {
+        return NULL;
+    }
+    if ((size_t)max_blocks > ((size_t)-1) / sizeof(int) / (size_t)max_blocks) {
         return NULL;
     }
 
@@ -440,172 +512,181 @@ KrtIRDominanceInfo* KrtIrComputeDominance(KrtIRFunction* func, KrtIRMemoryArena*
     memset(info, 0, sizeof(KrtIRDominanceInfo));
 
     info->block_count = max_blocks;
-    info->dom = (int*)KrtIrArenaAlloc(arena, max_blocks * max_blocks * sizeof(int));
-    info->idom = (int*)KrtIrArenaAlloc(arena, max_blocks * sizeof(int));
-    info->df = (int**)KrtIrArenaAlloc(arena, max_blocks * sizeof(int*));
-    info->df_count = (int*)KrtIrArenaAlloc(arena, max_blocks * sizeof(int));
-    info->postorder = (int*)KrtIrArenaAlloc(arena, max_blocks * sizeof(int));
-    info->block_to_index = (int*)KrtIrArenaAlloc(arena, (max_blocks + 1024) * sizeof(int));
+    info->dom = (int*)KrtIrArenaAlloc(arena, (size_t)max_blocks * (size_t)max_blocks * sizeof(int));
+    info->idom = (int*)KrtIrArenaAlloc(arena, (size_t)max_blocks * sizeof(int));
+    info->df = (int**)KrtIrArenaAlloc(arena, (size_t)max_blocks * sizeof(int*));
+    info->df_count = (int*)KrtIrArenaAlloc(arena, (size_t)max_blocks * sizeof(int));
+    info->postorder = (int*)KrtIrArenaAlloc(arena, (size_t)max_blocks * sizeof(int));
+    int* block_map = NULL;
+    int map_capacity = allocate_block_index_map(arena, func, &block_map);
 
-    if (!info->dom || !info->idom || !info->df || !info->df_count || !info->postorder || !info->block_to_index) {
+    if (!info->dom || !info->idom || !info->df || !info->df_count || !info->postorder || !block_map ||
+        map_capacity <= 0) {
         return NULL;
     }
+    info->block_to_index = block_map;
+    info->block_to_index_capacity = map_capacity;
 
-    memset(info->idom, -1, max_blocks * sizeof(int));
-    memset(info->df_count, 0, max_blocks * sizeof(int));
-    memset(info->block_to_index, -1, (max_blocks + 1024) * sizeof(int));
+    memset(info->idom, -1, (size_t)max_blocks * sizeof(int));
+    memset(info->df_count, 0, (size_t)max_blocks * sizeof(int));
 
-    KrtIRBasicBlock** blocks = (KrtIRBasicBlock**)KrtIrArenaAlloc(arena, max_blocks * sizeof(KrtIRBasicBlock*));
+    KrtIRBasicBlock** blocks = (KrtIRBasicBlock**)KrtIrArenaAlloc(arena, (size_t)max_blocks * sizeof(KrtIRBasicBlock*));
     if (!blocks) {
         return NULL;
     }
-    collect_blocks(func, blocks, info->block_to_index, &info->block_count);
-
-    for (int i = 0; i < info->block_count; i++) {
-        info->df[i] = (int*)KrtIrArenaAlloc(arena, info->block_count * sizeof(int));
-        if (info->df[i]) {
-            memset(info->df[i], -1, info->block_count * sizeof(int));
-        }
-    }
-
-    info->postorder_count = KrtIrComputePostorder(func, info->postorder, max_blocks);
-
-    for (int i = 0; i < info->block_count; i++) {
-        for (int j = 0; j < info->block_count; j++) {
-            info->dom[i * info->block_count + j] = (i == j) ? 1 : 0;
-        }
-    }
-
-    int entry_idx = -1;
-    for (int i = 0; i < info->block_count; i++) {
-        if (blocks[i] == func->entry_block) {
-            entry_idx = i;
-            break;
-        }
-    }
-
-    if (entry_idx < 0) {
+    collect_blocks(func, blocks, max_blocks, info->block_to_index, info->block_to_index_capacity, &info->block_count);
+    int n = info->block_count;
+    if (n <= 0) {
         return info;
     }
 
-    bool changed = true;
-    int iterations = 0;
-    while (changed && iterations < 100) {
-        changed = false;
-        iterations++;
+    for (int i = 0; i < n; i++) {
+        info->df[i] = (int*)KrtIrArenaAlloc(arena, (size_t)n * sizeof(int));
+        if (!info->df[i]) {
+            return NULL;
+        }
+        memset(info->df[i], -1, (size_t)n * sizeof(int));
+    }
 
-        for (int i = info->postorder_count - 1; i >= 0; i--) {
-            int b = info->postorder[i];
-            if (b == entry_idx) {
-                continue;
-            }
+    info->postorder_count = KrtIrComputePostorder(func, info->postorder, n);
 
-            KrtIRBasicBlock* block = blocks[b];
-            if (block->pred_count == 0) {
-                continue;
-            }
-
-            for (int j = 0; j < info->block_count; j++) {
-                info->dom[b * info->block_count + j] = 1;
-            }
-
-            int first_pred = -1;
-            for (int p = 0; p < block->pred_count; p++) {
-                for (int k = 0; k < info->block_count; k++) {
-                    if (blocks[k] == block->preds[p]) {
-                        first_pred = k;
-                        break;
-                    }
-                }
-                if (first_pred >= 0) {
-                    break;
-                }
-            }
-
-            if (first_pred < 0) {
-                continue;
-            }
-
-            for (int p = 0; p < block->pred_count; p++) {
-                int pred_idx = -1;
-                for (int k = 0; k < info->block_count; k++) {
-                    if (blocks[k] == block->preds[p]) {
-                        pred_idx = k;
-                        break;
-                    }
-                }
-                if (pred_idx < 0) {
-                    continue;
-                }
-
-                for (int j = 0; j < info->block_count; j++) {
-                    info->dom[b * info->block_count + j] &= info->dom[pred_idx * info->block_count + j];
-                }
-            }
-
-            info->dom[b * info->block_count + b] = 1;
+    bool* reachable = (bool*)KRT_CALLOC((size_t)n, sizeof(bool));
+    int* candidate = (int*)KRT_CALLOC((size_t)n, sizeof(int));
+    if (!reachable || !candidate) {
+        KRT_FREE(reachable);
+        KRT_FREE(candidate);
+        return NULL;
+    }
+    for (int i = 0; i < info->postorder_count; i++) {
+        int idx = info->postorder[i];
+        if (idx >= 0 && idx < n) {
+            reachable[idx] = true;
         }
     }
 
-    for (int i = 0; i < info->block_count; i++) {
+    int entry_idx = lookup_block_index(info->block_to_index, info->block_to_index_capacity, func->entry_block);
+    if (entry_idx < 0 || entry_idx >= n) {
+        entry_idx = find_block_position(blocks, n, func->entry_block);
+    }
+
+    for (int i = 0; i < n; i++) {
+        int* row = &info->dom[i * n];
         if (i == entry_idx) {
-            info->idom[i] = -1;
-            continue;
+            for (int j = 0; j < n; j++) {
+                row[j] = (j == i) ? 1 : 0;
+            }
+        } else {
+            for (int j = 0; j < n; j++) {
+                row[j] = 1;
+            }
         }
+    }
 
-        KrtIRBasicBlock* block = blocks[i];
-        if (block->pred_count == 0) {
-            info->idom[i] = -1;
-            continue;
-        }
-
-        int idom = -1;
-        for (int p = 0; p < block->pred_count; p++) {
-            int pred_idx = -1;
-            for (int k = 0; k < info->block_count; k++) {
-                if (blocks[k] == block->preds[p]) {
-                    pred_idx = k;
-                    break;
+    if (entry_idx >= 0) {
+        bool changed = true;
+        int iterations = 0;
+        int max_iterations = n * 2 + 4;
+        while (changed && iterations < max_iterations) {
+            changed = false;
+            iterations++;
+            for (int i = info->postorder_count - 1; i >= 0; i--) {
+                int b = info->postorder[i];
+                if (b < 0 || b >= n || b == entry_idx) {
+                    continue;
                 }
-            }
-            if (pred_idx < 0) {
-                continue;
-            }
-
-            if (pred_idx != i && info->dom[pred_idx * info->block_count + i]) {
-                if (idom == -1) {
-                    idom = pred_idx;
-                } else {
-                    if (info->dom[idom * info->block_count + pred_idx]) {
-                        idom = pred_idx;
+                KrtIRBasicBlock* block = blocks[b];
+                if (!block) {
+                    continue;
+                }
+                for (int j = 0; j < n; j++) {
+                    candidate[j] = 1;
+                }
+                int valid_preds = 0;
+                for (int p = 0; p < block->pred_count; p++) {
+                    int pred_idx =
+                        lookup_block_index(info->block_to_index, info->block_to_index_capacity, block->preds[p]);
+                    if (pred_idx < 0 || pred_idx >= n) {
+                        continue;
+                    }
+                    valid_preds++;
+                    int* pred_row = &info->dom[pred_idx * n];
+                    for (int j = 0; j < n; j++) {
+                        candidate[j] &= pred_row[j];
                     }
                 }
+                if (valid_preds == 0) {
+                    for (int j = 0; j < n; j++) {
+                        candidate[j] = 0;
+                    }
+                }
+                candidate[b] = 1;
+                int* row = &info->dom[b * n];
+                bool row_changed = false;
+                for (int j = 0; j < n; j++) {
+                    if (row[j] != candidate[j]) {
+                        row_changed = true;
+                        break;
+                    }
+                }
+                if (row_changed) {
+                    memcpy(row, candidate, (size_t)n * sizeof(int));
+                    changed = true;
+                }
             }
         }
+    }
 
+    for (int i = 0; i < n; i++) {
+        if (!reachable[i]) {
+            int* row = &info->dom[i * n];
+            for (int j = 0; j < n; j++) {
+                row[j] = 0;
+            }
+            row[i] = 1;
+        }
+    }
+
+    for (int i = 0; i < n; i++) {
+        if (i == entry_idx || !reachable[i]) {
+            info->idom[i] = -1;
+            continue;
+        }
+        int idom = -1;
+        int* row_i = &info->dom[i * n];
+        for (int d = 0; d < n; d++) {
+            if (d == i || !row_i[d]) {
+                continue;
+            }
+            if (idom < 0) {
+                idom = d;
+                continue;
+            }
+            if (info->dom[d * n + idom]) {
+                idom = d;
+            }
+        }
         info->idom[i] = idom;
     }
 
-    for (int x = 0; x < info->block_count; x++) {
-        for (int y = 0; y < info->block_count; y++) {
-            KrtIRBasicBlock* y_block = blocks[y];
-            if (y_block->pred_count < 2) {
+    for (int x = 0; x < n; x++) {
+        if (!reachable[x]) {
+            continue;
+        }
+        for (int y = 0; y < n; y++) {
+            if (!reachable[y]) {
                 continue;
             }
-
+            KrtIRBasicBlock* y_block = blocks[y];
+            if (!y_block || y_block->pred_count < 2) {
+                continue;
+            }
             for (int p = 0; p < y_block->pred_count; p++) {
-                int pred_idx = -1;
-                for (int k = 0; k < info->block_count; k++) {
-                    if (blocks[k] == y_block->preds[p]) {
-                        pred_idx = k;
-                        break;
-                    }
-                }
-                if (pred_idx < 0) {
+                int pred_idx =
+                    lookup_block_index(info->block_to_index, info->block_to_index_capacity, y_block->preds[p]);
+                if (pred_idx < 0 || pred_idx >= n) {
                     continue;
                 }
-
-                if (info->dom[x * info->block_count + pred_idx] && x != y && !info->dom[x * info->block_count + y]) {
+                if (info->dom[pred_idx * n + x] && x != y && !info->dom[y * n + x]) {
                     bool found = false;
                     for (int d = 0; d < info->df_count[x]; d++) {
                         if (info->df[x][d] == y) {
@@ -613,7 +694,7 @@ KrtIRDominanceInfo* KrtIrComputeDominance(KrtIRFunction* func, KrtIRMemoryArena*
                             break;
                         }
                     }
-                    if (!found && info->df_count[x] < info->block_count) {
+                    if (!found && info->df_count[x] < n) {
                         info->df[x][info->df_count[x]++] = y;
                     }
                 }
@@ -621,6 +702,8 @@ KrtIRDominanceInfo* KrtIrComputeDominance(KrtIRFunction* func, KrtIRMemoryArena*
         }
     }
 
+    KRT_FREE(reachable);
+    KRT_FREE(candidate);
     return info;
 }
 
@@ -633,7 +716,7 @@ bool KrtIrSsaDominates(KrtIRDominanceInfo* dom, int b1, int b2) {
     if (!dom || b1 < 0 || b2 < 0 || b1 >= dom->block_count || b2 >= dom->block_count) {
         return false;
     }
-    return dom->dom[b1 * dom->block_count + b2] != 0;
+    return dom->dom[b2 * dom->block_count + b1] != 0;
 }
 
 void KrtIrSsaInsertPhisForVar(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func, const char* var_name,
@@ -642,101 +725,109 @@ void KrtIrSsaInsertPhisForVar(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func,
         return;
     }
 
-    int max_blocks = dom_info->block_count;
+    int actual_count = count_blocks(func);
+    if (actual_count <= 0 || dom_info->block_count != actual_count) {
+        return;
+    }
+
     KrtIRBasicBlock** blocks =
-        (KrtIRBasicBlock**)KrtIrArenaAlloc(ssa_builder->arena, max_blocks * sizeof(KrtIRBasicBlock*));
-    int* block_to_index = (int*)KrtIrArenaAlloc(ssa_builder->arena, (max_blocks + 1024) * sizeof(int));
-    if (!blocks || !block_to_index) {
+        (KrtIRBasicBlock**)KrtIrArenaAlloc(ssa_builder->arena, (size_t)actual_count * sizeof(KrtIRBasicBlock*));
+    int* block_to_index = NULL;
+    int map_capacity = allocate_block_index_map(ssa_builder->arena, func, &block_to_index);
+    if (!blocks || !block_to_index || map_capacity <= 0) {
         return;
     }
 
-    int actual_count = 0;
-    collect_blocks(func, blocks, block_to_index, &actual_count);
+    int collected = collect_blocks(func, blocks, actual_count, block_to_index, map_capacity, NULL);
+    if (collected <= 0) {
+        return;
+    }
+    int n = collected;
 
-    bool* has_store = (bool*)KrtIrArenaAlloc(ssa_builder->arena, max_blocks * sizeof(bool));
-    bool* has_phi = (bool*)KrtIrArenaAlloc(ssa_builder->arena, max_blocks * sizeof(bool));
-    bool* worklist = (bool*)KrtIrArenaAlloc(ssa_builder->arena, max_blocks * sizeof(bool));
-    if (!has_store || !has_phi || !worklist) {
+    if ((size_t)n > (((size_t)-1) / sizeof(int) - 1) / 2) {
+        return;
+    }
+    bool* has_phi = (bool*)KRT_CALLOC((size_t)n, sizeof(bool));
+    bool* in_worklist = (bool*)KRT_CALLOC((size_t)n, sizeof(bool));
+    int* queue = (int*)KRT_MALLOC(((size_t)n * 2 + 1) * sizeof(int));
+    if (!has_phi || !in_worklist || !queue) {
+        KRT_FREE(has_phi);
+        KRT_FREE(in_worklist);
+        KRT_FREE(queue);
         return;
     }
 
-    memset(has_store, 0, max_blocks * sizeof(bool));
-    memset(has_phi, 0, max_blocks * sizeof(bool));
-    memset(worklist, 0, max_blocks * sizeof(bool));
-
-    for (int i = 0; i < actual_count; i++) {
+    int head = 0;
+    int tail = 0;
+    for (int i = 0; i < n; i++) {
         KrtIRBasicBlock* block = blocks[i];
-        for (int j = 0; j < block->inst_count; j++) {
+        if (!block) {
+            continue;
+        }
+        bool defines_var = false;
+        for (int j = 0; j < block->inst_count && !defines_var; j++) {
             KrtIRInst* inst = block->insts[j];
+            if (!inst) {
+                continue;
+            }
             if (inst->opcode == KRT_IR_STORE && inst->operand_count > 0) {
                 KrtIRValue* val = &inst->operands[0];
                 if (val->type == KRT_IR_VALUE_VAR && val->data.name && strcmp(val->data.name, var_name) == 0) {
-                    has_store[i] = true;
-                    worklist[i] = true;
-                    break;
+                    defines_var = true;
                 }
-            }
-            if (inst->opcode == KRT_IR_COPY && inst->result.type == KRT_IR_VALUE_VAR && inst->result.data.name) {
-                if (strcmp(inst->result.data.name, var_name) == 0) {
-                    has_store[i] = true;
-                    worklist[i] = true;
-                    break;
+            } else if (inst->opcode == KRT_IR_ALLOC && inst->operand_count > 0) {
+                KrtIRValue* val = &inst->operands[0];
+                if (val->type == KRT_IR_VALUE_VAR && val->data.name && strcmp(val->data.name, var_name) == 0) {
+                    defines_var = true;
                 }
+            } else if (inst->opcode == KRT_IR_COPY && inst->result.type == KRT_IR_VALUE_VAR && inst->result.data.name &&
+                       strcmp(inst->result.data.name, var_name) == 0) {
+                defines_var = true;
             }
+        }
+        if (defines_var && !in_worklist[i]) {
+            in_worklist[i] = true;
+            queue[tail++] = i;
         }
     }
 
-    int worklist_queue[KRT_SSA_MAX_BLOCKS];
-    int worklist_front = 0;
-    int worklist_back = 0;
-
-    for (int i = 0; i < actual_count; i++) {
-        if (worklist[i]) {
-            worklist_queue[worklist_back++] = i;
+    while (head < tail) {
+        int b = queue[head++];
+        in_worklist[b] = false;
+        if (b < 0 || b >= dom_info->block_count) {
+            continue;
         }
-    }
-
-    while (worklist_front < worklist_back) {
-        int b = worklist_queue[worklist_front++];
-
         for (int d = 0; d < dom_info->df_count[b]; d++) {
             int df_block = dom_info->df[b][d];
-            if (df_block < 0 || df_block >= actual_count) {
+            if (df_block < 0 || df_block >= n || has_phi[df_block]) {
                 continue;
             }
-
-            if (!has_phi[df_block]) {
-                has_phi[df_block] = true;
-
-                KrtIRBasicBlock* target_block = blocks[df_block];
-                int pred_count = target_block->pred_count;
-
-                KrtIRPhi* phi = KrtIrPhiCreate(ssa_builder->arena, var_name, NULL, pred_count, target_block);
-                if (phi) {
-                    KrtIrBlockAddPhi(target_block, phi);
-
-                    for (int p = 0; p < pred_count; p++) {
-                        int pred_idx = -1;
-                        for (int k = 0; k < actual_count; k++) {
-                            if (blocks[k] == target_block->preds[p]) {
-                                pred_idx = k;
-                                break;
-                            }
-                        }
-
-                        KrtIRValue undef_val = {0};
-                        undef_val.type = KRT_IR_VALUE_VOID;
-                        KrtIrPhiAddOperand(phi, target_block->preds[p], undef_val, p);
-
-                        if (!has_phi[pred_idx] && !has_store[pred_idx]) {
-                            has_phi[pred_idx] = true;
-                            worklist_queue[worklist_back++] = pred_idx;
-                        }
-                    }
-                }
+            KrtIRBasicBlock* target_block = blocks[df_block];
+            if (!target_block) {
+                continue;
+            }
+            int pred_count = target_block->pred_count;
+            KrtIRPhi* phi = KrtIrPhiCreate(ssa_builder->arena, var_name, NULL, pred_count, target_block);
+            if (!phi) {
+                continue;
+            }
+            has_phi[df_block] = true;
+            KrtIrBlockAddPhi(target_block, phi);
+            for (int p = 0; p < pred_count; p++) {
+                KrtIRValue undef_val = {0};
+                undef_val.type = KRT_IR_VALUE_VOID;
+                KrtIrPhiAddOperand(phi, target_block->preds[p], undef_val, p);
+            }
+            if (!in_worklist[df_block]) {
+                in_worklist[df_block] = true;
+                queue[tail++] = df_block;
             }
         }
     }
+
+    KRT_FREE(queue);
+    KRT_FREE(has_phi);
+    KRT_FREE(in_worklist);
 }
 
 void KrtIrSsaInsertPhis(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func) {
@@ -760,289 +851,282 @@ void KrtIrSsaInsertPhis(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func) {
     KRT_FREE(vars);
 }
 
-static KrtIRValue lookup_var(KrtIRSSABuilder* ssa_builder, const char* name, KrtIRBasicBlock* block,
-                             KrtIRDominanceInfo* dom_info, KrtIRBasicBlock** blocks, int* block_to_index) {
-    KrtIRVarVersion* version = var_table_find(ssa_builder->var_table, name);
-    if (version) {
-        char* versioned_name = KrtIrVarVersionedName(ssa_builder->arena, name, version->version);
-        KrtIRValue val = {0};
+typedef struct {
+    const char* name;
+    char* versioned_name;
+} VarBinding;
+
+typedef struct {
+    VarBinding* items;
+    int count;
+    int capacity;
+} VarBindingStack;
+
+typedef struct {
+    int block_idx;
+    int next_child;
+    int binding_mark;
+} RenameFrame;
+
+static void binding_stack_destroy(VarBindingStack* stack) {
+    if (!stack) {
+        return;
+    }
+    KRT_FREE(stack->items);
+    stack->items = NULL;
+    stack->count = 0;
+    stack->capacity = 0;
+}
+
+static bool binding_stack_push(VarBindingStack* stack, const char* name, char* versioned_name) {
+    if (!stack || !name || !versioned_name) {
+        return false;
+    }
+    if (stack->count >= stack->capacity) {
+        if (stack->capacity > INT_MAX / 2) {
+            return false;
+        }
+        int new_capacity = stack->capacity > 0 ? stack->capacity * 2 : 16;
+        if ((size_t)new_capacity > ((size_t)-1) / sizeof(VarBinding)) {
+            return false;
+        }
+        VarBinding* items = (VarBinding*)KRT_REALLOC(stack->items, (size_t)new_capacity * sizeof(VarBinding));
+        if (!items) {
+            return false;
+        }
+        stack->items = items;
+        stack->capacity = new_capacity;
+    }
+    stack->items[stack->count].name = name;
+    stack->items[stack->count].versioned_name = versioned_name;
+    stack->count++;
+    return true;
+}
+
+static const char* binding_stack_lookup(const VarBindingStack* stack, const char* name) {
+    if (!stack || !name) {
+        return NULL;
+    }
+    for (int i = stack->count - 1; i >= 0; i--) {
+        if (stack->items[i].name && strcmp(stack->items[i].name, name) == 0) {
+            return stack->items[i].versioned_name;
+        }
+    }
+    return NULL;
+}
+
+static KrtIRValue lookup_var(KrtIRSSABuilder* ssa_builder, const VarBindingStack* bindings, const char* name,
+                             KrtTokenType value_type) {
+    (void)ssa_builder;
+    const char* versioned_name = binding_stack_lookup(bindings, name);
+    KrtIRValue val = {0};
+    if (versioned_name) {
         val.type = KRT_IR_VALUE_VAR;
-        val.data.name = versioned_name;
+        val.value_type = value_type;
+        val.data.name = (char*)versioned_name;
         return val;
     }
-
-    (void)block;
-    (void)dom_info;
-    (void)blocks;
-    (void)block_to_index;
-
-    KrtIRValue val = {0};
     val.type = KRT_IR_VALUE_IMM;
+    val.value_type = value_type;
     val.data.imm = 0;
     return val;
 }
 
-#define KRT_RENAME_STACK_MAX 4096
-
-typedef struct {
-    KrtIRBasicBlock* block;
-    int succ_idx;
-} RenameStackFrame;
-
-static void rename_block(KrtIRSSABuilder* ssa_builder, KrtIRBasicBlock* block, KrtIRDominanceInfo* dom_info,
-                         KrtIRBasicBlock** blocks, int* block_to_index, int actual_count) {
-    if (!block) {
-        return;
+static char* create_var_version(KrtIRSSABuilder* ssa_builder, const char* base_name, KrtIRBasicBlock* block,
+                                KrtIRInst* def, KrtIRType* type, VarBindingStack* bindings) {
+    if (!ssa_builder || !base_name || !bindings) {
+        return NULL;
     }
+    KrtIRVarVersion* version = KrtIrVarNewVersion(ssa_builder, base_name, type, block, def);
+    if (!version) {
+        return NULL;
+    }
+    char* versioned_name = KrtIrVarVersionedName(ssa_builder->arena, base_name, version->version);
+    if (!versioned_name) {
+        return NULL;
+    }
+    if (!binding_stack_push(bindings, base_name, versioned_name)) {
+        return NULL;
+    }
+    return versioned_name;
+}
 
+static void rename_phi_definitions(KrtIRSSABuilder* ssa_builder, KrtIRBasicBlock* block, VarBindingStack* bindings) {
     KrtIRBlockPhiList* phi_list = KrtIrBlockGetPhiList(block);
     KrtIRPhi* phi = phi_list ? phi_list->head : NULL;
     while (phi) {
         KrtIRVarVersion* version = KrtIrVarNewVersion(ssa_builder, phi->var_name, phi->type, block, NULL);
         if (version) {
             char* versioned_name = KrtIrVarVersionedName(ssa_builder->arena, phi->var_name, version->version);
-
-            KrtIRInst* phi_inst = (KrtIRInst*)KrtIrArenaAlloc(ssa_builder->arena, sizeof(KrtIRInst));
-            if (phi_inst) {
-                memset(phi_inst, 0, sizeof(KrtIRInst));
-                phi_inst->opcode = KRT_IR_NOP;
-                phi_inst->result.type = KRT_IR_VALUE_VAR;
-                phi_inst->result.data.name = versioned_name;
-                phi->inst = phi_inst;
+            if (versioned_name) {
+                KrtIRInst* phi_inst = (KrtIRInst*)KrtIrArenaAlloc(ssa_builder->arena, sizeof(KrtIRInst));
+                if (phi_inst) {
+                    memset(phi_inst, 0, sizeof(KrtIRInst));
+                    phi_inst->opcode = KRT_IR_NOP;
+                    phi_inst->result.type = KRT_IR_VALUE_VAR;
+                    phi_inst->result.data.name = versioned_name;
+                    phi->inst = phi_inst;
+                }
+                binding_stack_push(bindings, phi->var_name, versioned_name);
             }
         }
         phi = phi->next;
     }
+}
 
+static void resolve_instruction_uses(KrtIRSSABuilder* ssa_builder, KrtIRInst* inst, VarBindingStack* bindings) {
+    for (int j = 0; j < inst->operand_count; j++) {
+        if ((inst->opcode == KRT_IR_STORE || inst->opcode == KRT_IR_ALLOC) && j == 0) {
+            continue;
+        }
+        if (inst->operands[j].type == KRT_IR_VALUE_VAR && inst->operands[j].data.name) {
+            KrtTokenType value_type = inst->operands[j].value_type;
+            inst->operands[j] = lookup_var(ssa_builder, bindings, inst->operands[j].data.name, value_type);
+        }
+    }
+}
+
+static void rename_instruction_definitions(KrtIRSSABuilder* ssa_builder, KrtIRInst* inst, KrtIRBasicBlock* block,
+                                           VarBindingStack* bindings) {
+    if (inst->opcode == KRT_IR_ALLOC && inst->operand_count > 0) {
+        KrtIRValue* target = &inst->operands[0];
+        if (target->type == KRT_IR_VALUE_VAR && target->data.name) {
+            char* base_name = target->data.name;
+            char* versioned_name = create_var_version(ssa_builder, base_name, block, inst, NULL, bindings);
+            if (versioned_name) {
+                target->data.name = versioned_name;
+            }
+        }
+    } else if (inst->opcode == KRT_IR_STORE && inst->operand_count > 0) {
+        KrtIRValue* target = &inst->operands[0];
+        if (target->type == KRT_IR_VALUE_VAR && target->data.name) {
+            char* base_name = target->data.name;
+            char* versioned_name = create_var_version(ssa_builder, base_name, block, inst, NULL, bindings);
+            if (versioned_name) {
+                target->data.name = versioned_name;
+            }
+        }
+    } else if (inst->opcode == KRT_IR_COPY && inst->result.type == KRT_IR_VALUE_VAR && inst->result.data.name) {
+        char* base_name = inst->result.data.name;
+        char* versioned_name = create_var_version(ssa_builder, base_name, block, inst, NULL, bindings);
+        if (versioned_name) {
+            inst->result.data.name = versioned_name;
+        }
+    }
+}
+
+static void rename_block_instructions(KrtIRSSABuilder* ssa_builder, KrtIRBasicBlock* block, VarBindingStack* bindings) {
     for (int i = 0; i < block->inst_count; i++) {
         KrtIRInst* inst = block->insts[i];
         if (!inst) {
             continue;
         }
-
-        if (inst->opcode == KRT_IR_ALLOC && inst->operand_count > 0) {
-            KrtIRValue* var_val = &inst->operands[0];
-            if (var_val->type == KRT_IR_VALUE_VAR && var_val->data.name) {
-                KrtIRVarVersion* version = KrtIrVarNewVersion(ssa_builder, var_val->data.name, NULL, block, inst);
-                if (version) {
-                    char* versioned_name =
-                        KrtIrVarVersionedName(ssa_builder->arena, var_val->data.name, version->version);
-                    var_val->data.name = versioned_name;
-                }
-            }
-        }
-
-        if (inst->opcode == KRT_IR_STORE && inst->operand_count > 0) {
-            KrtIRValue* var_val = &inst->operands[0];
-            if (var_val->type == KRT_IR_VALUE_VAR && var_val->data.name) {
-                KrtIRVarVersion* current_version = var_table_find(ssa_builder->var_table, var_val->data.name);
-                if (current_version) {
-                    char* versioned_name =
-                        KrtIrVarVersionedName(ssa_builder->arena, var_val->data.name, current_version->version);
-                    var_val->data.name = versioned_name;
-                }
-            }
-        }
-
-        for (int j = 0; j < inst->operand_count; j++) {
-            if ((inst->opcode == KRT_IR_STORE || inst->opcode == KRT_IR_ALLOC) && j == 0) {
-                continue;
-            }
-
-            if (inst->operands[j].type == KRT_IR_VALUE_VAR && inst->operands[j].data.name) {
-                KrtIRValue new_val =
-                    lookup_var(ssa_builder, inst->operands[j].data.name, block, dom_info, blocks, block_to_index);
-                inst->operands[j] = new_val;
-            }
-        }
+        resolve_instruction_uses(ssa_builder, inst, bindings);
+        rename_instruction_definitions(ssa_builder, inst, block, bindings);
     }
+}
 
+static void fill_successor_phi_operands(KrtIRBasicBlock* block, VarBindingStack* bindings) {
     for (int s = 0; s < block->succ_count; s++) {
-        rename_block(ssa_builder, block->succs[s], dom_info, blocks, block_to_index, actual_count);
+        KrtIRBasicBlock* succ = block->succs[s];
+        if (!succ) {
+            continue;
+        }
+        KrtIRBlockPhiList* succ_phi_list = KrtIrBlockGetPhiList(succ);
+        if (!succ_phi_list) {
+            continue;
+        }
+        KrtIRPhi* succ_phi = succ_phi_list->head;
+        while (succ_phi) {
+            const char* versioned_name = binding_stack_lookup(bindings, succ_phi->var_name);
+            if (versioned_name && succ_phi->values) {
+                for (int p = 0; p < succ->pred_count && p < succ_phi->pred_count; p++) {
+                    if (succ->preds[p] == block) {
+                        KrtIRValue val = {0};
+                        val.type = KRT_IR_VALUE_VAR;
+                        val.data.name = (char*)versioned_name;
+                        succ_phi->values[p] = val;
+                    }
+                }
+            }
+            succ_phi = succ_phi->next;
+        }
     }
 }
 
 static void rename_block_iterative(KrtIRSSABuilder* ssa_builder, KrtIRBasicBlock* entry_block,
-                                   KrtIRDominanceInfo* dom_info, KrtIRBasicBlock** blocks, int* block_to_index,
-                                   int actual_count) {
-    if (!entry_block) {
+                                   KrtIRDominanceInfo* dom_info, KrtIRBasicBlock** blocks, int actual_count) {
+    if (!ssa_builder || !entry_block || !dom_info || !blocks || actual_count <= 0) {
         return;
     }
 
-    bool* visited = (bool*)KRT_CALLOC(actual_count, sizeof(bool));
-    if (!visited) {
+    int entry_idx = find_block_position(blocks, actual_count, entry_block);
+    if (entry_idx < 0) {
         return;
     }
 
-    RenameStackFrame stack[KRT_RENAME_STACK_MAX];
-    int stack_top = 0;
-
-    stack[stack_top].block = entry_block;
-    stack[stack_top].succ_idx = 0;
-    stack_top++;
-
-    int iterations = 0;
-    while (stack_top > 0) {
-        iterations++;
-        if (iterations > actual_count * 10 + 100) {
-            break;
-        }
-
-        RenameStackFrame* frame = &stack[stack_top - 1];
-        KrtIRBasicBlock* block = frame->block;
-
-        if (!block) {
-            stack_top--;
+    int* first_child = (int*)KRT_MALLOC((size_t)actual_count * sizeof(int));
+    int* next_sibling = (int*)KRT_MALLOC((size_t)actual_count * sizeof(int));
+    RenameFrame* stack = (RenameFrame*)KRT_MALLOC((size_t)actual_count * sizeof(RenameFrame));
+    if (!first_child || !next_sibling || !stack) {
+        KRT_FREE(first_child);
+        KRT_FREE(next_sibling);
+        KRT_FREE(stack);
+        return;
+    }
+    for (int i = 0; i < actual_count; i++) {
+        first_child[i] = -1;
+        next_sibling[i] = -1;
+    }
+    for (int i = actual_count - 1; i >= 0; i--) {
+        int parent = dom_info->idom[i];
+        if (parent < 0 || parent >= actual_count || parent == i || i == entry_idx) {
             continue;
         }
+        next_sibling[i] = first_child[parent];
+        first_child[parent] = i;
+    }
 
-        if (frame->succ_idx == 0) {
-            int block_idx = block_to_index[block->id];
-            if (block_idx >= 0 && block_idx < actual_count) {
-                visited[block_idx] = true;
-            }
+    VarBindingStack bindings = {0};
+    int stack_top = 0;
 
-            KrtIRBlockPhiList* phi_list = KrtIrBlockGetPhiList(block);
-            KrtIRPhi* phi = phi_list ? phi_list->head : NULL;
-            while (phi) {
-                KrtIRVarVersion* version = KrtIrVarNewVersion(ssa_builder, phi->var_name, phi->type, block, NULL);
-                if (version) {
-                    char* versioned_name = KrtIrVarVersionedName(ssa_builder->arena, phi->var_name, version->version);
+    rename_phi_definitions(ssa_builder, entry_block, &bindings);
+    rename_block_instructions(ssa_builder, entry_block, &bindings);
+    fill_successor_phi_operands(entry_block, &bindings);
+    stack[stack_top].block_idx = entry_idx;
+    stack[stack_top].next_child = first_child[entry_idx];
+    stack[stack_top].binding_mark = 0;
+    stack_top++;
 
-                    KrtIRInst* phi_inst = (KrtIRInst*)KrtIrArenaAlloc(ssa_builder->arena, sizeof(KrtIRInst));
-                    if (phi_inst) {
-                        memset(phi_inst, 0, sizeof(KrtIRInst));
-                        phi_inst->opcode = KRT_IR_NOP;
-                        phi_inst->result.type = KRT_IR_VALUE_VAR;
-                        phi_inst->result.data.name = versioned_name;
-                        phi->inst = phi_inst;
-                    }
-                }
-                phi = phi->next;
-            }
-
-            for (int i = 0; i < block->inst_count; i++) {
-                KrtIRInst* inst = block->insts[i];
-                if (!inst) {
-                    continue;
-                }
-
-                if (inst->opcode == KRT_IR_ALLOC && inst->operand_count > 0) {
-                    KrtIRValue* var_val = &inst->operands[0];
-                    if (var_val->type == KRT_IR_VALUE_VAR && var_val->data.name) {
-                        KrtIRVarVersion* version =
-                            KrtIrVarNewVersion(ssa_builder, var_val->data.name, NULL, block, inst);
-                        if (version) {
-                            char* versioned_name =
-                                KrtIrVarVersionedName(ssa_builder->arena, var_val->data.name, version->version);
-                            var_val->data.name = versioned_name;
-                        }
-                    }
-                }
-
-                if (inst->opcode == KRT_IR_STORE && inst->operand_count > 0) {
-                    KrtIRValue* var_val = &inst->operands[0];
-                    if (var_val->type == KRT_IR_VALUE_VAR && var_val->data.name) {
-                        KrtIRVarVersion* current_version = var_table_find(ssa_builder->var_table, var_val->data.name);
-                        if (current_version) {
-                            char* versioned_name =
-                                KrtIrVarVersionedName(ssa_builder->arena, var_val->data.name, current_version->version);
-                            var_val->data.name = versioned_name;
-                        }
-                    }
-                }
-
-                if (inst->opcode == KRT_IR_COPY && inst->result.type == KRT_IR_VALUE_VAR && inst->result.data.name) {
-                    KrtIRVarVersion* version =
-                        KrtIrVarNewVersion(ssa_builder, inst->result.data.name, NULL, block, inst);
-                    if (version) {
-                        char* versioned_name =
-                            KrtIrVarVersionedName(ssa_builder->arena, inst->result.data.name, version->version);
-                        inst->result.data.name = versioned_name;
-                    }
-                }
-
-                for (int j = 0; j < inst->operand_count; j++) {
-                    if ((inst->opcode == KRT_IR_STORE || inst->opcode == KRT_IR_ALLOC) && j == 0) {
-                        continue;
-                    }
-
-                    if (inst->operands[j].type == KRT_IR_VALUE_VAR && inst->operands[j].data.name) {
-                        KrtIRValue new_val = lookup_var(ssa_builder, inst->operands[j].data.name, block, dom_info,
-                                                        blocks, block_to_index);
-                        inst->operands[j] = new_val;
-                    }
-                }
-            }
-
-            for (int s = 0; s < block->succ_count; s++) {
-                KrtIRBasicBlock* succ = block->succs[s];
-
-                int succ_idx = -1;
-                for (int k = 0; k < actual_count; k++) {
-                    if (blocks[k] == succ) {
-                        succ_idx = k;
-                        break;
-                    }
-                }
-                if (succ_idx < 0) {
-                    continue;
-                }
-
-                KrtIRBlockPhiList* succ_phi_list = KrtIrBlockGetPhiList(succ);
-                if (!succ_phi_list) {
-                    continue;
-                }
-
-                int pred_idx_in_succ = -1;
-                for (int p = 0; p < succ->pred_count; p++) {
-                    if (succ->preds[p] == block) {
-                        pred_idx_in_succ = p;
-                        break;
-                    }
-                }
-                if (pred_idx_in_succ < 0) {
-                    continue;
-                }
-
-                KrtIRPhi* succ_phi = succ_phi_list->head;
-                while (succ_phi) {
-                    KrtIRVarVersion* version = var_table_find(ssa_builder->var_table, succ_phi->var_name);
-                    if (version && pred_idx_in_succ < succ_phi->pred_count) {
-                        char* versioned_name =
-                            KrtIrVarVersionedName(ssa_builder->arena, succ_phi->var_name, version->version);
-                        KrtIRValue val = {0};
-                        val.type = KRT_IR_VALUE_VAR;
-                        val.data.name = versioned_name;
-                        succ_phi->values[pred_idx_in_succ] = val;
-                    }
-                    succ_phi = succ_phi->next;
-                }
-            }
-        }
-
-        if (frame->succ_idx < block->succ_count) {
-            KrtIRBasicBlock* succ = block->succs[frame->succ_idx];
-            frame->succ_idx++;
-
-            int succ_idx = succ ? block_to_index[succ->id] : -1;
-            if (succ_idx >= 0 && succ_idx < actual_count && visited[succ_idx]) {
+    while (stack_top > 0) {
+        RenameFrame* frame = &stack[stack_top - 1];
+        if (frame->next_child >= 0) {
+            int child_idx = frame->next_child;
+            frame->next_child = next_sibling[child_idx];
+            KrtIRBasicBlock* child = blocks[child_idx];
+            if (!child) {
                 continue;
             }
-
-            if (stack_top < KRT_RENAME_STACK_MAX) {
-                stack[stack_top].block = succ;
-                stack[stack_top].succ_idx = 0;
+            int mark = bindings.count;
+            rename_phi_definitions(ssa_builder, child, &bindings);
+            rename_block_instructions(ssa_builder, child, &bindings);
+            fill_successor_phi_operands(child, &bindings);
+            if (stack_top < actual_count) {
+                stack[stack_top].block_idx = child_idx;
+                stack[stack_top].next_child = first_child[child_idx];
+                stack[stack_top].binding_mark = mark;
                 stack_top++;
-            } else {
-                rename_block(ssa_builder, succ, dom_info, blocks, block_to_index, actual_count);
             }
         } else {
+            bindings.count = frame->binding_mark;
             stack_top--;
         }
     }
 
-    KRT_FREE(visited);
+    binding_stack_destroy(&bindings);
+    KRT_FREE(first_child);
+    KRT_FREE(next_sibling);
+    KRT_FREE(stack);
 }
 
 void KrtIrSsaConstruct(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func) {
@@ -1058,17 +1142,19 @@ void KrtIrSsaConstruct(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func) {
     }
 
     int max_blocks = count_blocks(func);
+    if (max_blocks <= 0) {
+        return;
+    }
     KrtIRBasicBlock** blocks =
-        (KrtIRBasicBlock**)KrtIrArenaAlloc(ssa_builder->arena, max_blocks * sizeof(KrtIRBasicBlock*));
-    int* block_to_index = (int*)KrtIrArenaAlloc(ssa_builder->arena, (max_blocks + 1024) * sizeof(int));
-    if (!blocks || !block_to_index) {
+        (KrtIRBasicBlock**)KrtIrArenaAlloc(ssa_builder->arena, (size_t)max_blocks * sizeof(KrtIRBasicBlock*));
+    int* block_to_index = NULL;
+    int map_capacity = allocate_block_index_map(ssa_builder->arena, func, &block_to_index);
+    if (!blocks || !block_to_index || map_capacity <= 0) {
         return;
     }
 
-    int actual_count = 0;
-    collect_blocks(func, blocks, block_to_index, &actual_count);
-
-    rename_block_iterative(ssa_builder, func->entry_block, dom_info, blocks, block_to_index, actual_count);
+    int actual_count = collect_blocks(func, blocks, max_blocks, block_to_index, map_capacity, NULL);
+    rename_block_iterative(ssa_builder, func->entry_block, dom_info, blocks, actual_count);
 }
 
 void KrtIrSsaReplaceVarUses(KrtIRFunction* func, KrtIRMemoryArena* arena) {
@@ -1184,7 +1270,7 @@ void KrtIrSsaLowerPhis(KrtIRFunction* func, KrtIRMemoryArena* arena) {
         return;
     }
 
-    if (func->name && strcmp(func->name, "main") == 0) {
+    if (func->name && strcmp(func->name, "main") == 0 && func->entry_block) {
         KrtIRBasicBlock* b = func->entry_block;
         int count = 0;
         KrtIRInst* inst = b->first_inst;
@@ -1217,11 +1303,20 @@ void KrtIrSsaLowerPhis(KrtIRFunction* func, KrtIRMemoryArena* arena) {
                     }
 
                     if (pred->inst_count >= pred->inst_capacity) {
-                        pred->inst_capacity = pred->inst_capacity ? pred->inst_capacity * 2 : 8;
-                        pred->insts = (KrtIRInst**)KRT_REALLOC(pred->insts, pred->inst_capacity * sizeof(KrtIRInst*));
-                        if (!pred->insts) {
-                            continue;
+                        if (pred->inst_capacity > INT_MAX / 2) {
+                            return;
                         }
+                        int new_capacity = pred->inst_capacity > 0 ? pred->inst_capacity * 2 : 8;
+                        if ((size_t)new_capacity > ((size_t)-1) / sizeof(KrtIRInst*)) {
+                            return;
+                        }
+                        KrtIRInst** new_insts =
+                            (KrtIRInst**)KRT_REALLOC(pred->insts, (size_t)new_capacity * sizeof(KrtIRInst*));
+                        if (!new_insts) {
+                            return;
+                        }
+                        pred->insts = new_insts;
+                        pred->inst_capacity = new_capacity;
                     }
 
                     KrtIRInst* move_inst = (KrtIRInst*)KrtIrArenaAlloc(arena, sizeof(KrtIRInst));
@@ -1448,43 +1543,99 @@ static void ssa_merge_blocks(KrtIRFunction* func) {
 
     KrtIRBasicBlock* block = func->entry_block;
     while (block && block->next) {
-        if (block->inst_count > 0) {
-            KrtIRInst* last_inst = block->insts[block->inst_count - 1];
-            if (last_inst && last_inst->opcode == KRT_IR_JUMP && block->succ_count == 1 &&
-                block->next->pred_count == 1) {
+        KrtIRInst* last_inst = block->last_inst;
+        if (!last_inst || last_inst->opcode != KRT_IR_JUMP || block->inst_count <= 0 ||
+            block->insts[block->inst_count - 1] != last_inst || block->succ_count != 1) {
+            block = block->next;
+            continue;
+        }
 
-                KrtIRBasicBlock* next_block = block->succs[0];
-                if (next_block && next_block->pred_count == 1) {
-                    int new_capacity = block->inst_count + next_block->inst_count;
-                    if (new_capacity > block->inst_capacity) {
-                        block->inst_capacity = new_capacity;
-                        block->insts = KRT_REALLOC(block->insts, new_capacity * sizeof(KrtIRInst*));
+        KrtIRBasicBlock* next_block = block->succs[0];
+        if (!next_block || next_block != block->next || next_block->pred_count != 1 || !next_block->preds ||
+            next_block->preds[0] != block || block->phi_list || next_block->phi_list) {
+            block = block->next;
+            continue;
+        }
+
+        int merged_inst_count = block->inst_count - 1 + next_block->inst_count;
+        if (merged_inst_count < block->inst_count || merged_inst_count < next_block->inst_count ||
+            (size_t)merged_inst_count > ((size_t)-1) / sizeof(KrtIRInst*)) {
+            block = block->next;
+            continue;
+        }
+        if (merged_inst_count > block->inst_capacity) {
+            KrtIRInst** grown = (KrtIRInst**)KRT_REALLOC(block->insts, (size_t)merged_inst_count * sizeof(KrtIRInst*));
+            if (!grown) {
+                block = block->next;
+                continue;
+            }
+            block->insts = grown;
+            block->inst_capacity = merged_inst_count;
+        }
+        if (next_block->succ_count > block->succ_capacity) {
+            if ((size_t)next_block->succ_count > ((size_t)-1) / sizeof(KrtIRBasicBlock*)) {
+                block = block->next;
+                continue;
+            }
+            KrtIRBasicBlock** grown =
+                (KrtIRBasicBlock**)KRT_REALLOC(block->succs, (size_t)next_block->succ_count * sizeof(KrtIRBasicBlock*));
+            if (!grown) {
+                block = block->next;
+                continue;
+            }
+            block->succs = grown;
+            block->succ_capacity = next_block->succ_count;
+        }
+
+        KRT_FREE(last_inst->operands);
+        KRT_FREE(last_inst);
+        block->inst_count--;
+        block->insts[block->inst_count] = NULL;
+
+        KrtIRInst* tail = block->inst_count > 0 ? block->insts[block->inst_count - 1] : NULL;
+        if (tail) {
+            tail->next = next_block->first_inst;
+        } else {
+            block->first_inst = next_block->first_inst;
+        }
+        block->last_inst = next_block->last_inst ? next_block->last_inst : tail;
+
+        for (int i = 0; i < next_block->inst_count; i++) {
+            block->insts[block->inst_count++] = next_block->insts[i];
+        }
+
+        int succ_count = next_block->succ_count;
+        block->succ_count = succ_count;
+        for (int i = 0; i < succ_count; i++) {
+            KrtIRBasicBlock* succ = next_block->succs[i];
+            if (succ == next_block) {
+                succ = block;
+            }
+            block->succs[i] = succ;
+            if (succ) {
+                for (int j = 0; j < succ->pred_count; j++) {
+                    if (succ->preds[j] == next_block) {
+                        succ->preds[j] = block;
                     }
-
-                    for (int i = 0; i < next_block->inst_count; i++) {
-                        block->insts[block->inst_count++] = next_block->insts[i];
-                    }
-
-                    block->succ_count = next_block->succ_count;
-                    for (int i = 0; i < next_block->succ_count; i++) {
-                        block->succs[i] = next_block->succs[i];
-                        if (block->succs[i]) {
-                            for (int j = 0; j < block->succs[i]->pred_count; j++) {
-                                if (block->succs[i]->preds[j] == next_block) {
-                                    block->succs[i]->preds[j] = block;
-                                }
-                            }
-                        }
-                    }
-
-                    block->label = next_block->label;
                 }
             }
         }
-        block = block->next;
+
+        if (func->exit_block == next_block) {
+            func->exit_block = block;
+        }
+
+        block->next = next_block->next;
+        KRT_FREE(next_block->label);
+        KRT_FREE(next_block->insts);
+        KRT_FREE(next_block->preds);
+        KRT_FREE(next_block->succs);
+        KRT_FREE(next_block->phi_list);
+        KRT_FREE(next_block);
+        continue;
     }
 
-    if (func->name && strcmp(func->name, "main") == 0) {
+    if (func->name && strcmp(func->name, "main") == 0 && func->entry_block) {
         KrtIRBasicBlock* b = func->entry_block;
         int count = 0;
         KrtIRInst* inst = b->first_inst;
