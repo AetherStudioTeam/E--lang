@@ -540,8 +540,7 @@ bool KrtDriverParseArguments(KrtDriverPath arguments, KrtDriverOptions options) 
             options.includes = KrtDriverAppend(options.includes,KrtDriverAbsolutePath(word+2)); arguments = arguments.next; continue;
         }
         if (!literal && KrtDriverStartsWith(word,"-")) {
-            if (KrtDriverStartsWith(word,"-O")) { KrtDriverError("E_OPTION","optimization level must be -O0, -O1, -O2 or -O3"); }
-            else { KrtDriverError("E_OPTION",(string)KrtDriverConcat((int64)"unknown option: ",word)); }
+            KrtDriverError("E_OPTION",(string)KrtDriverConcat((int64)"unknown option: ",word));
             return false;
         }
         if (!literal && options.sources == null && options.command == 0 && KrtDriverProjectCommand(word)) { options.command = word; }
@@ -1042,6 +1041,7 @@ bool KrtSourcesFail(KrtSourceFile file, int64 position, string code, string deta
         KrtDiagnosticMessage(code,(int32)KrtDriverStringLength((int64)code),file.start+position,detail);
         return false;
     }
+    KrtSourcesWrite("[KrtError] ");
     KrtSourcesLocation(file, position);
     KrtSourcesWrite(": "); KrtSourcesWrite(code);
     KrtSourcesWrite(": "); KrtSourcesWrite(detail); KrtSourcesWrite("\n");
@@ -1055,12 +1055,14 @@ void KrtSourcesDiagnostic(KrtSourceBundle bundle, string code, int32 code_length
 void KrtSourcesDiagnosticDetails(KrtSourceBundle bundle, string code, int32 code_length, int64 position, string message) {
     KrtSourceFile selected = bundle.files;
     if (selected == null) {
+        KrtSourcesWrite("[KrtError] ");
         KrtDriverWriteAll(2,(int64)code,code_length);
         KrtSourcesWrite(" at byte "); KrtSourcesWriteNumber(position); KrtSourcesWrite("\n");
         return;
     }
     KrtSourceFile file = selected.order_next;
     while (file != null && file.start <= position) { selected = file; file = file.order_next; }
+    KrtSourcesWrite("[KrtError] ");
     KrtSourcesLocation(selected, position - selected.start);
     KrtSourcesWrite(": ");KrtDriverWriteAll(2,(int64)code,code_length);
     KrtSourcesWrite(": ");

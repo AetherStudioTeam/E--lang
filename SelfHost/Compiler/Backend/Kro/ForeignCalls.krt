@@ -8,6 +8,8 @@ class KrtForeignModulePlan {
     public bool[] external_address_used;
     public int32[] function_address_offsets;
     public int32[] external_address_offsets;
+    public int32 function_count;
+    public int32 external_count;
     public bool ok;
 }
 
@@ -30,6 +32,7 @@ KrtForeignCallPlan KrtForeignDeclarationPlan(KrtAstNode declaration,KrtNativeMod
 KrtForeignModulePlan KrtForeignModulePlans(KrtNativeModule module) {
     KrtForeignModulePlan plans=new KrtForeignModulePlan();
     if(module==null){return plans;}
+    plans.function_count=module.function_count;plans.external_count=module.external_count;
     plans.functions=new KrtForeignCallPlan[module.function_count];
     plans.externals=new KrtForeignCallPlan[module.external_count];
     plans.declarations=new KrtAstNode[module.function_count];plans.ok=true;
@@ -52,10 +55,16 @@ KrtForeignModulePlan KrtForeignModulePlans(KrtNativeModule module) {
 }
 
 void KrtForeignAddressUse(KrtForeignModulePlan plans,int32 target){
-    if(target<0){plans.external_address_used[-target-1]=true;}else{plans.function_address_used[target]=true;}
+    if(plans==null){return;}
+    if(target<0){int64 index=-(int64)target-1;if(index>=0&&index<plans.external_count&&plans.external_address_used!=null){plans.external_address_used[(int32)index]=true;}}
+    else if(target<plans.function_count&&plans.function_address_used!=null){plans.function_address_used[target]=true;}
 }
 
-int32 KrtForeignAddressOffset(KrtForeignModulePlan plans,int32 target){return target<0?plans.external_address_offsets[-target-1]:plans.function_address_offsets[target];}
+int32 KrtForeignAddressOffset(KrtForeignModulePlan plans,int32 target){
+    if(plans==null){return 0;}
+    if(target<0){int64 index=-(int64)target-1;return index>=0&&index<plans.external_count&&plans.external_address_offsets!=null?plans.external_address_offsets[(int32)index]:0;}
+    return target<plans.function_count&&plans.function_address_offsets!=null?plans.function_address_offsets[target]:0;
+}
 
 bool KrtForeignAddressBegin(KrtKroObject output,ref int32 pc,KrtForeignCallPlan plan){
     int32 arity=plan.parameter_count+(KrtForeignInline(plan.result.shape)?1:0);int32 frame=KrtForeignAlign((arity+7)*8,16);
@@ -71,10 +80,14 @@ bool KrtForeignAddressEnd(KrtKroObject output,ref int32 pc,KrtForeignCallPlan pl
 }
 
 KrtForeignCallPlan KrtForeignTargetPlan(KrtForeignModulePlan plans,int32 target) {
-    return target<0?plans.externals[-target-1]:plans.functions[target];
+    if(plans==null){return null;}
+    if(target<0){int64 index=-(int64)target-1;if(index<0||index>=plans.external_count||plans.externals==null){return null;}return plans.externals[(int32)index];}
+    if(target>=plans.function_count||plans.functions==null){return null;}
+    return plans.functions[target];
 }
 
 KrtForeignCallPlan KrtForeignInstructionPlan(KrtForeignModulePlan plans,KrtSsaModule ssa,int32 index){
+    if(plans==null||ssa==null||ssa.source==null||ssa.args==null||index<0||index>=ssa.count){return null;}
     int32 original=ssa.source_indices==null?-1:ssa.source_indices[index];
     if(original>=0&&ssa.source.foreign_call_plans!=null&&original<ssa.source.foreign_call_plan_capacity&&ssa.source.foreign_call_plans[original]!=null){return ssa.source.foreign_call_plans[original];}
     return KrtForeignTargetPlan(plans,(int32)ssa.args[index]);

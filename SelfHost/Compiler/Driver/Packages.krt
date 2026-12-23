@@ -417,7 +417,7 @@ int32 KrtPackageMain(KrtDriverOptions options){
     if(KrtProjectEqual(command,"pack")){return KrtPackagePack(directory,options.output);}
     if(KrtProjectEqual(command,"restore")){
         int64 registry=options.package_registry;if(registry==0){registry=KrtDriverGetEnv("KAIROTE_PACKAGE_REGISTRY");}
-        if(registry==0){KrtDriverError("E_PACKAGE_REGISTRY","use --registry PATH or KAIROTE_PACKAGE_REGISTRY");return 1;}
+        if(KrtDriverStringLength(registry)==0){KrtDriverError("E_PACKAGE_REGISTRY","use --registry PATH or KAIROTE_PACKAGE_REGISTRY");return 1;}
         return KrtPackageRestore(directory,registry,options.package_locked);
     }
     if(KrtProjectEqual(command,"list")){

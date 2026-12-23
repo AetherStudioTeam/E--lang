@@ -513,6 +513,7 @@ void KrtDiagnosticWrite(string code, int32 code_length, int64 position, string m
         KrtSourcesDiagnosticDetails(KrtDriverActiveBundle, code, code_length, position, message);
         return;
     }
+    if (!KrtDriverLegacyDiagnostics) { KrtDriverWriteAll(2,(int64)"[KrtError] ",11); }
     KrtDriverWriteAll(2,(int64)code,code_length);
     KrtDriverWriteAll(2,(int64)" at byte ",9);
     unsafe(using krt.mem;) {

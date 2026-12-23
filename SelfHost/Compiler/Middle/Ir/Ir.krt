@@ -1654,8 +1654,9 @@ bool KrtNativeGrowInstructions(KrtNativeModule module) {
 }
 
 int32 KrtNativeEmit(KrtNativeModule module, int32 op, int64 arg, int64 extra) {
-    if (module != null && module.generator != null && !module.generator_raw_emit) { return KrtNativeGeneratorEmit(module,op,arg,extra); }
-    if (module != null && module.managed_functions != null && (op == 24 || op == 34 || op == 36 || (op >= 77 && op <= 81) || op == 87 || op == 88)) {
+    if (module == null) { return -1; }
+    if (module.generator != null && !module.generator_raw_emit) { return KrtNativeGeneratorEmit(module,op,arg,extra); }
+    if (module.managed_functions != null && (op == 24 || op == 34 || op == 36 || (op >= 77 && op <= 81) || op == 87 || op == 88)) {
         int32 helper = op == 24 ? 0 : op == 34 ? 1 : op == 36 ? 7 : op-75;
         if (op == 87 || op == 88) { helper = op == 87 ? 9 : 10; }
         if (helper < 0 || helper >= 11 || module.managed_functions[helper] < 0) { module.errors=module.errors+1; return -1; }
@@ -1665,8 +1666,8 @@ int32 KrtNativeEmit(KrtNativeModule module, int32 op, int64 arg, int64 extra) {
         return op == 24 || op == 36 ? called : KrtNativeEmit(module,(int32)KrtNativeOp.Drop,0,0);
     }
     module.ssa = null;
-    if (module == null || module.ops == null || module.count < 0 || (module.count >= module.capacity && !KrtNativeGrowInstructions(module))) {
-        if (module != null) { module.errors = module.errors + 1; }
+    if (module.ops == null || module.count < 0 || (module.count >= module.capacity && !KrtNativeGrowInstructions(module))) {
+        module.errors = module.errors + 1;
         return -1;
     }
     int32 index = module.count;
@@ -1707,21 +1708,6 @@ int32 KrtNativeFindMemberFunction(KrtAstNode module, KrtAstNode member, int64 so
         function_node = function_node.next; index = index + 1;
     }
     return -1;
-}
-
-bool KrtNativeIsWord(KrtAstNode node, int64 source, int64 first, int64 length, byte a, byte b, byte c, byte d, byte e, byte f, byte g) {
-    if (node == null || node.kind != KrtAstKind.Identifier || node.length != length) { return false; }
-    unsafe(using krt.mem;) {
-        byte* bytes = (byte*)source;
-        if (length > 0 && bytes[node.start] != a) { return false; }
-        if (length > 1 && bytes[node.start + 1] != b) { return false; }
-        if (length > 2 && bytes[node.start + 2] != c) { return false; }
-        if (length > 3 && bytes[node.start + 3] != d) { return false; }
-        if (length > 4 && bytes[node.start + 4] != e) { return false; }
-        if (length > 5 && bytes[node.start + 5] != f) { return false; }
-        if (length > 6 && bytes[node.start + 6] != g) { return false; }
-    }
-    return true;
 }
 
 bool KrtNativeIsSyscall(KrtAstNode node, int64 source) {
@@ -1956,7 +1942,6 @@ bool KrtNativeLowerExpression(KrtAstNode expression, KrtAstNode module_ast, KrtN
         if (KrtNativeInlineValue(expression)) { return KrtNativeLowerLValue(expression,module_ast,module,source); }
         if (expression.local_slot == -1 || KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, KrtNativeSlot(expression.local_slot), 0) < 0) { return false; }
         if (expression.native_ref) { return KrtNativeEmit(module, (int32)KrtNativeOp.Load, 0, KrtNativeValueWidth(expression)) >= 0 && KrtNativeNormalizeWide(module,expression); }
-        if (KrtNativeWideKind(expression)) { return KrtNativeNormalizeWide(module,expression); }
         return KrtNativeEmit(module, (int32)KrtNativeOp.Cast, KrtNativeValueWidth(expression), 0) >= 0;
     }
     if (expression.kind == KrtAstKind.Member && expression.op == 241) {
@@ -1977,7 +1962,6 @@ bool KrtNativeLowerExpression(KrtAstNode expression, KrtAstNode module_ast, KrtN
         if (!KrtNativeLowerLValue(expression, module_ast, module, source) ||
             KrtNativeEmit(module, (int32)KrtNativeOp.Load, 0, KrtNativeValueWidth(expression)) < 0) { return false; }
         if (expression.kind == KrtAstKind.Member && expression.element_width > 0) {
-            if (KrtNativeWideKind(expression)) { return KrtNativeNormalizeWide(module,expression); }
             return KrtNativeEmit(module, (int32)KrtNativeOp.Cast, KrtNativeValueWidth(expression), 0) >= 0;
         }
         return KrtNativeNormalizeWide(module,expression);
@@ -2057,12 +2041,16 @@ bool KrtNativeLowerExpression(KrtAstNode expression, KrtAstNode module_ast, KrtN
         int32 left_stride = KrtNativeSemanticStride(expression.left); int32 right_stride = KrtNativeSemanticStride(expression.right);
         bool left_pointer = left_stride > 0;
         bool right_pointer = right_stride > 0;
+        bool comparison = expression.op == 61 || expression.op == 101 || expression.op == 102 || expression.op == 103 || expression.op == 60 || expression.op == 62;
+        KrtAstNode comparison_type = KrtDriverCompatReKrtC && comparison ? KrtNativeComparisonType(expression.left, expression.right) : null;
         if (!KrtNativeLowerExpression(expression.left, module_ast, module, source)) { return false; }
+        if (comparison_type != null && !KrtNativeSameIntegerType(expression.left, comparison_type) && !KrtNativeConvertValue(module, expression.left, comparison_type)) { return false; }
         if (expression.op == 43 && !left_pointer && right_pointer) {
             if (KrtNativeEmit(module, (int32)KrtNativeOp.Const, right_stride, 0) < 0 ||
                 KrtNativeEmit(module, (int32)KrtNativeOp.Mul, 0, 0) < 0) { return false; }
         }
         if (!KrtNativeLowerExpression(expression.right, module_ast, module, source)) { return false; }
+        if (comparison_type != null && !KrtNativeSameIntegerType(expression.right, comparison_type) && !KrtNativeConvertValue(module, expression.right, comparison_type)) { return false; }
         if ((expression.op == 43 || expression.op == 45) && left_pointer && !right_pointer) {
             if (KrtNativeEmit(module, (int32)KrtNativeOp.Const, left_stride, 0) < 0 ||
                 KrtNativeEmit(module, (int32)KrtNativeOp.Mul, 0, 0) < 0) { return false; }
@@ -2076,8 +2064,9 @@ bool KrtNativeLowerExpression(KrtAstNode expression, KrtAstNode module_ast, KrtN
             }
             return KrtNativeEmit(module, (int32)KrtNativeOp.Cast, KrtNativeValueWidth(expression), 0) >= 0;
         }
-        if (expression.op != 61 && expression.op != 101 && expression.op != 102 && expression.op != 103 && expression.op != 60 && expression.op != 62) { return false; }
-        return KrtNativeEmit(module, (int32)KrtNativeOp.Compare, expression.op, (expression.left.native_unsigned && expression.left.native_width == 8) || (expression.right.native_unsigned && expression.right.native_width == 8) ? 1 : 0) >= 0;
+        if (!comparison) { return false; }
+        int64 unsigned_compare = comparison_type != null ? (comparison_type.native_unsigned ? 1 : 0) : ((expression.left.native_unsigned && expression.left.native_width == 8) || (expression.right.native_unsigned && expression.right.native_width == 8) ? 1 : 0);
+        return KrtNativeEmit(module, (int32)KrtNativeOp.Compare, expression.op, unsigned_compare) >= 0;
     }
     if (expression.kind == KrtAstKind.Ternary) {
         int64 condition=0;
@@ -2418,7 +2407,7 @@ bool KrtNativeLowerModule(KrtAstNode module_ast, int64 source, KrtNativeModule o
         if (KrtSemanticIsMain(function_node, source)) { entry = count; }
         count = count + 1; function_node = function_node.next;
     }
-    if (function_node != null || (!output.library_mode && (count <= 0 || entry < 0))) { return false; }
+    if (!output.library_mode && (count <= 0 || entry < 0)) { return false; }
     output.function_count = count; output.entry = entry;
     int32 managed_alloc = KrtManagedRuntimeFindFunction(output,"__KrtManagedAllocate");
     if (managed_alloc >= 0) {
@@ -3638,6 +3627,9 @@ bool KrtSsaValidate(KrtSsaModule ssa) {
                     alignment <= 0 || alignment > 16 || (alignment & (alignment-1)) != 0) { return false; }
             } else if (op == 19 || op == 46) {
                 if (ssa.extra[value] < 0 || ssa.extra[value] > 16777216 || ssa.operand_counts[value] != ssa.extra[value]+(op == 46 ? 1 : 0)) { return false; }
+                if (op == 19 && (ssa.args[value] < -ssa.source.external_count || ssa.args[value] >= ssa.source.function_count)) { return false; }
+            } else if (op == 45) {
+                if (ssa.args[value] < -ssa.source.external_count || ssa.args[value] >= ssa.source.function_count) { return false; }
             } else if (op == 73 || op == 74) {
                 if ((op == 73 && ssa.args[value] != 0) || (op == 74 && (ssa.args[value] < 0 || ssa.args[value] >= ssa.source.runtime_type_count)) || ssa.extra[value] != 0 || ssa.operand_counts[value] != 0 || !ssa.results[value] ||
                     ssa.types[value] != 1 || ssa.widths[value] != 64 || ssa.semantic_types == null || ssa.semantic_widths == null ||
@@ -3971,6 +3963,25 @@ bool KrtNativeConvertWide(KrtNativeModule module, KrtAstNode original, KrtAstNod
     return KrtNativeEmit(module,(int32)KrtNativeOp.WideConvert,original != null && original.native_unsigned ? 1 : 0,0) >= 0 && KrtNativeNormalizeWide(module,target);
 }
 
+KrtAstNode KrtNativeComparisonType(KrtAstNode left, KrtAstNode right) {
+    if (left == null || right == null || KrtNativeWideKind(left) || KrtNativeWideKind(right) ||
+        !KrtNativePlainIntegerValue(left) || !KrtNativePlainIntegerValue(right)) { return null; }
+    int32 precision = left.native_bits;
+    bool unsigned_value = left.native_unsigned;
+    if (right.native_bits > precision) { precision = right.native_bits; unsigned_value = right.native_unsigned; }
+    else if (right.native_bits == precision) { unsigned_value = unsigned_value || right.native_unsigned; }
+    int32 bytes = precision <= 8 ? 1 : (precision <= 16 ? 2 : (precision <= 32 ? 4 : 8));
+    KrtAstNode target = KrtAstMake(KrtAstKind.Type, left.start, 0);
+    target.native_bits = precision; target.native_unsigned = unsigned_value;
+    target.native_width = bytes; target.native_base_width = bytes;
+    target.native_storage_size = bytes; target.native_alignment = bytes;
+    return target;
+}
+
+bool KrtNativeSameIntegerType(KrtAstNode value, KrtAstNode target) {
+    return value != null && target != null && value.native_bits == target.native_bits && value.native_unsigned == target.native_unsigned;
+}
+
 KrtAstNode KrtNativeWideBinaryType(KrtAstNode left, KrtAstNode right, bool shift) {
     KrtAstNode target = KrtAstMake(KrtAstKind.Type,left.start,0); target.native_wide = true; target.native_width = 16;
     target.native_bits = left.native_bits;
@@ -4200,8 +4211,15 @@ bool KrtIrFoldConstantBinary(KrtAstNode node, int64 left, int64 right, ref int64
         if (arithmetic < 0) {
             if (node.op != 61 && node.op != 101 && node.op != 60 && node.op != 62 && node.op != 102 && node.op != 103) { return false; }
             arithmetic = (int32)KrtNativeOp.Compare;
-            unsigned_value = (node.left.native_unsigned && node.left.native_width == 8) ||
-                (node.right.native_unsigned && node.right.native_width == 8);
+            KrtAstNode comparison_type = KrtDriverCompatReKrtC ? KrtNativeComparisonType(node.left, node.right) : null;
+            if (comparison_type != null) {
+                int64 width = KrtNativeValueWidth(comparison_type);
+                left = KrtNativeFoldCast(left, width); right = KrtNativeFoldCast(right, width);
+                unsigned_value = comparison_type.native_unsigned;
+            } else {
+                unsigned_value = (node.left.native_unsigned && node.left.native_width == 8) ||
+                    (node.right.native_unsigned && node.right.native_width == 8);
+            }
         }
         if (!KrtNativeFoldBinary(arithmetic, left, right, unsigned_value, node.op, ref result)) { return false; }
     }

@@ -139,6 +139,7 @@ void KrtDriverPrint(string text) { KrtDriverWriteAll(1, (int64)text, KrtDriverSt
 void KrtDriverError(string code, string detail) {
     KrtDriverLastErrorCode = (int64)code;
     if (KrtDriverQuiet) { return; }
+    KrtDriverWriteAll(2, (int64)"[KrtError] ", 11);
     KrtDriverWriteAll(2, (int64)code, KrtDriverStringLength((int64)code));
     KrtDriverWriteAll(2, (int64)": ", 2);
     KrtDriverWriteAll(2, (int64)detail, KrtDriverStringLength((int64)detail));
