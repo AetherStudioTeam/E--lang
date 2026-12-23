@@ -7,7 +7,9 @@ int32 KrtNativeGeneratorSlotOffset(KrtNativeGeneratorPlan plan,int32 slot) {
     while (temporary != null) { if (temporary.slot == slot) { return temporary.offset; } temporary = temporary.next; }
     int32 offset = KrtNativeAlignStorage(plan.object_size,8);
     if (offset < 0 || offset > 2147483600) { return -1; }
-    temporary = new KrtNativeGeneratorTemporary(); temporary.slot = slot; temporary.offset = offset;
+    temporary = new KrtNativeGeneratorTemporary();
+    if (temporary == null) { return -1; }
+    temporary.slot = slot; temporary.offset = offset;
     temporary.next = plan.temporaries; plan.temporaries = temporary; plan.object_size = offset+8;
     return offset;
 }
@@ -23,6 +25,7 @@ int32 KrtNativeGeneratorReserveSpill(KrtNativeGeneratorPlan plan,int32 depth) {
 bool KrtNativeGeneratorLayoutPatch(KrtNativeGeneratorPlan plan,int32 instruction,int32 kind) {
     if (plan == null || instruction < 0) { return false; }
     KrtNativeGeneratorLayoutFixup fixup = new KrtNativeGeneratorLayoutFixup();
+    if (fixup == null) { return false; }
     fixup.instruction = instruction; fixup.kind = kind; fixup.next = plan.layout_fixups; plan.layout_fixups = fixup;
     return true;
 }

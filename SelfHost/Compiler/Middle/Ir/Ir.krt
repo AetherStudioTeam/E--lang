@@ -1665,6 +1665,7 @@ int32 KrtNativeEmit(KrtNativeModule module, int32 op, int64 arg, int64 extra) {
         if (called < 0) { return -1; }
         return op == 24 || op == 36 ? called : KrtNativeEmit(module,(int32)KrtNativeOp.Drop,0,0);
     }
+    if (op == 87 || op == 88) { module.errors = module.errors + 1; return -1; }
     module.ssa = null;
     if (module.ops == null || module.count < 0 || (module.count >= module.capacity && !KrtNativeGrowInstructions(module))) {
         module.errors = module.errors + 1;
@@ -1693,7 +1694,7 @@ bool KrtNativeSameName(int64 source, int64 first, int64 first_length, int64 seco
 int32 KrtNativeFindFunction(KrtAstNode module, KrtAstNode callee, int64 source) {
     if (module == null || callee == null || callee.kind != KrtAstKind.Identifier) { return -1; }
     KrtAstNode function_node = module.left; int32 index = 0;
-    while (function_node != null && index < 1024) {
+    while (function_node != null) {
         if (KrtNativeSameName(source, function_node.name_start, function_node.name_length, callee.start, callee.length)) { return index; }
         function_node = function_node.next; index = index + 1;
     }
@@ -1703,7 +1704,7 @@ int32 KrtNativeFindFunction(KrtAstNode module, KrtAstNode callee, int64 source) 
 int32 KrtNativeFindMemberFunction(KrtAstNode module, KrtAstNode member, int64 source) {
     if (module == null || member == null || member.kind != KrtAstKind.Member) { return -1; }
     KrtAstNode function_node = module.left; int32 index = 0;
-    while (function_node != null && index < 1024) {
+    while (function_node != null) {
         if (KrtNativeSameName(source, function_node.name_start, function_node.name_length, member.name_start, member.name_length)) { return index; }
         function_node = function_node.next; index = index + 1;
     }
@@ -2430,9 +2431,12 @@ bool KrtNativeLowerModule(KrtAstNode module_ast, int64 source, KrtNativeModule o
     }
     function_node = module_ast.left; int32 index = 0;
     while (function_node != null) {
-        if ((!function_node.native_bound && !KrtNativeBindFunction(function_node, module_ast, source)) ||
-            !KrtNativeLowerFunction(module_ast, function_node, output, source, index)) {
-            output.error_start = function_node.native_bound ? function_node.start : function_node.native_offset;
+        if (!function_node.native_bound && !KrtNativeBindFunction(function_node, module_ast, source)) {
+            output.error_start = function_node.native_offset;
+            return false;
+        }
+        if (!KrtNativeLowerFunction(module_ast, function_node, output, source, index)) {
+            if (output.error_start == 0) { output.error_start = function_node.start; }
             return false;
         }
         function_node = function_node.next; index = index + 1;
@@ -3289,7 +3293,7 @@ int32 KrtSsaInputs(KrtNativeModule module, int32 index) {
     int32 op = module.ops[index]; int32 arity = (int32)module.extra[index];
     if (op == 3 || op == 14 || op == 15 || op == 18 || op == 22 || op == 24 || op == 27 || op == 28 || op == 30 || op == 31 || op == 33 || op == 34 ||
         op == 37 || op == 38 || op == 41 || op == 42 || op == 43 || op == 60 || op == 63 || op == 67 || op == 68 || op == 69 || op == 72 || op == 75 || op == 76 || (op >= 77 && op <= 80)) { return 1; }
-    if ((op >= 4 && op <= 13) || op == 16 || op == 23 || op == 35 || op == 36 || op == 39 || op == 40 || op == 52 || op == 61 || op == 62 || op == 71 || op == 81 || op == 82) { return 2; }
+    if ((op >= 4 && op <= 13) || op == 16 || op == 23 || op == 35 || op == 36 || op == 39 || op == 40 || op == 52 || op == 61 || op == 62 || op == 71 || op == 81 || op == 82 || op == 87 || op == 88) { return 2; }
     if (op == 19 || op == 26 || op == 20) { return arity; }
     if (op == 46) { return arity+1; }
     if (op == 83) { return 3; }
@@ -3299,7 +3303,7 @@ int32 KrtSsaInputs(KrtNativeModule module, int32 index) {
 }
 
 bool KrtSsaHasResult(int32 op) {
-    return op != 0 && op != 3 && op != 17 && op != 18 && op != 20 && op != 23 && op != 27 && op != 34 && op != 50 && op != 51 && op != 52 && op != 71 && op != 72 && op != 76 && (op < 77 || op > 81);
+    return op != 0 && op != 3 && op != 17 && op != 18 && op != 20 && op != 23 && op != 27 && op != 34 && op != 50 && op != 51 && op != 52 && op != 71 && op != 72 && op != 76 && op != 87 && op != 88 && (op < 77 || op > 81);
 }
 
 KrtSsaEscapeInfo KrtSsaEscapes(KrtNativeModule module, int32 function_index, int32 first, int32 last, bool handler) {

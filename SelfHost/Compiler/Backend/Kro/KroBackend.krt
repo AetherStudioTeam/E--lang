@@ -353,7 +353,8 @@ bool KrtKroGlobalSymbols(KrtNativeModule module,KrtAstNode ast,int64 source,KrtK
     }
     if(count>1048576-output.symbol_count||names>67108864-output.strtab_size||module.global_count>268435455){return false;}
     int32 old_symbols=output.symbol_count;int32 old_names=output.strtab_size;
-    byte[] symbols=new byte[(old_symbols+count)*32+1];byte[] strings=new byte[old_names+(int32)names+1];int32 index=0;
+    int32 string_capacity=old_names+(int32)names+1;
+    byte[] symbols=new byte[(old_symbols+count)*32+1];byte[] strings=new byte[string_capacity];int32 index=0;
     while(index<old_symbols*32){symbols[index]=output.symbol_bytes[index];index=index+1;}
     index=0;while(index<old_names){strings[index]=output.string_bytes[index];index=index+1;}
     delete output.symbol_bytes;delete output.string_bytes;output.symbol_bytes=symbols;output.string_bytes=strings;
@@ -372,10 +373,10 @@ bool KrtKroGlobalSymbols(KrtNativeModule module,KrtAstNode ast,int64 source,KrtK
         if(!KrtNativeConstantDeclaration(entry.declaration)){
             bool defined=!entry.imported||entry.weak;int32 binding=entry.module_guard?(entry.weak?2:0):(defined&&entry.weak?2:1);int32 section=defined?3:0;
             int32 slot=entry.declaration.native_global-1;int32 offset=defined?slot*8:0;
-            int32 symbol=KrtKroRuntimeAddSymbol(output,entry.symbol_name,offset,defined?entry.storage_size:0,section,binding,ref position);
+            int32 symbol=KrtKroRuntimeAddSymbol(output,entry.symbol_name,offset,defined?entry.storage_size:0,section,binding,ref position,string_capacity);
             if(symbol<0){return false;}KrtKroLibraryWord(output.symbol_bytes,symbol*32+20,2);slot_symbols[slot]=symbol;
             if(!entry.module_guard){
-                symbol=KrtKroRuntimeAddSymbol(output,entry.guard_name,defined?entry.guard_slot*8:0,defined?16:0,section,binding,ref position);
+                symbol=KrtKroRuntimeAddSymbol(output,entry.guard_name,defined?entry.guard_slot*8:0,defined?16:0,section,binding,ref position,string_capacity);
                 if(symbol<0){return false;}KrtKroLibraryWord(output.symbol_bytes,symbol*32+20,2);slot_symbols[entry.guard_slot]=symbol;
                 if(defined&&entry.static_data){
                     int32 part=0;
@@ -389,7 +390,7 @@ bool KrtKroGlobalSymbols(KrtNativeModule module,KrtAstNode ast,int64 source,KrtK
                     if(output.text_words==null&&!KrtKroBeginText(output,1)){return false;}
                     if(!KrtKroNativeCode(output,ref pc,0xc3c031,3)){return false;}initializer_size=3;
                 }
-                symbol=KrtKroRuntimeAddSymbol(output,entry.initializer_name,defined?initializer_offset:0,defined?initializer_size:0,defined?1:0,binding,ref position);
+                symbol=KrtKroRuntimeAddSymbol(output,entry.initializer_name,defined?initializer_offset:0,defined?initializer_size:0,defined?1:0,binding,ref position,string_capacity);
                 if(symbol<0){return false;}KrtKroLibraryWord(output.symbol_bytes,symbol*32+20,1);initializer_symbols[slot]=symbol;
             }
         }
@@ -453,7 +454,7 @@ bool KrtKroAbiTypes(KrtAbiBytes manifest,KrtAstNode ast,int64 source,ref int32 c
     return manifest.ok;
 }
 
-bool KrtKroAbiFinishNamed(KrtKroObject output,KrtAbiBytes manifest,int32 count,ref int32 name,string marker){
+bool KrtKroAbiFinishNamed(KrtKroObject output,KrtAbiBytes manifest,int32 count,ref int32 name,string marker,int32 string_capacity){
     if(count==0){return true;}if(!manifest.ok||output.rodata_size>2147483646-manifest.count){return false;}
     KrtKroLibraryWord(manifest.data,8,count);KrtKroLibraryWord(manifest.data,12,manifest.count);
     int32 offset=output.rodata_size;byte[] rodata=new byte[offset+manifest.count];int32 index=0;
@@ -468,12 +469,15 @@ bool KrtKroAbiFinishNamed(KrtKroObject output,KrtAbiBytes manifest,int32 count,r
         if(marker=="_KRT_ABI3_TYPES"){marker="_KRT_ABI4_TYPES";}
         else if(marker=="_KRT_ABI3_MANIFEST"){marker="_KRT_ABI4_MANIFEST";}
     }
-    unsafe(using krt.mem;){byte* text=(byte*)(int64)marker;index=0;while(text[index]!=0){output.string_bytes[name]=text[index];name=name+1;index=index+1;}}
+    int32 marker_length=0;
+    unsafe(using krt.mem;){byte* text=(byte*)(int64)marker;while(text[marker_length]!=0){marker_length=marker_length+1;}}
+    if(name<0||string_capacity<0||(int64)name+marker_length+1>string_capacity){return false;}
+    unsafe(using krt.mem;){byte* text=(byte*)(int64)marker;index=0;while(index<marker_length){output.string_bytes[name]=text[index];name=name+1;index=index+1;}}
     output.string_bytes[name]=0;name=name+1;output.symbol_count=symbol+1;return true;
 }
 
-bool KrtKroAbiFinish(KrtKroObject output,KrtAbiBytes manifest,int32 count,ref int32 name){
-    return KrtKroAbiFinishNamed(output,manifest,count,ref name,manifest.data[4]>=3?"_KRT_ABI3_MANIFEST":"_KRT_ABI2_MANIFEST");
+bool KrtKroAbiFinish(KrtKroObject output,KrtAbiBytes manifest,int32 count,ref int32 name,int32 string_capacity){
+    return KrtKroAbiFinishNamed(output,manifest,count,ref name,manifest.data[4]>=3?"_KRT_ABI3_MANIFEST":"_KRT_ABI2_MANIFEST",string_capacity);
 }
 
 // Exception records occupy six frame slots. r15 links active records across calls.
@@ -901,8 +905,8 @@ bool KrtKroEmitIrFunction(KrtIrFunction ir_function, KrtKroObject output) {
         output.relocation_count = 0;
         return KrtKroObjectIsValid(output);
     }
-    if (ir_function.instruction_count == 2 && ir_function.opcodes[0] == (int32)KrtIrOpcode.Constant &&
-        ir_function.opcodes[1] == (int32)KrtIrOpcode.Return) {
+    if (ir_function.instruction_count == 2 && ir_function.immediates != null && ir_function.opcodes[0] == (int32)KrtIrOpcode.Constant &&
+        ir_function.opcodes[1] == (int32)KrtIrOpcode.Return && ir_function.lefts[1] == 0) {
         // x86-64: mov eax, imm32 (B8) followed by ret (C3).
         int64 immediate = ir_function.immediates[0];
         if (immediate < -2147483648 || immediate > 2147483647) { return false; }
@@ -912,16 +916,17 @@ bool KrtKroEmitIrFunction(KrtIrFunction ir_function, KrtKroObject output) {
         output.text_word1 = (int32)((immediate >> 24) & 255) | (195 << 8);
         output.text_size = 6;
     } else if (ir_function.instruction_count == 2 && ir_function.opcodes[0] == (int32)KrtIrOpcode.LoadLocal &&
-               ir_function.opcodes[1] == (int32)KrtIrOpcode.Return && ir_function.lefts[0] == -2) {
+               ir_function.opcodes[1] == (int32)KrtIrOpcode.Return && ir_function.lefts[0] == -2 && ir_function.lefts[1] == 0) {
         // System V AMD64 first int32 argument arrives in EDI.
         output.text_word0 = 139 | (199 << 8) | (195 << 16);
         output.text_word1 = 0;
         output.text_size = 3;
-    } else if (ir_function.instruction_count == 4 && ir_function.opcodes[0] == (int32)KrtIrOpcode.Constant &&
+    } else if (ir_function.instruction_count == 4 && ir_function.rights != null && ir_function.immediates != null &&
+               ir_function.opcodes[0] == (int32)KrtIrOpcode.Constant &&
                ir_function.opcodes[1] == (int32)KrtIrOpcode.StoreLocal &&
                ir_function.opcodes[2] == (int32)KrtIrOpcode.LoadLocal &&
                ir_function.opcodes[3] == (int32)KrtIrOpcode.Return && ir_function.rights[1] == 0 &&
-               ir_function.lefts[2] == 0) {
+               ir_function.lefts[2] == 0 && ir_function.lefts[3] == 2) {
         // push rbp; mov rbp,rsp; mov dword [rbp-8],imm32; mov eax,[rbp-8]; pop rbp; ret.
         int64 immediate_local = ir_function.immediates[0];
         if (immediate_local < -2147483648 || immediate_local > 2147483647) { return false; }
@@ -931,11 +936,12 @@ bool KrtKroEmitIrFunction(KrtIrFunction ir_function, KrtKroObject output) {
             ((int32)((immediate_local >> 24) & 255) << 16) | (139 << 24);
         output.text_word3 = 69 | (248 << 8) | (93 << 16) | (195 << 24);
         output.text_size = 16;
-    } else if (ir_function.instruction_count == 6 && ir_function.opcodes[0] == (int32)KrtIrOpcode.Constant &&
+    } else if (ir_function.instruction_count == 6 && ir_function.rights != null && ir_function.immediates != null &&
+               ir_function.opcodes[0] == (int32)KrtIrOpcode.Constant &&
                ir_function.opcodes[1] == (int32)KrtIrOpcode.StoreLocal && ir_function.opcodes[2] == (int32)KrtIrOpcode.Constant &&
                ir_function.opcodes[3] == (int32)KrtIrOpcode.StoreLocal && ir_function.opcodes[4] == (int32)KrtIrOpcode.LoadLocal &&
                ir_function.opcodes[5] == (int32)KrtIrOpcode.Return && ir_function.rights[1] == 0 && ir_function.rights[3] == 1 &&
-               ir_function.lefts[4] == 1) {
+               ir_function.lefts[1] == 0 && ir_function.lefts[3] == 2 && ir_function.lefts[4] == 1 && ir_function.lefts[5] == 4) {
         int64 first = ir_function.immediates[0];
         int64 second = ir_function.immediates[2];
         if (first < -2147483648 || first > 2147483647 || second < -2147483648 || second > 2147483647) { return false; }
@@ -946,13 +952,18 @@ bool KrtKroEmitIrFunction(KrtIrFunction ir_function, KrtKroObject output) {
         output.text_word4 = (int32)((second >> 16) & 255) | ((int32)((second >> 24) & 255) << 8) | (139 << 16) | (69 << 24);
         output.text_word5 = 244 | (93 << 8) | (195 << 16);
         output.text_size = 23;
-    } else if (ir_function.instruction_count == 9 && ir_function.opcodes[0] == (int32)KrtIrOpcode.StackAlloc &&
+    } else if (ir_function.instruction_count == 9 && ir_function.rights != null && ir_function.immediates != null &&
+               ir_function.opcodes[0] == (int32)KrtIrOpcode.StackAlloc &&
                ir_function.opcodes[1] == (int32)KrtIrOpcode.Constant && ir_function.opcodes[2] == (int32)KrtIrOpcode.AddressOffset &&
                ir_function.opcodes[3] == (int32)KrtIrOpcode.Constant && ir_function.opcodes[4] == (int32)KrtIrOpcode.Store &&
                ir_function.opcodes[5] == (int32)KrtIrOpcode.Constant && ir_function.opcodes[6] == (int32)KrtIrOpcode.AddressOffset &&
                ir_function.opcodes[7] == (int32)KrtIrOpcode.Load && ir_function.opcodes[8] == (int32)KrtIrOpcode.Return &&
-               ir_function.immediates[0] <= 128 && ir_function.immediates[1] == 0 && ir_function.immediates[5] == 0 &&
-               ir_function.immediates[4] == 1 && ir_function.immediates[7] == 1) {
+               ir_function.immediates[0] > 0 && ir_function.immediates[0] <= 128 && ir_function.immediates[1] == 0 &&
+               ir_function.immediates[2] == 0 && ir_function.immediates[5] == 0 && ir_function.immediates[6] == 0 &&
+               ir_function.immediates[4] == 1 && ir_function.immediates[7] == 1 &&
+               ir_function.lefts[2] == 0 && ir_function.rights[2] == 1 && ir_function.lefts[4] == 2 &&
+               ir_function.rights[4] == 3 && ir_function.lefts[6] == 0 && ir_function.rights[6] == 5 &&
+               ir_function.lefts[7] == 6 && ir_function.lefts[8] == 7) {
         int64 stored = ir_function.immediates[3];
         if (stored < 0 || stored > 255) { return false; }
         // push rbp; mov rbp,rsp; sub rsp,16; lea rax,[rbp-4]; mov byte [rax],imm;
@@ -1606,9 +1617,11 @@ bool KrtKroLibraryFunctions(KrtNativeModule module, KrtAstNode ast, int64 source
     int32[] offsets = module.function_offsets; int32[] sizes = module.function_sizes;
     KrtAstNode function_node = module.function_ast;
     bool[] used = module.external_used;
-    int32 count = module.function_count; int32 index = 0;
+    int64 count = module.function_count; int32 index = 0;
     while (index < module.external_count) { if (used[index]) { count = count + 1; } index = index + 1; }
-    output.symbol_count = count; output.symbol_bytes = new byte[(count + 1) * 32 + 1]; output.string_bytes = new byte[count * 8192 + 64];
+    int64 string_size = count * 8192 + 64; int64 symbol_size = (count + 1) * 32 + 1;
+    if (string_size > 2147483647 || symbol_size > 2147483647) { return false; }
+    output.symbol_count = (int32)count; output.symbol_bytes = new byte[(int32)symbol_size]; output.string_bytes = new byte[(int32)string_size];
     byte[] string_bytes = output.string_bytes; byte[] symbols = output.symbol_bytes;
     int32 name = 1; index = 0; int32 symbol_index = 0;
     KrtAbiBytes manifest=KrtAbiNew();KrtAbiWord(manifest,0x32494241);KrtAbiWord(manifest,2);KrtAbiWord(manifest,0);KrtAbiWord(manifest,0);
@@ -1631,6 +1644,7 @@ bool KrtKroLibraryFunctions(KrtNativeModule module, KrtAstNode ast, int64 source
         KrtKroLibrarySymbol(output, symbol_index, name, offsets[index], sizes[index], 1);
         KrtKroLibraryWord(symbols, symbol_index * 32 + 16, local ? 0 : (signature.weak?2:1));
         byte[] bytes = link_name.bytes; int32 character = 0;
+        if ((int64)name + link_name.length + 1 > string_size) { return false; }
         while (character < link_name.length) { string_bytes[name] = bytes[character]; name = name + 1; character = character + 1; }
         string_bytes[name] = 0; name = name + 1;
         index = index + 1; symbol_index = symbol_index + 1; function_node = function_node.next;
@@ -1651,15 +1665,16 @@ bool KrtKroLibraryFunctions(KrtNativeModule module, KrtAstNode ast, int64 source
             KrtKroLibrarySymbol(output, symbol_index, name, 0, 0, 0);
             KrtKroLibraryWord(symbols, symbol_index * 32 + 20, 1);
             byte[] bytes = link_name.bytes; int32 character = 0;
+            if ((int64)name + link_name.length + 1 > string_size) { return false; }
             while (character < link_name.length) { string_bytes[name] = bytes[character]; name = name + 1; character = character + 1; }
             string_bytes[name] = 0; name = name + 1; symbol_index = symbol_index + 1;
         }
         index = index + 1; external_node = external_node.native_external_next;
     }
-    if(!KrtKroAbiFinish(output,manifest,abi_records,ref name)){return false;}
+    if(!KrtKroAbiFinish(output,manifest,abi_records,ref name,(int32)string_size)){return false;}
     KrtAbiBytes types_manifest=KrtAbiNew();KrtAbiWord(types_manifest,0x32494241);KrtAbiWord(types_manifest,3);KrtAbiWord(types_manifest,0);KrtAbiWord(types_manifest,0);
     int32 type_records=0;
-    if(!KrtKroAbiTypes(types_manifest,ast,source,ref type_records)||!KrtKroAbiFinishNamed(output,types_manifest,type_records,ref name,"_KRT_ABI3_TYPES")){return false;}
+    if(!KrtKroAbiTypes(types_manifest,ast,source,ref type_records)||!KrtKroAbiFinishNamed(output,types_manifest,type_records,ref name,"_KRT_ABI3_TYPES",(int32)string_size)){return false;}
     output.strtab_size = name;
     output.text_reloc_count = module.external_reloc_count; output.total_reloc_count = module.external_reloc_count; output.relocation_count = module.external_reloc_count;
     output.text_relocation_bytes = new byte[module.external_reloc_count * 16 + 1];
@@ -2132,8 +2147,9 @@ bool KrtKroRuntimeAddress(KrtNativeModule module,KrtKroObject output,ref int32 p
     return KrtKroNativeU32(output,ref pc,0) && KrtKroNativeByte(output,ref pc,80);
 }
 
-int32 KrtKroRuntimeAddSymbol(KrtKroObject output,KrtLinkName name,int32 offset,int32 size,int32 section,int32 binding,ref int32 position) {
+int32 KrtKroRuntimeAddSymbol(KrtKroObject output,KrtLinkName name,int32 offset,int32 size,int32 section,int32 binding,ref int32 position,int32 string_capacity) {
     if (name == null || !name.valid || name.length < 1 || name.length > 1048576) { return -1; }
+    if (output.string_bytes == null || position < 0 || string_capacity < 0 || (int64)position + name.length + 1 > string_capacity) { return -1; }
     int32 index = output.symbol_count;
     KrtKroLibrarySymbol(output,index,position,offset,size,section);
     KrtKroLibraryWord(output.symbol_bytes,index*32+16,binding);
@@ -2178,7 +2194,8 @@ bool KrtKroRuntimeDescriptors(KrtNativeModule module,KrtAstNode ast,int64 source
     if (symbols_added > 1048576-old_symbols || names_added > 67108864-old_names || output.rodata_size > 67108864-module.runtime_length-15) { return false; }
     byte[] symbols = new byte[(old_symbols+symbols_added)*32+1]; int32 index = 0;
     while (index < old_symbols*32) { symbols[index] = output.symbol_bytes[index]; index = index+1; }
-    byte[] names = new byte[(int32)names_added+old_names+1]; index = 0;
+    int32 string_capacity = (int32)names_added+old_names+1;
+    byte[] names = new byte[string_capacity]; index = 0;
     while (index < old_names) { names[index] = output.string_bytes[index]; index = index+1; }
     delete output.symbol_bytes; delete output.string_bytes; output.symbol_bytes = symbols; output.string_bytes = names;
     int32 blob_base = (output.rodata_size+15)&-16; byte[] rodata = new byte[blob_base+module.runtime_length]; index = 0;
@@ -2189,34 +2206,34 @@ bool KrtKroRuntimeDescriptors(KrtNativeModule module,KrtAstNode ast,int64 source
     KrtKroRuntimeSymbol addresses = null; KrtKroRuntimeSymbol functions = null;
     record = module.runtime_types;
     while (record != null) {
-        int32 symbol = KrtKroRuntimeAddSymbol(output,KrtModuleDescriptorName(record.identity),blob_base+record.offset,112,2,2,ref position);
+        int32 symbol = KrtKroRuntimeAddSymbol(output,KrtModuleDescriptorName(record.identity),blob_base+record.offset,112,2,2,ref position,string_capacity);
         if (symbol < 0) { return false; } descriptor_symbols[record.index] = symbol;
-        symbol = KrtKroRuntimeAddSymbol(output,KrtKroRuntimeName(record.identity,75),blob_base+record.key_offset,record.identity.count,2,2,ref position);
+        symbol = KrtKroRuntimeAddSymbol(output,KrtKroRuntimeName(record.identity,75),blob_base+record.key_offset,record.identity.count,2,2,ref position,string_capacity);
         if (symbol < 0) { return false; } addresses = KrtKroRuntimeMap(addresses,record.key_offset,symbol);
         int32 owner_count = (int32)KrtNativeRuntimeRead(module.runtime_bytes,record.offset+96);
         if (owner_count > 0) {
-            symbol = KrtKroRuntimeAddSymbol(output,KrtKroRuntimeName(record.identity,65),blob_base+record.owners_offset,owner_count*16,2,2,ref position);
+            symbol = KrtKroRuntimeAddSymbol(output,KrtKroRuntimeName(record.identity,65),blob_base+record.owners_offset,owner_count*16,2,2,ref position,string_capacity);
             if (symbol < 0) { return false; } addresses = KrtKroRuntimeMap(addresses,record.owners_offset,symbol);
         }
         int32 interface_count = (int32)KrtNativeRuntimeRead(module.runtime_bytes,record.offset+56);
         if (interface_count > 0) {
-            symbol = KrtKroRuntimeAddSymbol(output,KrtKroRuntimeName(record.identity,73),blob_base+record.interfaces_offset,interface_count*8,2,2,ref position);
+            symbol = KrtKroRuntimeAddSymbol(output,KrtKroRuntimeName(record.identity,73),blob_base+record.interfaces_offset,interface_count*8,2,2,ref position,string_capacity);
             if (symbol < 0) { return false; } addresses = KrtKroRuntimeMap(addresses,record.interfaces_offset,symbol);
         }
         int32 method_count = 0; KrtNativeRuntimeMethod method = record.methods;
         while (method != null) { method_count = method_count+1; method = method.next; }
         if (method_count > 0) {
-            symbol = KrtKroRuntimeAddSymbol(output,KrtKroRuntimeName(record.identity,77),blob_base+record.methods_offset,method_count*40,2,2,ref position);
+            symbol = KrtKroRuntimeAddSymbol(output,KrtKroRuntimeName(record.identity,77),blob_base+record.methods_offset,method_count*40,2,2,ref position,string_capacity);
             if (symbol < 0) { return false; } addresses = KrtKroRuntimeMap(addresses,record.methods_offset,symbol);
         }
         method = record.methods; index = 0;
         while (method != null) {
-            symbol = KrtKroRuntimeAddSymbol(output,KrtKroRuntimeName(method.identity,75),blob_base+method.key_offset,method.identity.count,2,2,ref position);
+            symbol = KrtKroRuntimeAddSymbol(output,KrtKroRuntimeName(method.identity,75),blob_base+method.key_offset,method.identity.count,2,2,ref position,string_capacity);
             if (symbol < 0) { return false; } addresses = KrtKroRuntimeMap(addresses,method.key_offset,symbol);
             int32 target = (int32)method.target.value; int32 section = target < 0 ? 0 : 1;
             int32 offset = target < 0 ? 0 : module.function_offsets[target];
             int32 size = target < 0 ? 0 : module.function_sizes[target];
-            symbol = KrtKroRuntimeAddSymbol(output,KrtModuleImplementationName(method.target,ast,source),offset,size,section,target < 0 ? 1 : 2,ref position);
+            symbol = KrtKroRuntimeAddSymbol(output,KrtModuleImplementationName(method.target,ast,source),offset,size,section,target < 0 ? 1 : 2,ref position,string_capacity);
             if (symbol < 0) { return false; } functions = KrtKroRuntimeMap(functions,record.methods_offset+index*40+24,symbol);
             method = method.next; index = index+1;
         }

@@ -1,0 +1,187 @@
+int32 main() {
+    // 3. Function name lookup must scan past the first 1024 declarations.
+    string names_source = "ab";
+    KrtAstNode function_module = new KrtAstNode();
+    function_module.kind = KrtAstKind.Program;
+    KrtAstNode function_head = null; KrtAstNode function_tail = null; int32 function_index = 0;
+    while (function_index < 1025) {
+        KrtAstNode function_node = new KrtAstNode();
+        function_node.kind = KrtAstKind.Function;
+        function_node.name_start = function_index == 1024 ? 1 : 0;
+        function_node.name_length = 1;
+        if (function_head == null) { function_head = function_node; } else { function_tail.next = function_node; }
+        function_tail = function_node; function_index = function_index + 1;
+    }
+    function_module.left = function_head;
+    KrtAstNode callee = new KrtAstNode();
+    callee.kind = KrtAstKind.Identifier; callee.start = 1; callee.length = 1;
+    if (KrtNativeFindFunction(function_module, callee, (int64)names_source) != 1024) { return 1; }
+    KrtAstNode member = new KrtAstNode();
+    member.kind = KrtAstKind.Member; member.name_start = 1; member.name_length = 1;
+    if (KrtNativeFindMemberFunction(function_module, member, (int64)names_source) != 1024) { return 2; }
+
+    // 4. Lowering failure keeps the failing statement position.
+    string print_source = "int32 main() { int32 x = 1; print(x); return 0; }";
+    KrtLexer print_lexer = new KrtLexer(); KrtToken print_token = new KrtToken(); KrtParser print_parser = new KrtParser();
+    unsafe(using krt.mem;) { KrtLexerInit(print_lexer, (byte*)(int64)print_source, 49); }
+    KrtParserInit(print_parser, print_lexer, print_token);
+    KrtAstNode print_unit = KrtParserParseCompilationUnit(print_parser);
+    if (print_parser.errors != 0) { return 3; }
+    KrtNativeModule print_module = new KrtNativeModule();
+    if (KrtNativeLowerModule(print_unit, print_lexer.source, print_module)) { return 4; }
+    if (print_module.error_start != 28) { return 5; }
+
+    // 5. OwnerPin/OwnerUnpin arity, result metadata and raw-op rejection.
+    KrtNativeModule op_module = new KrtNativeModule();
+    op_module.ops = new int32[4]; op_module.args = new int64[4]; op_module.extra = new int64[4];
+    op_module.capacity = 4; op_module.count = 1; op_module.errors = 0;
+    op_module.ops[0] = 87; op_module.extra[0] = 0;
+    if (KrtSsaInputs(op_module, 0) != 2) { return 6; }
+    op_module.ops[0] = 88;
+    if (KrtSsaInputs(op_module, 0) != 2) { return 7; }
+    if (KrtSsaHasResult(87) || KrtSsaHasResult(88)) { return 8; }
+    op_module.count = 0;
+    if (KrtNativeEmit(op_module, 87, 0, 0) >= 0 || op_module.errors != 1 || op_module.count != 0) { return 9; }
+    if (KrtNativeEmit(op_module, 88, 0, 0) >= 0 || op_module.errors != 2 || op_module.count != 0) { return 10; }
+    op_module.managed_functions = new int32[16];
+    int32 managed_index = 0; while (managed_index < 16) { op_module.managed_functions[managed_index] = -1; managed_index = managed_index + 1; }
+    op_module.managed_functions[9] = 0; op_module.managed_functions[10] = 0;
+    op_module.errors = 0;
+    if (KrtNativeEmit(op_module, 87, 0, 0) != 1 || op_module.count != 2 ||
+        op_module.ops[0] != 19 || op_module.ops[1] != 27) { return 11; }
+
+    // 6. Tail result width rejects float returns and accepts int32 returns.
+    string tail_source = "float32 f(float32 x) { return x; } int32 g(int32 x) { return x; } int32 main() { return 0; }";
+    KrtLexer tail_lexer = new KrtLexer(); KrtToken tail_token = new KrtToken(); KrtParser tail_parser = new KrtParser();
+    unsafe(using krt.mem;) { KrtLexerInit(tail_lexer, (byte*)(int64)tail_source, 92); }
+    KrtParserInit(tail_parser, tail_lexer, tail_token);
+    KrtAstNode tail_unit = KrtParserParseCompilationUnit(tail_parser);
+    if (tail_parser.errors != 0) { return 12; }
+    KrtNativeModule tail_module = new KrtNativeModule();
+    if (!KrtNativeLowerModule(tail_unit, tail_lexer.source, tail_module)) { return 13; }
+    KrtAstNode tail_function = tail_module.function_ast;
+    if (KrtNativeTailResultWidth(tail_function, tail_module) != 0) { return 14; }
+    tail_function = tail_function.next;
+    if (KrtNativeTailResultWidth(tail_function, tail_module) != 4) { return 15; }
+
+    // 8. KrtKroEmitIrFunction rejects mismatched operand wiring and immediates.
+    KrtIrFunction four = new KrtIrFunction();
+    four.block_count = 1; four.instruction_count = 4;
+    four.opcodes = new int32[4]; four.types = new int32[4]; four.lefts = new int32[4];
+    four.rights = new int32[4]; four.immediates = new int64[4];
+    four.opcodes[0] = (int32)KrtIrOpcode.Constant; four.types[0] = (int32)KrtIrType.Int32; four.immediates[0] = 5;
+    four.opcodes[1] = (int32)KrtIrOpcode.StoreLocal; four.types[1] = (int32)KrtIrType.Int32; four.lefts[1] = 0; four.rights[1] = 0;
+    four.opcodes[2] = (int32)KrtIrOpcode.LoadLocal; four.types[2] = (int32)KrtIrType.Int32; four.lefts[2] = 0;
+    four.opcodes[3] = (int32)KrtIrOpcode.Return; four.types[3] = (int32)KrtIrType.Int32; four.lefts[3] = 2;
+    KrtKroObject pattern_object = new KrtKroObject();
+    if (!KrtKroEmitIrFunction(four, pattern_object)) { return 16; }
+    four.lefts[3] = 0;
+    if (KrtKroEmitIrFunction(four, pattern_object)) { return 17; }
+
+    KrtIrFunction six = new KrtIrFunction();
+    six.block_count = 1; six.instruction_count = 6;
+    six.opcodes = new int32[6]; six.types = new int32[6]; six.lefts = new int32[6];
+    six.rights = new int32[6]; six.immediates = new int64[6];
+    six.opcodes[0] = (int32)KrtIrOpcode.Constant; six.types[0] = (int32)KrtIrType.Int32; six.immediates[0] = 5;
+    six.opcodes[1] = (int32)KrtIrOpcode.StoreLocal; six.types[1] = (int32)KrtIrType.Int32; six.lefts[1] = 0; six.rights[1] = 0;
+    six.opcodes[2] = (int32)KrtIrOpcode.Constant; six.types[2] = (int32)KrtIrType.Int32; six.immediates[2] = 9;
+    six.opcodes[3] = (int32)KrtIrOpcode.StoreLocal; six.types[3] = (int32)KrtIrType.Int32; six.lefts[3] = 2; six.rights[3] = 1;
+    six.opcodes[4] = (int32)KrtIrOpcode.LoadLocal; six.types[4] = (int32)KrtIrType.Int32; six.lefts[4] = 1;
+    six.opcodes[5] = (int32)KrtIrOpcode.Return; six.types[5] = (int32)KrtIrType.Int32; six.lefts[5] = 4;
+    if (!KrtKroEmitIrFunction(six, pattern_object)) { return 18; }
+    six.lefts[3] = 0;
+    if (KrtKroEmitIrFunction(six, pattern_object)) { return 19; }
+    six.lefts[3] = 2; six.lefts[5] = 0;
+    if (KrtKroEmitIrFunction(six, pattern_object)) { return 20; }
+    six.lefts[5] = 4;
+
+    KrtIrFunction nine = new KrtIrFunction();
+    nine.block_count = 1; nine.instruction_count = 9;
+    nine.opcodes = new int32[9]; nine.types = new int32[9]; nine.lefts = new int32[9];
+    nine.rights = new int32[9]; nine.immediates = new int64[9];
+    nine.opcodes[0] = (int32)KrtIrOpcode.StackAlloc; nine.types[0] = (int32)KrtIrType.Pointer; nine.immediates[0] = 4;
+    nine.opcodes[1] = (int32)KrtIrOpcode.Constant; nine.types[1] = (int32)KrtIrType.Int64; nine.immediates[1] = 0;
+    nine.opcodes[2] = (int32)KrtIrOpcode.AddressOffset; nine.types[2] = (int32)KrtIrType.Pointer; nine.lefts[2] = 0; nine.rights[2] = 1; nine.immediates[2] = 0;
+    nine.opcodes[3] = (int32)KrtIrOpcode.Constant; nine.types[3] = (int32)KrtIrType.Int32; nine.immediates[3] = 7;
+    nine.opcodes[4] = (int32)KrtIrOpcode.Store; nine.types[4] = (int32)KrtIrType.Void; nine.lefts[4] = 2; nine.rights[4] = 3; nine.immediates[4] = 1;
+    nine.opcodes[5] = (int32)KrtIrOpcode.Constant; nine.types[5] = (int32)KrtIrType.Int64; nine.immediates[5] = 0;
+    nine.opcodes[6] = (int32)KrtIrOpcode.AddressOffset; nine.types[6] = (int32)KrtIrType.Pointer; nine.lefts[6] = 0; nine.rights[6] = 5; nine.immediates[6] = 0;
+    nine.opcodes[7] = (int32)KrtIrOpcode.Load; nine.types[7] = (int32)KrtIrType.Int32; nine.lefts[7] = 6; nine.immediates[7] = 1;
+    nine.opcodes[8] = (int32)KrtIrOpcode.Return; nine.types[8] = (int32)KrtIrType.Int32; nine.lefts[8] = 7;
+    if (!KrtKroEmitIrFunction(nine, pattern_object)) { return 21; }
+    nine.immediates[0] = 0;
+    if (KrtKroEmitIrFunction(nine, pattern_object)) { return 22; }
+    nine.immediates[0] = 4; nine.immediates[2] = 1;
+    if (KrtKroEmitIrFunction(nine, pattern_object)) { return 23; }
+    nine.immediates[2] = 0; nine.immediates[6] = 1;
+    if (KrtKroEmitIrFunction(nine, pattern_object)) { return 24; }
+    nine.immediates[6] = 0; nine.lefts[2] = 1;
+    if (KrtKroEmitIrFunction(nine, pattern_object)) { return 25; }
+    nine.lefts[2] = 0; nine.rights[2] = 0;
+    if (KrtKroEmitIrFunction(nine, pattern_object)) { return 26; }
+    nine.rights[2] = 1; nine.lefts[4] = 0;
+    if (KrtKroEmitIrFunction(nine, pattern_object)) { return 27; }
+    nine.lefts[4] = 2; nine.rights[4] = 0;
+    if (KrtKroEmitIrFunction(nine, pattern_object)) { return 28; }
+    nine.rights[4] = 3; nine.lefts[6] = 1;
+    if (KrtKroEmitIrFunction(nine, pattern_object)) { return 29; }
+    nine.lefts[6] = 0; nine.rights[6] = 0;
+    if (KrtKroEmitIrFunction(nine, pattern_object)) { return 30; }
+    nine.rights[6] = 5; nine.lefts[7] = 2;
+    if (KrtKroEmitIrFunction(nine, pattern_object)) { return 31; }
+    nine.lefts[7] = 6; nine.lefts[8] = 3;
+    if (KrtKroEmitIrFunction(nine, pattern_object)) { return 32; }
+    nine.lefts[8] = 7; nine.rights = null;
+    if (KrtKroEmitIrFunction(nine, pattern_object)) { return 33; }
+
+    // 9. Leaf signature rejects parameter_counts that disagree with the declaration.
+    string leaf_source = "int32 helper(int32 value) { return value; } int32 main() { return 0; }";
+    KrtLexer leaf_lexer = new KrtLexer(); KrtToken leaf_token = new KrtToken(); KrtParser leaf_parser = new KrtParser();
+    unsafe(using krt.mem;) { KrtLexerInit(leaf_lexer, (byte*)(int64)leaf_source, 70); }
+    KrtParserInit(leaf_parser, leaf_lexer, leaf_token);
+    KrtAstNode leaf_unit = KrtParserParseCompilationUnit(leaf_parser);
+    if (leaf_parser.errors != 0) { return 34; }
+    KrtNativeModule leaf_module = new KrtNativeModule();
+    if (!KrtNativeLowerModule(leaf_unit, leaf_lexer.source, leaf_module)) { return 35; }
+    KrtSsaModule leaf_ssa = new KrtSsaModule();
+    leaf_ssa.source = leaf_module;
+    leaf_ssa.handlers = new bool[leaf_module.function_count];
+    leaf_ssa.starts = new int32[leaf_module.function_count];
+    leaf_ssa.count = 1;
+    leaf_ssa.results = new bool[1]; leaf_ssa.results[0] = true;
+    leaf_ssa.semantic_types = new int32[1]; leaf_ssa.semantic_types[0] = 1;
+    leaf_ssa.semantic_widths = new int32[1]; leaf_ssa.semantic_widths[0] = 4;
+    KrtDriverOptimization = 2;
+    KrtAstNode leaf_declaration = leaf_module.function_ast;
+    if (!KrtKroSsaLeafSignature(leaf_ssa, 0, leaf_declaration)) { return 36; }
+    leaf_module.parameter_counts[0] = 2;
+    if (KrtKroSsaLeafSignature(leaf_ssa, 0, leaf_declaration)) { return 37; }
+    leaf_module.parameter_counts[0] = 1;
+    leaf_declaration.parameter_refs = null;
+    if (KrtKroSsaLeafSignature(leaf_ssa, 0, leaf_declaration)) { return 38; }
+
+    // 10. Library string table sizing rejects int32 overflow before allocation.
+    KrtNativeModule huge_module = new KrtNativeModule();
+    huge_module.function_count = 262144;
+    KrtKroObject huge_object = new KrtKroObject();
+    if (KrtKroLibraryFunctions(huge_module, null, 0, huge_object)) { return 39; }
+
+    KrtKroObject marker_object = new KrtKroObject();
+    marker_object.rodata_bytes = new byte[0]; marker_object.rodata_size = 0;
+    marker_object.symbol_bytes = new byte[33]; marker_object.symbol_count = 0;
+    marker_object.string_bytes = new byte[4];
+    KrtAbiBytes manifest = KrtAbiNew();
+    KrtAbiWord(manifest, 0x32494241); KrtAbiWord(manifest, 2); KrtAbiWord(manifest, 0); KrtAbiWord(manifest, 0);
+    int32 marker_name = 1;
+    if (KrtKroAbiFinishNamed(marker_object, manifest, 1, ref marker_name, "_KRT_ABI3_MANIFEST", 4)) { return 40; }
+    marker_object.string_bytes = new byte[64]; marker_name = 1;
+    if (!KrtKroAbiFinishNamed(marker_object, manifest, 1, ref marker_name, "_KRT_ABI3_MANIFEST", 64) || marker_name != 20) { return 41; }
+
+    KrtKroObject symbol_object = new KrtKroObject();
+    symbol_object.symbol_bytes = new byte[33]; symbol_object.symbol_count = 0;
+    symbol_object.string_bytes = new byte[4];
+    KrtLinkName long_name = KrtLinkNameNew(); KrtLinkText(long_name, "toolongname");
+    int32 symbol_position = 1;
+    if (KrtKroRuntimeAddSymbol(symbol_object, long_name, 0, 0, 1, 1, ref symbol_position, 4) >= 0) { return 42; }
+    return 0;
+}
