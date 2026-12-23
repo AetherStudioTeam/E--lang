@@ -115,7 +115,7 @@ int KrtConfigValidate(KrtConfig* config) {
         return 0;
     }
 
-    if (!config->create_project && !config->input_file) {
+    if (!config->create_project && (!config->input_file || config->input_file[0] == '\0')) {
         KrtError("Input file not specified");
         return 0;
     }

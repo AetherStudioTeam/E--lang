@@ -13,6 +13,8 @@ typedef struct KrtArkLinkContext KrtArkLinkContext;
 KrtArkLinkContext* KrtArkLinkContextCreate(KrtConfig* config);
 void KrtArkLinkContextDestroy(KrtArkLinkContext* ctx);
 int KrtArkLinkAddObjectFile(KrtArkLinkContext* ctx, const char* obj_path);
+/** @brief Return the shared NULL-terminated runtime object name table; optionally store the entry count. */
+const char* const* KrtArkLinkRuntimeObjectNames(int* count);
 int KrtArkLinkAddRuntimeObjects(KrtArkLinkContext* ctx, const char* runtime_dir);
 int KrtArkLinkSetOutput(KrtArkLinkContext* ctx, const char* output_path);
 int KrtArkLinkSetEntryPoint(KrtArkLinkContext* ctx, const char* entry_point);

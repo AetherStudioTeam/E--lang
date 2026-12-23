@@ -58,25 +58,17 @@ int ParallelCompilerLinkResults(ParallelCompiler* compiler, const char* final_ou
     }
 
     if (compiler->config->target_type != KRT_TARGET_KRO) {
-        char runtime_obj[KRT_MAX_PATH];
-        char cache_obj[KRT_MAX_PATH];
-        char allocator_obj[KRT_MAX_PATH];
-        char KrtStringObj[KRT_MAX_PATH];
-
-        FindRuntimeObj("runtime.o", runtime_obj, sizeof(runtime_obj));
-        FindRuntimeObj("output_cache.o", cache_obj, sizeof(cache_obj));
-        FindRuntimeObj("allocator.o", allocator_obj, sizeof(allocator_obj));
-        FindRuntimeObj("KrtString.o", KrtStringObj, sizeof(KrtStringObj));
-
-        const char* runtime_paths[] = {runtime_obj, cache_obj, allocator_obj, KrtStringObj};
-        const char* runtime_names[] = {"runtime.o", "output_cache.o", "allocator.o", "KrtString.o"};
-        for (int i = 0; i < 4; i++) {
-            if (runtime_paths[i][0] == '\0') {
+        int runtime_count = 0;
+        const char* const* runtime_names = KrtArkLinkRuntimeObjectNames(&runtime_count);
+        for (int i = 0; i < runtime_count; i++) {
+            char runtime_path[KRT_MAX_PATH];
+            FindRuntimeObj(runtime_names[i], runtime_path, sizeof(runtime_path));
+            if (runtime_path[0] == '\0') {
                 KrtError("运行时对象缺失: %s", runtime_names[i]);
                 continue;
             }
-            if (KrtArkLinkAddObjectFile(ark_ctx, runtime_paths[i]) != 0) {
-                KrtError("Failed to add runtime object %s: %s", runtime_names[i], runtime_paths[i]);
+            if (KrtArkLinkAddObjectFile(ark_ctx, runtime_path) != 0) {
+                KrtError("Failed to add runtime object %s: %s", runtime_names[i], runtime_path);
             }
         }
     }

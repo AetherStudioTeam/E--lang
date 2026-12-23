@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <limits.h>
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -70,9 +71,9 @@ static void compile_task(CompileTask* task, KrtCompilePipeline* pipeline) {
         task->has_object_code = result == 1 && pipeline->compiler && pipeline->compiler->has_object_code;
 
         if (result == 1 && task->has_object_code && task->obj_file) {
-            KrtPlatformType platform = compiler->config ? compiler->config->platform : KRT_CONFIG_PLATFORM_WINDOWS;
-            int assemble_res = run_nasm(platform == KRT_CONFIG_PLATFORM_WINDOWS ? "win64" : "elf64",
-                                        task->output_file, task->obj_file);
+            KrtPlatformType platform = compiler->config ? compiler->config->platform : KrtConfigDetectPlatform();
+            int assemble_res = run_nasm(platform == KRT_CONFIG_PLATFORM_WINDOWS ? "win64" : "elf64", task->output_file,
+                                        task->obj_file);
             if (assemble_res != 0) {
                 result = -1;
                 char error_msg[512];
@@ -89,8 +90,7 @@ static void compile_task(CompileTask* task, KrtCompilePipeline* pipeline) {
         const char* detail = KrtCompilePipelineGetError(pipeline);
         if (!task->error_message) {
             char error_msg[512];
-            snprintf(error_msg, sizeof(error_msg), "%s",
-                     (detail && detail[0]) ? detail : "编译失败");
+            snprintf(error_msg, sizeof(error_msg), "%s", (detail && detail[0]) ? detail : "编译失败");
             collect_compile_error(task, error_msg);
         }
         /* The per-task report is the only place the individual diagnostics are
@@ -236,7 +236,7 @@ int ParallelCompilerAddFile(ParallelCompiler* compiler, const char* input_file, 
     task->duration = 0.0;
     task->compiler_context = compiler;
 
-    if ((size_t)compiler->task_count >= (size_t)-1 / sizeof(*compiler->tasks)) {
+    if (compiler->task_count < 0 || compiler->task_count >= INT_MAX) {
         KRT_FREE(task->input_file);
         KRT_FREE(task->output_file);
         KRT_FREE(task->obj_file);
@@ -245,7 +245,7 @@ int ParallelCompilerAddFile(ParallelCompiler* compiler, const char* input_file, 
     }
 
     CompileTask** expanded_tasks =
-        (CompileTask**)KRT_REALLOC(compiler->tasks, (size_t)(compiler->task_count + 1) * sizeof(*compiler->tasks));
+        (CompileTask**)KRT_REALLOC(compiler->tasks, ((size_t)compiler->task_count + 1) * sizeof(*compiler->tasks));
     if (!expanded_tasks) {
         KrtError("无法扩展编译任务表");
         KRT_FREE(task->input_file);

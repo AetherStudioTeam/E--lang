@@ -144,10 +144,18 @@ int KrtArkLinkAddObjectFile(KrtArkLinkContext* ctx, const char* obj_path) {
 static const char* const g_runtime_object_names[] = {
     "runtime.o", "krt_memory.o", "krt_string.o", "krt_printf.o", "krt_misc.o", "allocator.o", NULL};
 
+const char* const* KrtArkLinkRuntimeObjectNames(int* count) {
+    if (count) {
+        *count = (int)(sizeof(g_runtime_object_names) / sizeof(g_runtime_object_names[0])) - 1;
+    }
+    return g_runtime_object_names;
+}
+
 static bool runtime_object_present(const char* runtime_dir) {
-    for (int i = 0; g_runtime_object_names[i]; i++) {
+    const char* const* names = KrtArkLinkRuntimeObjectNames(NULL);
+    for (int i = 0; names[i]; i++) {
         char path[KRT_MAX_PATH];
-        int length = snprintf(path, sizeof(path), "%s%c%s", runtime_dir, KRT_PATH_SEPARATOR, g_runtime_object_names[i]);
+        int length = snprintf(path, sizeof(path), "%s%c%s", runtime_dir, KRT_PATH_SEPARATOR, names[i]);
         if (length > 0 && (size_t)length < sizeof(path) && KrtPathExists(path)) {
             return true;
         }
@@ -161,9 +169,10 @@ int KrtArkLinkAddRuntimeObjects(KrtArkLinkContext* ctx, const char* runtime_dir)
     }
 
     int added = 0;
-    for (int i = 0; g_runtime_object_names[i]; i++) {
+    const char* const* names = KrtArkLinkRuntimeObjectNames(NULL);
+    for (int i = 0; names[i]; i++) {
         char path[KRT_MAX_PATH];
-        int length = snprintf(path, sizeof(path), "%s%c%s", runtime_dir, KRT_PATH_SEPARATOR, g_runtime_object_names[i]);
+        int length = snprintf(path, sizeof(path), "%s%c%s", runtime_dir, KRT_PATH_SEPARATOR, names[i]);
         if (length <= 0 || (size_t)length >= sizeof(path)) {
             continue;
         }

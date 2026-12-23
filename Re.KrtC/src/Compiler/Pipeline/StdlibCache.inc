@@ -151,8 +151,7 @@ static bool parse_stdlib_entry(KrtStdlibCacheEntry* entry, const char* path) {
     }
     entry->parser->source_name = entry->path;
     entry->ast = parser_parse(entry->parser);
-    if (!entry->ast || entry->parser->error_count || entry->lexer->error_count ||
-        (entry->ast->type != AST_PROGRAM && entry->ast->type != AST_BLOCK)) {
+    if (!entry->ast || entry->parser->error_count || entry->lexer->error_count || entry->ast->type != AST_PROGRAM) {
         g_last_stdlib_error = entry->ast ? "syntax analysis failed" : "parser produced no tree";
         return false;
     }

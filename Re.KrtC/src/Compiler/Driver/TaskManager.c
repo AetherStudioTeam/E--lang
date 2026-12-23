@@ -31,6 +31,7 @@ void KrtTaskReport(const char* stage, const char* file, KrtTaskResult result, do
         break;
     case KRT_TASK_RESULT_FAILED:
         stats->failed++;
+        g_build_summary.failed = 1;
         break;
     }
 
@@ -81,9 +82,8 @@ void KrtBuildSummaryReset(void) {
 }
 
 void KrtPrintBuildSummary(void) {
-    int total_tasks =
-        g_build_summary.stats.executed + g_build_summary.stats.up_to_date + g_build_summary.stats.skipped +
-        g_build_summary.stats.failed;
+    int total_tasks = g_build_summary.stats.executed + g_build_summary.stats.up_to_date +
+                      g_build_summary.stats.skipped + g_build_summary.stats.failed;
     if (total_tasks <= 0) {
         return;
     }

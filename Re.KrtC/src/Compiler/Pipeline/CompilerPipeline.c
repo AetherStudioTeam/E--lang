@@ -57,7 +57,11 @@ static int scan_stdlib_directory_depth(const char* dir_path, char** file_list, i
     }
 #ifdef _WIN32
     char search_path[1024];
-    snprintf(search_path, sizeof(search_path), "%s\\*", dir_path);
+    int search_length = snprintf(search_path, sizeof(search_path), "%s\\*", dir_path);
+    if (search_length < 0 || (size_t)search_length >= sizeof(search_path)) {
+        KrtError("标准库目录路径过长: %s", dir_path);
+        return 0;
+    }
 
     WIN32_FIND_DATAA find_data;
     HANDLE hFind = FindFirstFileA(search_path, &find_data);
@@ -72,7 +76,11 @@ static int scan_stdlib_directory_depth(const char* dir_path, char** file_list, i
         }
 
         char full_path[1024];
-        snprintf(full_path, sizeof(full_path), "%s\\%s", dir_path, find_data.cFileName);
+        int full_length = snprintf(full_path, sizeof(full_path), "%s\\%s", dir_path, find_data.cFileName);
+        if (full_length < 0 || (size_t)full_length >= sizeof(full_path)) {
+            KrtError("标准库文件路径过长: %s", find_data.cFileName);
+            continue;
+        }
 
         if (find_data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
             continue;
@@ -104,7 +112,11 @@ static int scan_stdlib_directory_depth(const char* dir_path, char** file_list, i
         }
 
         char full_path[1024];
-        snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, entry->d_name);
+        int full_length = snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, entry->d_name);
+        if (full_length < 0 || (size_t)full_length >= sizeof(full_path)) {
+            KrtError("标准库文件路径过长: %s", entry->d_name);
+            continue;
+        }
 
         struct stat st;
         if (lstat(full_path, &st) == 0) {
