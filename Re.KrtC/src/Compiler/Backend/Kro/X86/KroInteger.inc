@@ -31,6 +31,16 @@ static void patch_local_jump(KROCodegenContext* ctx, uint32_t offset, uint32_t t
     kro_set_code_offset(ctx->writer, end);
 }
 
+static void emit_normalize_bool(KROCodegenContext* ctx, int reg) {
+    emit_reg_op(ctx, 0x85, reg, reg);
+    emit_byte(ctx, (uint8_t)(0x40 | (reg >= 8 ? 1 : 0)));
+    emit_bytes(ctx, (const uint8_t*)"\x0F\x95", 2);
+    emit_byte(ctx, (uint8_t)(0xC0 | (reg & 7)));
+    emit_byte(ctx, (uint8_t)(0x48 | (reg >= 8 ? 5 : 0)));
+    emit_bytes(ctx, (const uint8_t*)"\x0F\xB6", 2);
+    emit_byte(ctx, (uint8_t)(0xC0 | ((reg & 7) << 3) | (reg & 7)));
+}
+
 static void emit_extend_scalar(KROCodegenContext* ctx, int bits, bool is_unsigned, int source, int target) {
     uint8_t rex = 0x48 | (target >= 8 ? 4 : 0) | (source >= 8 ? 1 : 0);
     if (bits == 32) {
@@ -167,6 +177,16 @@ static void emit_load_for_type(KROCodegenContext* ctx, KrtIRValue* value, KrtTok
     emit_load_value_to_reg(ctx, value, low);
     bool source_float = value->value_type == TOKEN_FLOAT32 || value->value_type == TOKEN_FLOAT64;
     bool target_float = type == TOKEN_FLOAT32 || type == TOKEN_FLOAT64;
+    if (type == TOKEN_BOOL) {
+        if (source_float) {
+            emit_shift_imm(ctx, low, 4, 1);
+        } else if (KrtTokenIntegerBits(value->value_type) > 64) {
+            emit_load_high(ctx, value, low, high);
+            emit_reg_op(ctx, 0x09, low, high);
+        }
+        emit_normalize_bool(ctx, low);
+        return;
+    }
     if (target_float && !source_float) {
         emit_load_high(ctx, value, low, high);
         emit_integer_float_cast(ctx, low, high, KrtTokenIsUnsigned(value->value_type), type == TOKEN_FLOAT32 ? 4 : 8);
@@ -201,8 +221,11 @@ static void emit_load_condition(KROCodegenContext* ctx, KrtIRValue* value) {
     }
 }
 
-static void emit_store_value(KROCodegenContext* ctx, KrtIRValue* dest) {
+static void emit_store_value_internal(KROCodegenContext* ctx, KrtIRValue* dest, bool normalize_bool) {
     KROTempSlot* temp = NULL;
+    if (normalize_bool && dest->value_type == TOKEN_BOOL) {
+        emit_normalize_bool(ctx, KRT_REG_RAX);
+    }
     if (dest->type == KRT_IR_VALUE_TEMP) {
         temp = find_temp_location(ctx, dest->data.index);
         if (temp && (!temp->use_count || temp->no_storage)) {
@@ -286,6 +309,14 @@ static void emit_store_value(KROCodegenContext* ctx, KrtIRValue* dest) {
             emit_store_to_stack(ctx, slot - 8, KRT_REG_RDX);
         }
     }
+}
+
+static void emit_store_value(KROCodegenContext* ctx, KrtIRValue* dest) {
+    emit_store_value_internal(ctx, dest, true);
+}
+
+static void emit_store_integer_result(KROCodegenContext* ctx, KrtIRValue* dest) {
+    emit_store_value_internal(ctx, dest, false);
 }
 
 static void emit_negate_pair_by_sign(KROCodegenContext* ctx, int low, int high, int sign) {
@@ -596,7 +627,7 @@ static bool emit_binary64(KROCodegenContext* ctx, KrtIRInst* inst) {
             }
         }
     }
-    emit_store_value(ctx, &inst->result);
+    emit_store_integer_result(ctx, &inst->result);
     return true;
 }
 
@@ -656,18 +687,17 @@ static bool emit_binary32(KROCodegenContext* ctx, KrtIRInst* inst) {
             }
         }
     }
-    emit_store_value(ctx, &inst->result);
+    emit_store_integer_result(ctx, &inst->result);
     return true;
 }
 
-static void emit_scalar_compare_flags(KROCodegenContext* ctx, KrtIRInst* inst, KrtTokenType type,
-                                      int compare_unsigned) {
+static void emit_scalar_compare_flags(KROCodegenContext* ctx, KrtIRInst* inst, KrtTokenType type) {
     if (!ctx || !inst || inst->operand_count < 2) {
         KrtError("KRO emit_scalar_compare_flags: compare needs two operands");
         return;
     }
     int width = KrtTokenIntegerBits(type);
-    (void)compare_unsigned; /* fast paths compare raw registers; callers use it for the condition code */
+    bool is_unsigned = KrtTokenIsUnsigned(type);
     if (ctx->optimization_level >= 3 && (width == 32 || width == 64) &&
         KrtTokenIntegerBits(inst->operands[0].value_type) == width &&
         KrtTokenIntegerBits(inst->operands[1].value_type) == width) {
@@ -705,18 +735,12 @@ static void emit_scalar_compare_flags(KROCodegenContext* ctx, KrtIRInst* inst, K
         }
         return;
     }
-    /* Extend each operand according to its own declared type: a uint32
-     * operand must be zero-extended even when the common type is wider. */
-    int op0_bits = KrtTokenIntegerBits(inst->operands[0].value_type);
-    int op1_bits = KrtTokenIntegerBits(inst->operands[1].value_type);
+    /* Convert both operands to the common type before comparing so narrow
+     * values truncate and extend exactly like the usual arithmetic conversions. */
     emit_load_for_type(ctx, &inst->operands[0], inst->operands[0].value_type, KRT_REG_RAX, KRT_REG_RDX);
-    if (op0_bits > 0 && op0_bits < 64) {
-        emit_extend_scalar(ctx, op0_bits, KrtTokenIsUnsigned(inst->operands[0].value_type), KRT_REG_RAX, KRT_REG_RAX);
-    }
+    emit_extend_scalar(ctx, width, is_unsigned, KRT_REG_RAX, KRT_REG_RAX);
     emit_load_for_type(ctx, &inst->operands[1], inst->operands[1].value_type, KRT_REG_RCX, KRT_REG_R8);
-    if (op1_bits > 0 && op1_bits < 64) {
-        emit_extend_scalar(ctx, op1_bits, KrtTokenIsUnsigned(inst->operands[1].value_type), KRT_REG_RCX, KRT_REG_RCX);
-    }
+    emit_extend_scalar(ctx, width, is_unsigned, KRT_REG_RCX, KRT_REG_RCX);
     emit_reg_op(ctx, 0x39, KRT_REG_RAX, KRT_REG_RCX);
 }
 
@@ -758,7 +782,7 @@ static bool emit_shift_by_constant(KROCodegenContext* ctx, KrtIRInst* inst) {
     if (count) {
         emit_shift_imm(ctx, KRT_REG_RAX, inst->opcode == KRT_IR_LSHIFT ? 4 : is_unsigned ? 5 : 7, count);
     }
-    emit_store_value(ctx, &inst->result);
+    emit_store_integer_result(ctx, &inst->result);
     return true;
 }
 
@@ -774,6 +798,11 @@ static void emit_integer_binary(KROCodegenContext* ctx, KrtIRInst* inst) {
         return;
     }
     KrtTokenType type = inst->result.value_type;
+    /* Arithmetic whose inferred result type is BOOL (for example an untyped
+     * operand combined with a comparison) still computes full-width values. */
+    if (!KrtTokenIntegerBits(type)) {
+        type = TOKEN_INT64;
+    }
     bool wide = KrtTokenIntegerBits(type) > 64;
     bool is_unsigned = KrtTokenIsUnsigned(type);
     bool shift = inst->opcode == KRT_IR_LSHIFT || inst->opcode == KRT_IR_RSHIFT;
@@ -863,7 +892,7 @@ static void emit_integer_binary(KROCodegenContext* ctx, KrtIRInst* inst) {
     default:
         break;
     }
-    emit_store_value(ctx, &inst->result);
+    emit_store_integer_result(ctx, &inst->result);
 }
 
 static uint8_t integer_condition(KrtIROpcode op, bool is_unsigned) {
@@ -893,10 +922,9 @@ static void emit_integer_compare(KROCodegenContext* ctx, KrtIRInst* inst) {
     }
     KrtTokenType type = KrtTokenIntegerCommon(inst->operands[0].value_type, inst->operands[1].value_type);
     bool wide = KrtTokenIntegerBits(type) > 64;
-    int compare_unsigned = KrtTokenIsUnsigned(type) || KrtTokenIsUnsigned(inst->operands[0].value_type) ||
-                           KrtTokenIsUnsigned(inst->operands[1].value_type);
+    int compare_unsigned = KrtTokenIsUnsigned(type);
     if (!wide) {
-        emit_scalar_compare_flags(ctx, inst, type, compare_unsigned);
+        emit_scalar_compare_flags(ctx, inst, type);
         emit_byte(ctx, 0x0F);
         emit_byte(ctx, integer_condition(inst->opcode, compare_unsigned));
         emit_byte(ctx, 0xC0);
