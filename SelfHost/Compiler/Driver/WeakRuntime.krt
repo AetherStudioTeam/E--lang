@@ -2,62 +2,164 @@
 // relative offset, kind, addend and public symbolic target. Section positions
 // and per-object symbol indices never participate in the identity.
 class KrtDriverWeakRelocations {
-    public KrtDriverBuffer object;public int64 first;public int32 count;public int32[] order;public bool ok;
+    public KrtDriverBuffer object;
+    public int64 first;
+    public int32 count;
+    public int32[] order;
+    public bool ok;
 }
 
-void KrtDriverAbiDeleteRecord(KrtDriverAbiRecord record){
-    if(record.owned_contract!=null){delete record.owned_contract.data;delete record.owned_contract;}delete record;
-}
-
-bool KrtDriverWeakRuntimeName(int64 name){
-    return KrtDriverStartsWith(name,"_KRTD3$")||KrtDriverStartsWith(name,"_KRTK3$")||KrtDriverStartsWith(name,"_KRTI3$")||KrtDriverStartsWith(name,"_KRTM3$")||KrtDriverStartsWith(name,"_KRTA3$")||
-        KrtDriverStartsWith(name,"_KRTD4$")||KrtDriverStartsWith(name,"_KRTK4$")||KrtDriverStartsWith(name,"_KRTI4$")||KrtDriverStartsWith(name,"_KRTM4$")||KrtDriverStartsWith(name,"_KRTA4$");
-}
-
-int64 KrtDriverWeakOffset(KrtDriverWeakRelocations table,int32 index){return KrtDriverAbiWord(table.object.data,table.first+(int64)table.order[index]*16);}
-
-void KrtDriverWeakSift(KrtDriverWeakRelocations table,int32 first,int32 length){
-    int32 root=first;
-    while(root<length/2){int32 child=root*2+1;if(child+1<length&&KrtDriverWeakOffset(table,child)<KrtDriverWeakOffset(table,child+1)){child++;}
-        if(KrtDriverWeakOffset(table,root)>=KrtDriverWeakOffset(table,child)){return;}
-        int32 temporary=table.order[root];table.order[root]=table.order[child];table.order[child]=temporary;root=child;
+void KrtDriverAbiDeleteRecord(KrtDriverAbiRecord record) {
+    if (record.owned_contract != null) {
+        delete record.owned_contract.data;
+        delete record.owned_contract;
     }
+    delete record;
 }
 
-KrtDriverWeakRelocations KrtDriverWeakRelocationsNew(KrtDriverBuffer object,int64 symbols,int64 symbol_count,int32 text_count,int32 count){
-    KrtDriverWeakRelocations table=new KrtDriverWeakRelocations();table.object=object;table.first=symbols+symbol_count*32+(int64)text_count*16;table.count=count;
-    if(count<0||text_count<0||!KrtDriverAbiRange(table.first,(int64)count*16,object.length)){return table;}
-    table.order=new int32[count];int32 index=0;while(index<count){table.order[index]=index;index++;}
-    index=count/2-1;while(index>=0){KrtDriverWeakSift(table,index,count);index--;}
-    index=count-1;while(index>0){int32 temporary=table.order[0];table.order[0]=table.order[index];table.order[index]=temporary;KrtDriverWeakSift(table,0,index);index--;}
-    index=1;while(index<count){if(KrtDriverWeakOffset(table,index)==KrtDriverWeakOffset(table,index-1)){return table;}index++;}
-    table.ok=true;return table;
+bool KrtDriverWeakRuntimeName(int64 name) {
+    return KrtDriverStartsWith(name, "_KRTD3$") || KrtDriverStartsWith(name, "_KRTK3$") ||
+        KrtDriverStartsWith(name, "_KRTI3$") || KrtDriverStartsWith(name, "_KRTM3$") ||
+        KrtDriverStartsWith(name, "_KRTA3$") || KrtDriverStartsWith(name, "_KRTD4$") ||
+        KrtDriverStartsWith(name, "_KRTK4$") || KrtDriverStartsWith(name, "_KRTI4$") ||
+        KrtDriverStartsWith(name, "_KRTM4$") || KrtDriverStartsWith(name, "_KRTA4$");
 }
 
-int32 KrtDriverWeakStart(KrtDriverWeakRelocations table,int64 offset){
-    int32 first=0;int32 last=table.count;
-    while(first<last){int32 middle=first+(last-first)/2;if(KrtDriverWeakOffset(table,middle)<offset){first=middle+1;}else{last=middle;}}return first;
+int64 KrtDriverWeakOffset(KrtDriverWeakRelocations table, int32 index) {
+    return KrtDriverAbiWord(table.object.data, table.first + (int64)table.order[index] * 16);
 }
 
-bool KrtDriverAbiReadWeakRuntime(int64 path,KrtDriverAbiState state,KrtDriverBuffer object,int64 symbols,int64 strings,int64 string_length,int64 symbol_count,int64 index,int64 rodata_start,int64 rodata_length,KrtDriverWeakRelocations table){
-    int64 symbol=symbols+index*32;int64 offset=KrtDriverAbiWord(object.data,symbol+4);int64 size=KrtDriverAbiWord(object.data,symbol+8);
-    if(KrtDriverAbiWord(object.data,symbol+12)!=2||KrtDriverAbiWord(object.data,symbol+20)!=2||!KrtDriverAbiRange(offset,size,rodata_length)){
-        return KrtDriverAbiFailure("E_ABI_LAYOUT",path,"runtime descriptor must be bounded read-only data");
-    }
-    KrtAbiBytes exact=KrtAbiNew();KrtAbiWord(exact,2);KrtAbiLong(exact,(uint64)size);
-    unsafe(using krt.mem;){byte* bytes=(byte*)(object.data+rodata_start+offset);int64 position=0;while(position<size){KrtAbiByte(exact,bytes[position]);position++;}}
-    int32 first=KrtDriverWeakStart(table,offset);int32 last=KrtDriverWeakStart(table,offset+size);KrtAbiWord(exact,last-first);
-    while(first<last){
-        int64 relocation=table.first+(int64)table.order[first]*16;int64 relative=KrtDriverAbiWord(object.data,relocation)-offset;
-        int64 target=KrtDriverAbiWord(object.data,relocation+4);int64 kind=KrtDriverAbiWord(object.data,relocation+8);int64 addend=KrtDriverAbiWord(object.data,relocation+12);
-        int64 name=target<symbol_count?KrtDriverAbiSymbolName(object,symbols,strings,string_length,target):0;
-        if(target>=symbol_count||name==0||KrtDriverAbiWord(object.data,symbols+target*32+16)==0||!KrtDriverAbiRange(relative,kind==1?8:4,size)){
-            delete exact.data;delete exact;return KrtDriverAbiFailure("E_ABI_LAYOUT",path,"runtime descriptor relocation must have a complete public target");
+void KrtDriverWeakSift(KrtDriverWeakRelocations table, int32 first, int32 length) {
+    int32 root = first;
+    while (root < length / 2) {
+        int32 child = root * 2 + 1;
+        if (child + 1 < length && KrtDriverWeakOffset(table, child) < KrtDriverWeakOffset(table, child + 1)) {
+            child++;
         }
-        KrtAbiLong(exact,(uint64)relative);KrtAbiWord(exact,(int32)kind);KrtAbiWord(exact,(int32)addend);KrtDebugText(exact,name);first++;
+        if (KrtDriverWeakOffset(table, root) >= KrtDriverWeakOffset(table, child)) {
+            return;
+        }
+        int32 temporary = table.order[root];
+        table.order[root] = table.order[child];
+        table.order[child] = temporary;
+        root = child;
     }
-    if(!exact.ok){delete exact.data;delete exact;return KrtDriverAbiFailure("E_ABI_LAYOUT",path,"runtime descriptor identity exceeds the signed 32-bit format");}
-    KrtDriverAbiRecord record=new KrtDriverAbiRecord();record.path=path;record.name=KrtDriverAbiSymbolName(object,symbols,strings,string_length,index);
-    record.nominal=record.name;record.nominal_length=KrtDriverStringLength(record.name);record.contract=(int64)exact.data;record.contract_length=exact.count;
-    record.owned_contract=exact;record.kind=3;record.defined=true;record.weak=true;return KrtDriverAbiInsert(state,record);
+}
+
+KrtDriverWeakRelocations KrtDriverWeakRelocationsNew(KrtDriverBuffer object, int64 symbols, int64 symbol_count,
+    int32 text_count, int32 count) {
+    KrtDriverWeakRelocations table = new KrtDriverWeakRelocations();
+    table.object = object;
+    table.first = symbols + symbol_count * 32 + (int64)text_count * 16;
+    table.count = count;
+    if (count < 0 || text_count < 0 || !KrtDriverAbiRange(table.first, (int64)count * 16, object.length)) {
+        return table;
+    }
+    table.order = new int32[count];
+    int32 index = 0;
+    while (index < count) {
+        table.order[index] = index;
+        index++;
+    }
+    index = count / 2 - 1;
+    while (index >= 0) {
+        KrtDriverWeakSift(table, index, count);
+        index--;
+    }
+    index = count - 1;
+    while (index > 0) {
+        int32 temporary = table.order[0];
+        table.order[0] = table.order[index];
+        table.order[index] = temporary;
+        KrtDriverWeakSift(table, 0, index);
+        index--;
+    }
+    index = 1;
+    while (index < count) {
+        if (KrtDriverWeakOffset(table, index) == KrtDriverWeakOffset(table, index - 1)) {
+            return table;
+        }
+        index++;
+    }
+    table.ok = true;
+    return table;
+}
+
+int32 KrtDriverWeakStart(KrtDriverWeakRelocations table, int64 offset) {
+    int32 first = 0;
+    int32 last = table.count;
+    while (first < last) {
+        int32 middle = first + (last - first) / 2;
+        if (KrtDriverWeakOffset(table, middle) < offset) {
+            first = middle + 1;
+        } else {
+            last = middle;
+        }
+    }
+    return first;
+}
+
+bool KrtDriverAbiReadWeakRuntime(int64 path, KrtDriverAbiState state, KrtDriverBuffer object, int64 symbols,
+    int64 strings, int64 string_length, int64 symbol_count, int64 index, int64 rodata_start, int64 rodata_length,
+    KrtDriverWeakRelocations table) {
+    int64 symbol = symbols + index * 32;
+    int64 offset = KrtDriverAbiWord(object.data, symbol + 4);
+    int64 size = KrtDriverAbiWord(object.data, symbol + 8);
+    if (KrtDriverAbiWord(object.data, symbol + 12) != 2 || KrtDriverAbiWord(object.data, symbol + 20) != 2 ||
+        !KrtDriverAbiRange(offset, size, rodata_length)) {
+        return KrtDriverAbiFailure("E_ABI_LAYOUT", path, "runtime descriptor must be bounded read-only data");
+    }
+    KrtAbiBytes exact = KrtAbiNew();
+    KrtAbiWord(exact, 2);
+    KrtAbiLong(exact, (uint64)size);
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)(object.data + rodata_start + offset);
+        int64 position = 0;
+        while (position < size) {
+            KrtAbiByte(exact, bytes[position]);
+            position++;
+        }
+    }
+    int32 first = KrtDriverWeakStart(table, offset);
+    int32 last = KrtDriverWeakStart(table, offset + size);
+    KrtAbiWord(exact, last - first);
+    while (first < last) {
+        int64 relocation = table.first + (int64)table.order[first] * 16;
+        int64 relative = KrtDriverAbiWord(object.data, relocation) - offset;
+        int64 target = KrtDriverAbiWord(object.data, relocation + 4);
+        int64 kind = KrtDriverAbiWord(object.data, relocation + 8);
+        int64 addend = KrtDriverAbiWord(object.data, relocation + 12);
+        int64 name = target < symbol_count ? KrtDriverAbiSymbolName(object, symbols, strings, string_length, target) :
+            0;
+        if (target >= symbol_count || name == 0 || KrtDriverAbiWord(object.data, symbols + target * 32 + 16) == 0 ||
+            !KrtDriverAbiRange(relative, kind == 1 ? 8 : 4, size)) {
+            delete exact.data;
+            delete exact;
+            return KrtDriverAbiFailure("E_ABI_LAYOUT", path,
+                "runtime descriptor relocation must have a complete public target");
+        }
+        KrtAbiLong(exact, (uint64)relative);
+        KrtAbiWord(exact, (int32)kind);
+        KrtAbiWord(exact, (int32)addend);
+        KrtDebugText(exact, name);
+        first++;
+    }
+    if (!exact.ok) {
+        delete exact.data;
+        delete exact;
+        return KrtDriverAbiFailure("E_ABI_LAYOUT", path,
+            "runtime descriptor identity exceeds the signed 32-bit format");
+    }
+    KrtDriverAbiRecord record = new KrtDriverAbiRecord();
+    record.path = path;
+    record.name = KrtDriverAbiSymbolName(object, symbols, strings, string_length, index);
+    record.nominal = record.name;
+    record.nominal_length = KrtDriverStringLength(record.name);
+    record.contract = (int64)exact.data;
+    record.contract_length = exact.count;
+    record.owned_contract = exact;
+    record.kind = 3;
+    record.defined = true;
+    record.weak = true;
+    return KrtDriverAbiInsert(state, record);
 }

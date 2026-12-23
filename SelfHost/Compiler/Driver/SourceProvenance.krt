@@ -8,90 +8,232 @@ class KrtSourceProvenance {
 }
 
 class KrtSourceLineMap {
-    public int64 data;public int64 length;public int32[] offsets;public int32 count;
+    public int64 data;
+    public int64 length;
+    public int32[] offsets;
+    public int32 count;
 }
 
-KrtSourceLineMap KrtSourceLineMapNew(int64 data,int64 length){
-    KrtSourceLineMap map=new KrtSourceLineMap();map.data=data;map.length=length;map.count=1;
-    unsafe(using krt.mem;){byte* bytes=(byte*)data;int64 position=0;while(position<length){if(bytes[position++]==10){map.count=map.count+1;}}
-        map.offsets=new int32[map.count];position=0;int32 index=1;while(position<length){if(bytes[position++]==10){map.offsets[index++]=(int32)position;}}
-    }return map;
+KrtSourceLineMap KrtSourceLineMapNew(int64 data, int64 length) {
+    KrtSourceLineMap map = new KrtSourceLineMap();
+    map.data = data;
+    map.length = length;
+    map.count = 1;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)data;
+        int64 position = 0;
+        while (position < length) {
+            if (bytes[position++] == 10) {
+                map.count = map.count + 1;
+            }
+        }
+        map.offsets = new int32[map.count];
+        position = 0;
+        int32 index = 1;
+        while (position < length) {
+            if (bytes[position++] == 10) {
+                map.offsets[index++] = (int32)position;
+            }
+        }
+    }
+    return map;
 }
 
-void KrtSourceLineMapPosition(KrtSourceLineMap map,int64 position,ref int32 line,ref int32 column){
-    if(position<0){position=0;}if(position>map.length){position=map.length;}
-    int32 first=0;int32 last=map.count;
-    while(first+1<last){int32 middle=first+(last-first)/2;if(map.offsets[middle]<=position){first=middle;}else{last=middle;}}
-    line=first+1;column=1;int64 cursor=map.offsets[first];
-    unsafe(using krt.mem;){byte* bytes=(byte*)map.data;while(cursor<position){if(bytes[cursor]<128||bytes[cursor]>=192){column++;}cursor++;}}
+void KrtSourceLineMapPosition(KrtSourceLineMap map, int64 position, ref int32 line, ref int32 column) {
+    if (position < 0) {
+        position = 0;
+    }
+    if (position > map.length) {
+        position = map.length;
+    }
+    int32 first = 0;
+    int32 last = map.count;
+    while (first + 1 < last) {
+        int32 middle = first + (last - first) / 2;
+        if (map.offsets[middle] <= position) {
+            first = middle;
+        } else {
+            last = middle;
+        }
+    }
+    line = first + 1;
+    column = 1;
+    int64 cursor = map.offsets[first];
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)map.data;
+        while (cursor < position) {
+            if (bytes[cursor] < 128 || bytes[cursor] >= 192) {
+                column++;
+            }
+            cursor++;
+        }
+    }
 }
 
-void KrtSourcesOriginalLocation(KrtSourceFile file,int64 local,ref int32 line,ref int32 column){
-    if(file.lines==null){file.lines=KrtSourceLineMapNew(file.original,file.length);}
-    KrtSourceLineMapPosition(file.lines,local,ref line,ref column);KrtSourceProvenance segment=file.provenance;
-    while(segment!=null){if(local>=segment.transformed_start&&local<segment.transformed_start+segment.length&&segment.original_line>0){
-        int32 anchor_line=0;int32 anchor_column=0;KrtSourceLineMapPosition(file.lines,segment.transformed_start,ref anchor_line,ref anchor_column);
-        if(line==anchor_line){column=segment.original_column+column-anchor_column;}line=segment.original_line+line-anchor_line;return;
-    }segment=segment.next;}
+void KrtSourcesOriginalLocation(KrtSourceFile file, int64 local, ref int32 line, ref int32 column) {
+    if (file.lines == null) {
+        file.lines = KrtSourceLineMapNew(file.original, file.length);
+    }
+    KrtSourceLineMapPosition(file.lines, local, ref line, ref column);
+    KrtSourceProvenance segment = file.provenance;
+    while (segment != null) {
+        if (local >= segment.transformed_start && local < segment.transformed_start + segment.length &&
+            segment.original_line > 0) {
+            int32 anchor_line = 0;
+            int32 anchor_column = 0;
+            KrtSourceLineMapPosition(file.lines, segment.transformed_start, ref anchor_line, ref anchor_column);
+            if (line == anchor_line) {
+                column = segment.original_column + column - anchor_column;
+            }
+            line = segment.original_line + line - anchor_line;
+            return;
+        }
+        segment = segment.next;
+    }
 }
 
-KrtSourceFile KrtSourcesOriginFile(int64 position){
-    if(KrtDriverActiveBundle==null){return null;}KrtSourceFile file=KrtDriverActiveBundle.files;
-    while(file!=null){if(position>=file.start&&position<file.start+file.length){return file;}file=file.order_next;}return null;
+KrtSourceFile KrtSourcesOriginFile(int64 position) {
+    if (KrtDriverActiveBundle == null) {
+        return null;
+    }
+    KrtSourceFile file = KrtDriverActiveBundle.files;
+    while (file != null) {
+        if (position >= file.start && position < file.start + file.length) {
+            return file;
+        }
+        file = file.order_next;
+    }
+    return null;
 }
 
-int64 KrtSourcesOriginalPosition(int64 position){
-    KrtSourceFile file=KrtSourcesOriginFile(position);if(file==null){return position;}int64 local=position-file.start;
-    KrtSourceProvenance segment=file.provenance;
-    while(segment!=null){if(local>=segment.transformed_start&&local<segment.transformed_start+segment.length){return segment.original_start+local-segment.transformed_start;}segment=segment.next;}
+int64 KrtSourcesOriginalPosition(int64 position) {
+    KrtSourceFile file = KrtSourcesOriginFile(position);
+    if (file == null) {
+        return position;
+    }
+    int64 local = position - file.start;
+    KrtSourceProvenance segment = file.provenance;
+    while (segment != null) {
+        if (local >= segment.transformed_start && local < segment.transformed_start + segment.length) {
+            return segment.original_start + local - segment.transformed_start;
+        }
+        segment = segment.next;
+    }
     return local;
 }
 
-bool KrtSourcesReadProvenance(KrtSourceBundle bundle,int64 object_path,KrtDriverBuffer object,int64 symbols,int64 strings,int64 strings_length,int64 count,int64 text,int64 rodata){
-    int64 index=0;int64 metadata=0;int64 size=0;
-    while(index<count){int64 name=KrtDriverAbiSymbolName(object,symbols,strings,strings_length,index);
-        if(KrtDriverStringEqual(name,(int64)"_KRT_SOURCE3_PROVENANCE")){
-            int64 symbol=symbols+index*32;int64 offset=KrtDriverAbiWord(object.data,symbol+4);size=KrtDriverAbiWord(object.data,symbol+8);
-            if(metadata!=0||KrtDriverAbiWord(object.data,symbol+12)!=2||KrtDriverAbiWord(object.data,symbol+16)!=0||
-                !KrtDriverAbiRange(offset,size,rodata)){return KrtModulesFailure(object_path,"invalid source provenance symbol");}
-            metadata=object.data+64+text+offset;
-        }index++;
-    }
-    if(metadata==0){return true;}
-    if(size<16){return KrtModulesFailure(object_path,"truncated source provenance header");}
-    int32 protocol=(int32)KrtDriverAbiWord(metadata,4);
-    if(KrtDriverAbiWord(metadata,0)!=0x33565250||(protocol!=3&&protocol!=4)||KrtDriverAbiWord(metadata,12)!=size){return KrtModulesFailure(object_path,"invalid source provenance header");}
-    int64 files=KrtDriverAbiWord(metadata,8);int64 cursor=16;index=0;
-    while(index<files){
-        if(!KrtDriverAbiRange(cursor,8,size)){return KrtModulesFailure(object_path,"truncated source provenance record");}
-        int64 path_length=KrtDriverAbiWord(metadata,cursor);int64 segments=KrtDriverAbiWord(metadata,cursor+4);cursor+=8;
-        int32 span_size=protocol==4?20:12;
-        if(!KrtDriverAbiRange(cursor,path_length+segments*span_size,size)){return KrtModulesFailure(object_path,"source provenance exceeds object bounds");}
-        int64 path=KrtModulesCopy(metadata+cursor,path_length);cursor+=path_length;
-        if(KrtDriverStringLength(path)!=path_length){return KrtModulesFailure(object_path,"source provenance path contains a zero byte");}
-        KrtSourceFile file=KrtSourcesFindFile(bundle,path);
-        bool owned_context=file!=null&&file.context_order>0&&!file.imported_metadata&&KrtDriverProjectContext!=0&&KrtDriverStringEqual(object_path,KrtDriverProjectContext);
-        if(file==null||(!file.imported_metadata&&!owned_context)){return KrtModulesFailure(object_path,"source provenance has no matching declaration interface");}
-        int64 projected_length=owned_context?file.context_length:file.length;
-        KrtSourceProvenance head=null;KrtSourceProvenance tail=null;int64 segment_index=0;int64 previous_end=0;
-        while(segment_index<segments){KrtSourceProvenance segment=new KrtSourceProvenance();segment.transformed_start=KrtDriverAbiWord(metadata,cursor);
-            segment.original_start=KrtDriverAbiWord(metadata,cursor+4);segment.length=KrtDriverAbiWord(metadata,cursor+8);
-            if(protocol==4){segment.original_line=(int32)KrtDriverAbiWord(metadata,cursor+12);segment.original_column=(int32)KrtDriverAbiWord(metadata,cursor+16);
-                if(segment.original_line<=0||segment.original_column<=0){return KrtModulesFailure(object_path,"invalid source provenance location");}}
-            cursor+=span_size;
-            if(segment.length<=0||segment.transformed_start<previous_end||segment.transformed_start>projected_length-segment.length||
-                segment.original_start>2147483646-segment.length||(owned_context&&segment.original_start>file.length-segment.length)){
-                return KrtModulesFailure(object_path,"invalid source provenance span");
+bool KrtSourcesReadProvenance(KrtSourceBundle bundle, int64 object_path, KrtDriverBuffer object, int64 symbols,
+    int64 strings, int64 strings_length, int64 count, int64 text, int64 rodata) {
+    int64 index = 0;
+    int64 metadata = 0;
+    int64 size = 0;
+    while (index < count) {
+        int64 name = KrtDriverAbiSymbolName(object, symbols, strings, strings_length, index);
+        if (KrtDriverStringEqual(name, (int64)"_KRT_SOURCE3_PROVENANCE")) {
+            int64 symbol = symbols + index * 32;
+            int64 offset = KrtDriverAbiWord(object.data, symbol + 4);
+            size = KrtDriverAbiWord(object.data, symbol + 8);
+            if (metadata != 0 || KrtDriverAbiWord(object.data, symbol + 12) != 2 ||
+                KrtDriverAbiWord(object.data, symbol + 16) != 0 || !KrtDriverAbiRange(offset, size, rodata)) {
+                return KrtModulesFailure(object_path, "invalid source provenance symbol");
             }
-            previous_end=segment.transformed_start+segment.length;
-            if(tail==null){head=segment;}else{tail.next=segment;}tail=segment;segment_index++;
+            metadata = object.data + 64 + text + offset;
+        }
+        index++;
+    }
+    if (metadata == 0) {
+        return true;
+    }
+    if (size < 16) {
+        return KrtModulesFailure(object_path, "truncated source provenance header");
+    }
+    int32 protocol = (int32)KrtDriverAbiWord(metadata, 4);
+    if (KrtDriverAbiWord(metadata, 0) != 0x33565250 || (protocol != 3 && protocol != 4) ||
+        KrtDriverAbiWord(metadata, 12) != size) {
+        return KrtModulesFailure(object_path, "invalid source provenance header");
+    }
+    int64 files = KrtDriverAbiWord(metadata, 8);
+    int64 cursor = 16;
+    index = 0;
+    while (index < files) {
+        if (!KrtDriverAbiRange(cursor, 8, size)) {
+            return KrtModulesFailure(object_path, "truncated source provenance record");
+        }
+        int64 path_length = KrtDriverAbiWord(metadata, cursor);
+        int64 segments = KrtDriverAbiWord(metadata, cursor + 4);
+        cursor += 8;
+        int32 span_size = protocol == 4 ? 20 : 12;
+        if (!KrtDriverAbiRange(cursor, path_length + segments * span_size, size)) {
+            return KrtModulesFailure(object_path, "source provenance exceeds object bounds");
+        }
+        int64 path = KrtModulesCopy(metadata + cursor, path_length);
+        cursor += path_length;
+        if (KrtDriverStringLength(path) != path_length) {
+            return KrtModulesFailure(object_path, "source provenance path contains a zero byte");
+        }
+        KrtSourceFile file = KrtSourcesFindFile(bundle, path);
+        bool owned_context = file != null && file.context_order > 0 && !file.imported_metadata &&
+            KrtDriverProjectContext != 0 && KrtDriverStringEqual(object_path, KrtDriverProjectContext);
+        if (file == null || (!file.imported_metadata && !owned_context)) {
+            return KrtModulesFailure(object_path, "source provenance has no matching declaration interface");
+        }
+        int64 projected_length = owned_context ? file.context_length : file.length;
+        KrtSourceProvenance head = null;
+        KrtSourceProvenance tail = null;
+        int64 segment_index = 0;
+        int64 previous_end = 0;
+        while (segment_index < segments) {
+            KrtSourceProvenance segment = new KrtSourceProvenance();
+            segment.transformed_start = KrtDriverAbiWord(metadata, cursor);
+            segment.original_start = KrtDriverAbiWord(metadata, cursor + 4);
+            segment.length = KrtDriverAbiWord(metadata, cursor + 8);
+            if (protocol == 4) {
+                segment.original_line = (int32)KrtDriverAbiWord(metadata, cursor + 12);
+                segment.original_column = (int32)KrtDriverAbiWord(metadata, cursor + 16);
+                if (segment.original_line <= 0 || segment.original_column <= 0) {
+                    return KrtModulesFailure(object_path, "invalid source provenance location");
+                }
+            }
+            cursor += span_size;
+            if (segment.length <= 0 || segment.transformed_start < previous_end || segment.transformed_start >
+                projected_length - segment.length || segment.original_start > 2147483646 - segment.length ||
+                (owned_context && segment.original_start > file.length - segment.length)) {
+                return KrtModulesFailure(object_path, "invalid source provenance span");
+            }
+            previous_end = segment.transformed_start + segment.length;
+            if (tail == null) {
+                head = segment;
+            } else {
+                tail.next = segment;
+            }
+            tail = segment;
+            segment_index++;
         }
         // The owned unit uses its original source bytes. The interface's
         // shortened prototype spans describe only its imported consumers.
-        if(owned_context){index++;continue;}
-        if(file.provenance!=null){KrtSourceProvenance previous=file.provenance;KrtSourceProvenance current=head;
-            while(previous!=null&&current!=null){if(previous.transformed_start!=current.transformed_start||previous.original_start!=current.original_start||previous.length!=current.length||previous.original_line!=current.original_line||previous.original_column!=current.original_column){return KrtModulesFailure(object_path,"repeated source provenance mappings disagree");}previous=previous.next;current=current.next;}
-            if(previous!=null||current!=null){return KrtModulesFailure(object_path,"repeated source provenance mappings disagree");}
-        }else{file.provenance=head;}index++;
-    }return cursor==size||KrtModulesFailure(object_path,"trailing source provenance bytes");
+        if (owned_context) {
+            index++;
+            continue;
+        }
+        if (file.provenance != null) {
+            KrtSourceProvenance previous = file.provenance;
+            KrtSourceProvenance current = head;
+            while (previous != null && current != null) {
+                if (previous.transformed_start != current.transformed_start || previous.original_start !=
+                    current.original_start || previous.length != current.length || previous.original_line !=
+                    current.original_line || previous.original_column != current.original_column) {
+                    return KrtModulesFailure(object_path, "repeated source provenance mappings disagree");
+                }
+                previous = previous.next;
+                current = current.next;
+            }
+            if (previous != null || current != null) {
+                return KrtModulesFailure(object_path, "repeated source provenance mappings disagree");
+            }
+        } else {
+            file.provenance = head;
+        }
+        index++;
+    }
+    return cursor == size || KrtModulesFailure(object_path, "trailing source provenance bytes");
 }

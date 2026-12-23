@@ -9,40 +9,81 @@ class KrtSourceIdentityMount {
 
 static KrtSourceIdentityMount KrtSourceIdentityMounts;
 
-bool KrtSourcesRegisterIdentity(int64 physical,int64 identity){
-    physical=KrtDriverAbsolutePath(physical);
-    int64 length=KrtDriverStringLength(physical);int64 identity_length=KrtDriverStringLength(identity);
-    if(physical==0||length==0||identity_length==0||identity_length>4096||
-       KrtSourcesUtf8Error(identity,identity_length)>=0){KrtDriverError("E_SOURCE_IDENTITY","invalid source identity prefix");return false;}
-    KrtSourceIdentityMount item=KrtSourceIdentityMounts;
-    while(item!=null){if(KrtDriverStringEqual(item.physical,physical)){
-        if(KrtDriverStringEqual(item.identity,identity)){return true;}
-        KrtDriverError("E_SOURCE_IDENTITY","one physical source prefix has conflicting identities");return false;
-    }item=item.next;}
-    item=new KrtSourceIdentityMount();item.physical=physical;item.identity=identity;item.length=length;
-    item.next=KrtSourceIdentityMounts;KrtSourceIdentityMounts=item;return true;
+bool KrtSourcesRegisterIdentity(int64 physical, int64 identity) {
+    physical = KrtDriverAbsolutePath(physical);
+    int64 length = KrtDriverStringLength(physical);
+    int64 identity_length = KrtDriverStringLength(identity);
+    if (physical == 0 || length == 0 || identity_length == 0 || identity_length > 4096 ||
+        KrtSourcesUtf8Error(identity, identity_length) >= 0) {
+        KrtDriverError("E_SOURCE_IDENTITY", "invalid source identity prefix");
+        return false;
+    }
+    KrtSourceIdentityMount item = KrtSourceIdentityMounts;
+    while (item != null) {
+        if (KrtDriverStringEqual(item.physical, physical)) {
+            if (KrtDriverStringEqual(item.identity, identity)) {
+                return true;
+            }
+            KrtDriverError("E_SOURCE_IDENTITY", "one physical source prefix has conflicting identities");
+            return false;
+        }
+        item = item.next;
+    }
+    item = new KrtSourceIdentityMount();
+    item.physical = physical;
+    item.identity = identity;
+    item.length = length;
+    item.next = KrtSourceIdentityMounts;
+    KrtSourceIdentityMounts = item;
+    return true;
 }
 
-int64 KrtSourcesIdentity(int64 path){
-    int64 length=KrtDriverStringLength(path);KrtSourceIdentityMount selected=null;KrtSourceIdentityMount item=KrtSourceIdentityMounts;
-    unsafe(using krt.mem;){byte* source=(byte*)path;
-        while(item!=null){if(item.length<=length&&(selected==null||item.length>selected.length)){
-            byte* prefix=(byte*)item.physical;int64 index=0;
-            while(index<item.length&&source[index]==prefix[index]){index++;}
-            if(index==item.length&&(index==length||source[index]==47||source[index]==92||prefix[index-1]==47||prefix[index-1]==92)){selected=item;}
-        }item=item.next;}
-        if(selected==null){return path;}
-        int64 offset=selected.length;if(offset<length&&(source[offset]==47||source[offset]==92)){offset++;}
-        if(offset==length){return selected.identity;}
-        return KrtDriverConcat(KrtDriverConcat(selected.identity,(int64)"/"),path+offset);
+int64 KrtSourcesIdentity(int64 path) {
+    int64 length = KrtDriverStringLength(path);
+    KrtSourceIdentityMount selected = null;
+    KrtSourceIdentityMount item = KrtSourceIdentityMounts;
+    unsafe(using krt.mem;) {
+        byte* source = (byte*)path;
+        while (item != null) {
+            if (item.length <= length && (selected == null || item.length > selected.length)) {
+                byte* prefix = (byte*)item.physical;
+                int64 index = 0;
+                while (index < item.length && source[index] == prefix[index]) {
+                    index++;
+                }
+                if (index == item.length &&
+                    (index == length || source[index] == 47 || source[index] == 92 || prefix[index - 1] == 47 ||
+                    prefix[index - 1] == 92)) {
+                    selected = item;
+                }
+            }
+            item = item.next;
+        }
+        if (selected == null) {
+            return path;
+        }
+        int64 offset = selected.length;
+        if (offset < length && (source[offset] == 47 || source[offset] == 92)) {
+            offset++;
+        }
+        if (offset == length) {
+            return selected.identity;
+        }
+        return KrtDriverConcat(KrtDriverConcat(selected.identity, (int64)"/"), path + offset);
     }
 }
 
-int64 KrtSourcesIdentityPath(KrtSourceFile file){return file.identity_path!=0?file.identity_path:file.path;}
+int64 KrtSourcesIdentityPath(KrtSourceFile file) {
+    return file.identity_path != 0 ? file.identity_path : file.path;
+}
 
-KrtDriverPath KrtSourcesIdentityArguments(KrtDriverPath arguments){
-    KrtSourceIdentityMount item=KrtSourceIdentityMounts;
-    while(item!=null){arguments=KrtDriverAppend(arguments,(int64)"--source-prefix-map");
-        arguments=KrtDriverAppend(arguments,item.physical);arguments=KrtDriverAppend(arguments,item.identity);item=item.next;}
+KrtDriverPath KrtSourcesIdentityArguments(KrtDriverPath arguments) {
+    KrtSourceIdentityMount item = KrtSourceIdentityMounts;
+    while (item != null) {
+        arguments = KrtDriverAppend(arguments, (int64)"--source-prefix-map");
+        arguments = KrtDriverAppend(arguments, item.physical);
+        arguments = KrtDriverAppend(arguments, item.identity);
+        item = item.next;
+    }
     return arguments;
 }

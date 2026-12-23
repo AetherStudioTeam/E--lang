@@ -24,225 +24,495 @@ class KrtProjectManifest {
 }
 
 int32 KrtProjectPathCompare(int64 first, int64 second) {
-    unsafe(using krt.mem;) { byte* a = (byte*)first; byte* b = (byte*)second; int64 i = 0;
-        while (a[i] == b[i]) { if (a[i] == 0) { return 0; } i++; }
+    unsafe(using krt.mem;) {
+        byte* a = (byte*)first;
+        byte* b = (byte*)second;
+        int64 i = 0;
+        while (a[i] == b[i]) {
+            if (a[i] == 0) {
+                return 0;
+            }
+            i++;
+        }
         return a[i] < b[i] ? -1 : 1;
     }
 }
 
 KrtDriverPath KrtProjectSortedPath(KrtDriverPath head, int64 path) {
-    KrtDriverPath previous = null; KrtDriverPath current = head;
-    while (current != null && KrtProjectPathCompare(current.value,path) < 0) { previous = current; current = current.next; }
-    if (current != null && KrtDriverStringEqual(current.value,path)) { return head; }
-    KrtDriverPath item = new KrtDriverPath(); item.value = path; item.next = current;
-    if (previous == null) { return item; } previous.next = item; return head;
+    KrtDriverPath previous = null;
+    KrtDriverPath current = head;
+    while (current != null && KrtProjectPathCompare(current.value, path) < 0) {
+        previous = current;
+        current = current.next;
+    }
+    if (current != null && KrtDriverStringEqual(current.value, path)) {
+        return head;
+    }
+    KrtDriverPath item = new KrtDriverPath();
+    item.value = path;
+    item.next = current;
+    if (previous == null) {
+        return item;
+    }
+    previous.next = item;
+    return head;
 }
 
 bool KrtProjectPublish(int64 source, int64 target, bool executable) {
-    return KrtDriverMakeDirectories(KrtDriverDirectory(target)) && KrtDriverPublish(source,target,executable);
+    return KrtDriverMakeDirectories(KrtDriverDirectory(target)) && KrtDriverPublish(source, target, executable);
 }
 
 uint64 KrtProjectHashBytes(uint64 hash, int64 data, int64 length) {
-    unsafe(using krt.mem;) { byte* bytes = (byte*)data; int64 i = 0;
-        while (i < length) { hash = (hash ^ (uint64)bytes[i])*1099511628211; i++; }
-    } return hash;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)data;
+        int64 i = 0;
+        while (i < length) {
+            hash = (hash ^ (uint64)bytes[i]) * 1099511628211;
+            i++;
+        }
+    }
+    return hash;
 }
 
 uint64 KrtProjectHashString(uint64 hash, int64 value) {
-    hash = KrtProjectHashBytes(hash,value,KrtDriverStringLength(value)); return (hash ^ 255)*1099511628211;
+    hash = KrtProjectHashBytes(hash, value, KrtDriverStringLength(value));
+    return (hash ^ 255) * 1099511628211;
 }
 
 uint64 KrtProjectFileHash(int64 path) {
-    if (!KrtDriverFileExists(path)) { return 0; }
-    int64 descriptor = __KrtHostOpen(path,0,0); if (descriptor < 0) { return 0; }
-    int64 data = KrtDriverAlloc(8192); if (data == 0) { __KrtHostClose(descriptor); return 0; }
+    if (!KrtDriverFileExists(path)) {
+        return 0;
+    }
+    int64 descriptor = __KrtHostOpen(path, 0, 0);
+    if (descriptor < 0) {
+        return 0;
+    }
+    int64 data = KrtDriverAlloc(8192);
+    if (data == 0) {
+        __KrtHostClose(descriptor);
+        return 0;
+    }
     uint64 hash = 14695981039346656037;
     while (true) {
-        int64 count = __KrtHostRead(descriptor,data,8192);
-        if (count == -4) { continue; }
-        if (count < 0) { __KrtHostClose(descriptor); return 0; }
-        if (count == 0) { break; } hash = KrtProjectHashBytes(hash,data,count);
+        int64 count = __KrtHostRead(descriptor, data, 8192);
+        if (count == -4) {
+            continue;
+        }
+        if (count < 0) {
+            __KrtHostClose(descriptor);
+            return 0;
+        }
+        if (count == 0) {
+            break;
+        }
+        hash = KrtProjectHashBytes(hash, data, count);
     }
-    __KrtHostClose(descriptor); return hash;
+    __KrtHostClose(descriptor);
+    return hash;
 }
 
 int64 KrtProjectHex(uint64 value) {
     int64 result = KrtDriverAlloc(17);
-    unsafe(using krt.mem;) { byte* bytes = (byte*)result; byte* digits = (byte*)(int64)"0123456789abcdef"; int64 index = 16;
-        bytes[index] = 0; while (index > 0) { index--; bytes[index] = digits[value % 16]; value = value/16; }
-    } return result;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)result;
+        byte* digits = (byte*)(int64)"0123456789abcdef";
+        int64 index = 16;
+        bytes[index] = 0;
+        while (index > 0) {
+            index--;
+            bytes[index] = digits[value % 16];
+            value = value / 16;
+        }
+    }
+    return result;
 }
 
 int64 KrtProjectName(int64 path) {
-    int64 length = KrtDriverStringLength(path); int64 index = length;
-    unsafe(using krt.mem;) { byte* bytes = (byte*)path; while (index > 0 && bytes[index-1] != 47) { index--; } }
-    return KrtDriverCopyString(path+index,length-index);
+    int64 length = KrtDriverStringLength(path);
+    int64 index = length;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)path;
+        while (index > 0 && bytes[index - 1] != 47) {
+            index--;
+        }
+    }
+    return KrtDriverCopyString(path + index, length - index);
 }
 
 bool KrtProjectPatternMatch(int64 pattern, int64 name) {
     // '*' backtracking is linear in common filename patterns. Bracket classes
     // and '?' use byte matching, matching filesystem glob's path semantics.
-    unsafe(using krt.mem;) { byte* p = (byte*)pattern; byte* n = (byte*)name;
-        int64 pi = 0; int64 ni = 0; int64 star = -1; int64 retry = 0;
-        if (n[0] == 46 && p[0] != 46) { return false; }
+    unsafe(using krt.mem;) {
+        byte* p = (byte*)pattern;
+        byte* n = (byte*)name;
+        int64 pi = 0;
+        int64 ni = 0;
+        int64 star = -1;
+        int64 retry = 0;
+        if (n[0] == 46 && p[0] != 46) {
+            return false;
+        }
         while (n[ni] != 0) {
-            if (p[pi] == 42) { star = pi++; retry = ni; continue; }
-            bool matched = p[pi] == 63 || (p[pi] != 0 && p[pi] == n[ni]); int64 next = pi+1;
+            if (p[pi] == 42) {
+                star = pi++;
+                retry = ni;
+                continue;
+            }
+            bool matched = p[pi] == 63 || (p[pi] != 0 && p[pi] == n[ni]);
+            int64 next = pi + 1;
             if (p[pi] == 91) {
-                int64 end = pi+1; while (p[end] != 0 && p[end] != 93) { end++; }
+                int64 end = pi + 1;
+                while (p[end] != 0 && p[end] != 93) {
+                    end++;
+                }
                 if (p[end] == 93) {
-                    int64 cursor = pi+1; bool negate = p[cursor] == 33; if (negate) { cursor++; } bool found = false;
-                    while (cursor < end) { if (cursor+2 < end && p[cursor+1] == 45) {
-                            if (n[ni] >= p[cursor] && n[ni] <= p[cursor+2]) { found = true; } cursor += 3;
-                        } else { if (n[ni] == p[cursor]) { found = true; } cursor++; }
-                    } matched = negate ? !found : found; next = end+1;
+                    int64 cursor = pi + 1;
+                    bool negate = p[cursor] == 33;
+                    if (negate) {
+                        cursor++;
+                    }
+                    bool found = false;
+                    while (cursor < end) {
+                        if (cursor + 2 < end && p[cursor + 1] == 45) {
+                            if (n[ni] >= p[cursor] && n[ni] <= p[cursor + 2]) {
+                                found = true;
+                            }
+                            cursor += 3;
+                        } else {
+                            if (n[ni] == p[cursor]) {
+                                found = true;
+                            }
+                            cursor++;
+                        }
+                    }
+                    matched = negate ? !found : found;
+                    next = end + 1;
                 }
             }
-            if (matched) { pi = next; ni++; }
-            else if (star >= 0) { pi = star+1; retry++; ni = retry; }
-            else { return false; }
-        } while (p[pi] == 42) { pi++; } return p[pi] == 0;
+            if (matched) {
+                pi = next;
+                ni++;
+            } else if (star >= 0) {
+                pi = star + 1;
+                retry++;
+                ni = retry;
+            } else {
+                return false;
+            }
+        }
+        while (p[pi] == 42) {
+            pi++;
+        }
+        return p[pi] == 0;
     }
 }
 
 void KrtProjectGlobWalk(KrtProjectGlob glob, int64 directory, int64 pattern) {
-    if (!glob.ok) { return; }
-    KrtProjectGlobTask pending=null;KrtProjectGlobTask visited=null;KrtProjectGlobQueue(ref pending,directory,pattern);
-    while(pending!=null&&glob.ok){
-    KrtProjectGlobTask task=pending;pending=task.next;directory=KrtDriverAbsolutePath(task.directory);pattern=task.pattern;
-    if(directory==0){KrtDriverError("E_INPUT","cannot resolve source pattern directory");glob.ok=false;break;}
-    KrtProjectGlobTask seen=visited;
-    while(seen!=null&&!(KrtDriverStringEqual(seen.directory,directory)&&KrtDriverStringEqual(seen.pattern,pattern))){seen=seen.next;}
-    if(seen!=null){continue;}task.directory=directory;task.next=visited;visited=task;
-    int64 length = KrtDriverStringLength(pattern); int64 end = 0;
-    unsafe(using krt.mem;) { byte* bytes = (byte*)pattern; while (end < length && bytes[end] != 47) { end++; } }
-    int64 component = KrtDriverCopyString(pattern,end); int64 remainder = 0; if (end < length) { remainder = pattern+end+1; }
-    if (KrtProjectEqual(component,"**")) {
-        if (remainder != 0) { KrtProjectGlobQueue(ref pending,directory,remainder); }
-        KrtDriverPath entries = KrtDriverListEntries(directory);
-        while (entries != null) {
-            int64 name = KrtProjectName(entries.value); bool hidden = false;
-            unsafe(using krt.mem;) { hidden = ((byte*)name)[0] == 46; }
-            if (!hidden) {
-                if (KrtDriverIsDirectory(entries.value)) { KrtProjectGlobQueue(ref pending,entries.value,pattern); }
-                else if (remainder == 0 && KrtDriverFileExists(entries.value)) { glob.paths = KrtProjectSortedPath(glob.paths,entries.value); }
-            } entries = entries.next;
-        }
-    } else {
-        bool magic = false;
-        unsafe(using krt.mem;) { byte* bytes = (byte*)component; int64 i = 0;
-            while (bytes[i] != 0) { if (bytes[i] == 42 || bytes[i] == 63 || bytes[i] == 91) { magic = true; } i++; }
-        }
-        KrtDriverPath entries = null;
-        if (magic) { entries = KrtDriverListEntries(directory); }
-        else { int64 direct = KrtDriverJoinPath(directory,component); if (KrtDriverFileExists(direct) || KrtDriverIsDirectory(direct)) { entries = KrtProjectAppend(null,direct,false); } }
-        while (entries != null) {
-            if (!magic || KrtProjectPatternMatch(component,KrtProjectName(entries.value))) {
-                if (remainder != 0 && KrtDriverIsDirectory(entries.value)) { KrtProjectGlobQueue(ref pending,entries.value,remainder); }
-                else if (remainder == 0 && KrtDriverFileExists(entries.value) && !KrtDriverIsDirectory(entries.value)) { glob.paths = KrtProjectSortedPath(glob.paths,KrtDriverAbsolutePath(entries.value)); }
-            } entries = entries.next;
-        }
+    if (!glob.ok) {
+        return;
     }
+    KrtProjectGlobTask pending = null;
+    KrtProjectGlobTask visited = null;
+    KrtProjectGlobQueue(ref pending, directory, pattern);
+    while (pending != null && glob.ok) {
+        KrtProjectGlobTask task = pending;
+        pending = task.next;
+        directory = KrtDriverAbsolutePath(task.directory);
+        pattern = task.pattern;
+        if (directory == 0) {
+            KrtDriverError("E_INPUT", "cannot resolve source pattern directory");
+            glob.ok = false;
+            break;
+        }
+        KrtProjectGlobTask seen = visited;
+        while (seen != null &&
+            !(KrtDriverStringEqual(seen.directory, directory) && KrtDriverStringEqual(seen.pattern, pattern))) {
+            seen = seen.next;
+        }
+        if (seen != null) {
+            continue;
+        }
+        task.directory = directory;
+        task.next = visited;
+        visited = task;
+        int64 length = KrtDriverStringLength(pattern);
+        int64 end = 0;
+        unsafe(using krt.mem;) {
+            byte* bytes = (byte*)pattern;
+            while (end < length && bytes[end] != 47) {
+                end++;
+            }
+        }
+        int64 component = KrtDriverCopyString(pattern, end);
+        int64 remainder = 0;
+        if (end < length) {
+            remainder = pattern + end + 1;
+        }
+        if (KrtProjectEqual(component, "**")) {
+            if (remainder != 0) {
+                KrtProjectGlobQueue(ref pending, directory, remainder);
+            }
+            KrtDriverPath entries = KrtDriverListEntries(directory);
+            while (entries != null) {
+                int64 name = KrtProjectName(entries.value);
+                bool hidden = false;
+                unsafe(using krt.mem;) {
+                    hidden = ((byte*)name)[0] == 46;
+                }
+                if (!hidden) {
+                    if (KrtDriverIsDirectory(entries.value)) {
+                        KrtProjectGlobQueue(ref pending, entries.value, pattern);
+                    } else if (remainder == 0 && KrtDriverFileExists(entries.value)) {
+                        glob.paths = KrtProjectSortedPath(glob.paths, entries.value);
+                    }
+                }
+                entries = entries.next;
+            }
+        } else {
+            bool magic = false;
+            unsafe(using krt.mem;) {
+                byte* bytes = (byte*)component;
+                int64 i = 0;
+                while (bytes[i] != 0) {
+                    if (bytes[i] == 42 || bytes[i] == 63 || bytes[i] == 91) {
+                        magic = true;
+                    }
+                    i++;
+                }
+            }
+            KrtDriverPath entries = null;
+            if (magic) {
+                entries = KrtDriverListEntries(directory);
+            } else {
+                int64 direct = KrtDriverJoinPath(directory, component);
+                if (KrtDriverFileExists(direct) || KrtDriverIsDirectory(direct)) {
+                    entries = KrtProjectAppend(null, direct, false);
+                }
+            }
+            while (entries != null) {
+                if (!magic || KrtProjectPatternMatch(component, KrtProjectName(entries.value))) {
+                    if (remainder != 0 && KrtDriverIsDirectory(entries.value)) {
+                        KrtProjectGlobQueue(ref pending, entries.value, remainder);
+                    } else if (remainder == 0 && KrtDriverFileExists(entries.value) &&
+                        !KrtDriverIsDirectory(entries.value)) {
+                        glob.paths = KrtProjectSortedPath(glob.paths, KrtDriverAbsolutePath(entries.value));
+                    }
+                }
+                entries = entries.next;
+            }
+        }
     }
 }
 
 KrtDriverPath KrtProjectGlobPaths(int64 directory, int64 pattern) {
-    KrtProjectGlob glob = new KrtProjectGlob(); glob.ok = true;
-    unsafe(using krt.mem;) { if (((byte*)pattern)[0] == 47) { directory = (int64)"/"; pattern++; } }
-    KrtProjectGlobWalk(glob,directory,pattern); if (glob.ok) { return glob.paths; } return null;
+    KrtProjectGlob glob = new KrtProjectGlob();
+    glob.ok = true;
+    unsafe(using krt.mem;) {
+        if (((byte*)pattern)[0] == 47) {
+            directory = (int64)"/";
+            pattern++;
+        }
+    }
+    KrtProjectGlobWalk(glob, directory, pattern);
+    if (glob.ok) {
+        return glob.paths;
+    }
+    return null;
 }
 
 KrtDriverPath KrtProjectSpecs(int64 value) {
-    KrtDriverPath specs = null; int64 length = KrtDriverStringLength(value); int64 index = 0;
-    unsafe(using krt.mem;) { byte* bytes = (byte*)value;
+    KrtDriverPath specs = null;
+    int64 length = KrtDriverStringLength(value);
+    int64 index = 0;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)value;
         while (index < length) {
-            while (index < length && (bytes[index] == 32 || bytes[index] == 9 || bytes[index] == 44 || bytes[index] == 59)) { index++; }
+            while (index < length &&
+                (bytes[index] == 32 || bytes[index] == 9 || bytes[index] == 44 || bytes[index] == 59)) {
+                index++;
+            }
             int64 start = index;
-            while (index < length && bytes[index] != 32 && bytes[index] != 9 && bytes[index] != 44 && bytes[index] != 59) { index++; }
-            if (index > start) { specs = KrtProjectAppend(specs,KrtDriverCopyString(value+start,index-start),false); }
+            while (index < length && bytes[index] != 32 && bytes[index] != 9 && bytes[index] != 44 && bytes[index] !=
+                59) {
+                index++;
+            }
+            if (index > start) {
+                specs = KrtProjectAppend(specs, KrtDriverCopyString(value + start, index - start), false);
+            }
         }
-    } return specs;
+    }
+    return specs;
 }
 
 bool KrtProjectAdd(KrtProject project, int64 path) {
     path = KrtDriverAbsolutePath(path);
-    if (!KrtDriverFileExists(path) || KrtDriverIsDirectory(path)) { KrtDriverError("E_INPUT",(string)KrtProjectCat((int64)"source or library not found: ",path)); return false; }
-    if (KrtProjectEnds(KrtProjectLower(path),".kro")||KrtProjectEnds(KrtProjectLower(path),".o")||KrtProjectEnds(KrtProjectLower(path),".obj")) { project.objects = KrtProjectAppend(project.objects,path,true); }
-    else { project.sources = KrtProjectAppend(project.sources,path,true); } return true;
+    if (!KrtDriverFileExists(path) || KrtDriverIsDirectory(path)) {
+        KrtDriverError("E_INPUT", (string)KrtProjectCat((int64)"source or library not found: ", path));
+        return false;
+    }
+    if (KrtProjectEnds(KrtProjectLower(path), ".kro") || KrtProjectEnds(KrtProjectLower(path), ".o") ||
+        KrtProjectEnds(KrtProjectLower(path), ".obj")) {
+        project.objects = KrtProjectAppend(project.objects, path, true);
+    } else {
+        project.sources = KrtProjectAppend(project.sources, path, true);
+    }
+    return true;
 }
 
 int64 KrtProjectLibraryRelative(int64 library) {
-    int64 length = KrtDriverStringLength(library); if (KrtProjectEnds(library,".*")) { length -= 2; }
-    int64 relative = KrtDriverCopyString(library,length);
-    unsafe(using krt.mem;) { byte* bytes = (byte*)relative; int64 i = 0; while (i < length) { if (bytes[i] == 46) { bytes[i] = 47; } i++; } }
+    int64 length = KrtDriverStringLength(library);
+    if (KrtProjectEnds(library, ".*")) {
+        length -= 2;
+    }
+    int64 relative = KrtDriverCopyString(library, length);
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)relative;
+        int64 i = 0;
+        while (i < length) {
+            if (bytes[i] == 46) {
+                bytes[i] = 47;
+            }
+            i++;
+        }
+    }
     return relative;
 }
 
 bool KrtProjectResolveLibraries(KrtProject project, int64 library_root) {
-    KrtDriverPath specifications = null; KrtDriverPath original = project.libraries;
+    KrtDriverPath specifications = null;
+    KrtDriverPath original = project.libraries;
     while (original != null) {
-        int64 direct = KrtDriverJoinPath(project.directory,original.value);
-        if (KrtDriverFileExists(direct) || KrtDriverIsDirectory(direct)) { specifications = KrtProjectAppend(specifications,original.value,false); }
-        else { KrtDriverPath parts = KrtProjectSpecs(original.value); while (parts != null) { specifications = KrtProjectAppend(specifications,parts.value,false); parts = parts.next; } }
+        int64 direct = KrtDriverJoinPath(project.directory, original.value);
+        if (KrtDriverFileExists(direct) || KrtDriverIsDirectory(direct)) {
+            specifications = KrtProjectAppend(specifications, original.value, false);
+        } else {
+            KrtDriverPath parts = KrtProjectSpecs(original.value);
+            while (parts != null) {
+                specifications = KrtProjectAppend(specifications, parts.value, false);
+                parts = parts.next;
+            }
+        }
         original = original.next;
     }
     KrtDriverPath item = specifications;
     while (item != null) {
-        int64 selected = KrtDriverJoinPath(project.directory,item.value);
+        int64 selected = KrtDriverJoinPath(project.directory, item.value);
         if (!KrtDriverFileExists(selected) && !KrtDriverIsDirectory(selected)) {
             selected = 0;
-            if (!KrtProjectEnds(item.value,".krt") && !KrtProjectEnds(item.value,".kro") && !KrtProjectEnds(item.value,".o") && !KrtProjectEnds(item.value,".obj")) {
+            if (!KrtProjectEnds(item.value, ".krt") && !KrtProjectEnds(item.value, ".kro") &&
+                !KrtProjectEnds(item.value, ".o") && !KrtProjectEnds(item.value, ".obj")) {
                 int64 relative = KrtProjectLibraryRelative(item.value);
-                KrtDriverPath search = KrtProjectAppend(null,project.directory,false);
-                search = KrtProjectAppend(search,KrtDriverJoinPath(project.directory,(int64)"libs"),false);
-                KrtDriverPath include = project.includes; while (include != null) { search = KrtProjectAppend(search,include.value,true); include = include.next; }
-                search = KrtProjectAppend(search,library_root,true); search = KrtProjectAppend(search,KrtDriverJoinPath(library_root,(int64)"System"),true);
+                KrtDriverPath search = KrtProjectAppend(null, project.directory, false);
+                search = KrtProjectAppend(search, KrtDriverJoinPath(project.directory, (int64)"libs"), false);
+                KrtDriverPath include = project.includes;
+                while (include != null) {
+                    search = KrtProjectAppend(search, include.value, true);
+                    include = include.next;
+                }
+                search = KrtProjectAppend(search, library_root, true);
+                search = KrtProjectAppend(search, KrtDriverJoinPath(library_root, (int64)"System"), true);
                 while (search != null && selected == 0) {
-                    int64 candidate = KrtDriverJoinPath(search.value,relative);
-                    if (KrtDriverFileExists(candidate) || KrtDriverIsDirectory(candidate)) { selected = candidate; }
-                    else if (!KrtProjectEnds(item.value,".*")) { candidate = KrtProjectCat(candidate,(int64)".krt"); if (KrtDriverFileExists(candidate)) { selected = candidate; } }
+                    int64 candidate = KrtDriverJoinPath(search.value, relative);
+                    if (KrtDriverFileExists(candidate) || KrtDriverIsDirectory(candidate)) {
+                        selected = candidate;
+                    } else if (!KrtProjectEnds(item.value, ".*")) {
+                        candidate = KrtProjectCat(candidate, (int64)".krt");
+                        if (KrtDriverFileExists(candidate)) {
+                            selected = candidate;
+                        }
+                    }
                     search = search.next;
                 }
             }
         }
-        if (selected == 0) { KrtDriverError("E_IMPORT",(string)KrtProjectCat((int64)"library not found: ",item.value)); return false; }
+        if (selected == 0) {
+            KrtDriverError("E_IMPORT", (string)KrtProjectCat((int64)"library not found: ", item.value));
+            return false;
+        }
         if (KrtDriverIsDirectory(selected)) {
             KrtDriverPath matches = KrtDriverListKrtFiles(selected);
-            if (matches == null) { KrtDriverError("E_IMPORT","library contains no source files"); return false; }
-            while (matches != null) { if (!KrtProjectAdd(project,matches.value)) { return false; } matches = matches.next; }
-        } else if (!KrtProjectAdd(project,selected)) { return false; }
+            if (matches == null) {
+                KrtDriverError("E_IMPORT", "library contains no source files");
+                return false;
+            }
+            while (matches != null) {
+                if (!KrtProjectAdd(project, matches.value)) {
+                    return false;
+                }
+                matches = matches.next;
+            }
+        } else if (!KrtProjectAdd(project, selected)) {
+            return false;
+        }
         item = item.next;
-    } return true;
+    }
+    return true;
 }
 
 int64 KrtProjectFind(int64 path) {
     path = KrtDriverAbsolutePath(path);
     if (KrtDriverIsDirectory(path)) {
-        int64 candidate = KrtDriverJoinPath(path,(int64)"project.krt"); if (KrtDriverFileExists(candidate)) { return candidate; }
-        candidate = KrtDriverJoinPath(path,(int64)"project.json"); if (KrtDriverFileExists(candidate)) { return candidate; }
-        KrtDriverError("E_PROJECT","no project.krt or project.json found"); return 0;
-    } if (!KrtDriverFileExists(path)) { KrtDriverError("E_PROJECT","project file not found"); return 0; } return path;
+        int64 candidate = KrtDriverJoinPath(path, (int64)"project.krt");
+        if (KrtDriverFileExists(candidate)) {
+            return candidate;
+        }
+        candidate = KrtDriverJoinPath(path, (int64)"project.json");
+        if (KrtDriverFileExists(candidate)) {
+            return candidate;
+        }
+        KrtDriverError("E_PROJECT", "no project.krt or project.json found");
+        return 0;
+    }
+    if (!KrtDriverFileExists(path)) {
+        KrtDriverError("E_PROJECT", "project file not found");
+        return 0;
+    }
+    return path;
 }
 
 bool KrtProjectKind(int64 kind) {
-    return KrtProjectEqual(kind,"console") || KrtProjectEqual(kind,"exe") || KrtProjectEqual(kind,"system") || KrtProjectEqual(kind,"web") || KrtProjectEqual(kind,"library") || KrtProjectEqual(kind,"lib") || KrtProjectEqual(kind,"dll");
+    return KrtProjectEqual(kind, "console") || KrtProjectEqual(kind, "exe") || KrtProjectEqual(kind, "system") ||
+        KrtProjectEqual(kind, "web") || KrtProjectEqual(kind, "library") || KrtProjectEqual(kind, "lib") ||
+        KrtProjectEqual(kind, "dll");
 }
 
 bool KrtProjectIsLibrary(KrtProject project) {
-    return KrtProjectEqual(project.kind,"library") || KrtProjectEqual(project.kind,"lib") || KrtProjectEqual(project.kind,"dll");
+    return KrtProjectEqual(project.kind, "library") || KrtProjectEqual(project.kind, "lib") ||
+        KrtProjectEqual(project.kind, "dll");
 }
 
 int32 KrtProjectOptimization(int64 text) {
-    if (KrtDriverStartsWith(text,"-O")) { text += 2; } else if (KrtDriverStartsWith(text,"O")) { text++; }
-    if (KrtDriverStringLength(text) != 1) { return -1; }
-    unsafe(using krt.mem;) { int32 level = (int32)((byte*)text)[0]-48; if (level >= 0 && level <= 3) { return level; } }
+    if (KrtDriverStartsWith(text, "-O")) {
+        text += 2;
+    } else if (KrtDriverStartsWith(text, "O")) {
+        text++;
+    }
+    if (KrtDriverStringLength(text) != 1) {
+        return -1;
+    }
+    unsafe(using krt.mem;) {
+        int32 level = (int32)((byte*)text)[0] - 48;
+        if (level >= 0 && level <= 3) {
+            return level;
+        }
+    }
     return -1;
 }
 
 int32 KrtProjectTarget(int64 text) {
-    if (KrtProjectEqual(text,"elf") || KrtProjectEqual(text,"linux-x86_64") || KrtProjectEqual(text,"exe")) { return 0; }
-    if (KrtProjectEqual(text,"kro")) { return 1; } if (KrtProjectEqual(text,"ir")) { return 2; }
-    if (KrtProjectEqual(text,"asm")) { return 3; } return -1;
+    if (KrtProjectEqual(text, "elf") || KrtProjectEqual(text, "linux-x86_64") || KrtProjectEqual(text, "exe")) {
+        return 0;
+    }
+    if (KrtProjectEqual(text, "kro")) {
+        return 1;
+    }
+    if (KrtProjectEqual(text, "ir")) {
+        return 2;
+    }
+    if (KrtProjectEqual(text, "asm")) {
+        return 3;
+    }
+    return -1;
 }
 
 bool KrtProjectExecutable(KrtDriverOptions options) {
@@ -250,389 +520,954 @@ bool KrtProjectExecutable(KrtDriverOptions options) {
 }
 
 KrtProject KrtProjectLoad(int64 path, int64 configuration, int64 library_root, bool clean) {
-    path = KrtProjectFind(path); if (path == 0) { return null; }
-    KrtProject project = new KrtProject(); project.path = path; project.directory = KrtDriverDirectory(path); project.configuration = configuration; project.compile_together = true;
+    path = KrtProjectFind(path);
+    if (path == 0) {
+        return null;
+    }
+    KrtProject project = new KrtProject();
+    project.path = path;
+    project.directory = KrtDriverDirectory(path);
+    project.configuration = configuration;
+    project.compile_together = true;
     // Cleaning follows only the last successful manifest, so a changed or
     // invalid configuration and deleted dependencies cannot block cleanup.
-    if (clean) { return project; }
-    KrtDriverBuffer source = new KrtDriverBuffer(); KrtDriverReadFile(path,source);
-    if (!source.ok) { KrtDriverError("E_PROJECT","unable to read project configuration"); return null; }
-    if (KrtSourcesUtf8Error(source.data,source.length) >= 0) { KrtDriverError("E_ENCODING","project configuration is not valid UTF-8"); return null; }
-    if (!KrtProjectParse(project,source)) { return null; }
-    if (project.name == 0) { project.name = KrtProjectName(project.directory); } if (project.kind == 0) { project.kind = (int64)"console"; }
-    if (project.optimization == 0) { project.optimization = (int64)"2"; } if (project.target == 0) { project.target = (int64)"elf"; }
-    if (!KrtProjectKind(project.kind)) { KrtDriverError("E_PROJECT","unsupported project type; choose console, system, or library"); return null; }
-    if (KrtProjectOptimization(project.optimization) < 0) { KrtDriverError("E_OPTION","project optimization level must be 0, 1, 2 or 3"); return null; }
-    if (KrtProjectTarget(project.target) < 0) { KrtDriverError("E_OPTION","native project target must be elf, linux-x86_64, exe, kro, ir or asm"); return null; }
+    if (clean) {
+        return project;
+    }
+    KrtDriverBuffer source = new KrtDriverBuffer();
+    KrtDriverReadFile(path, source);
+    if (!source.ok) {
+        KrtDriverError("E_PROJECT", "unable to read project configuration");
+        return null;
+    }
+    if (KrtSourcesUtf8Error(source.data, source.length) >= 0) {
+        KrtDriverError("E_ENCODING", "project configuration is not valid UTF-8");
+        return null;
+    }
+    if (!KrtProjectParse(project, source)) {
+        return null;
+    }
+    if (project.name == 0) {
+        project.name = KrtProjectName(project.directory);
+    }
+    if (project.kind == 0) {
+        project.kind = (int64)"console";
+    }
+    if (project.optimization == 0) {
+        project.optimization = (int64)"2";
+    }
+    if (project.target == 0) {
+        project.target = (int64)"elf";
+    }
+    if (!KrtProjectKind(project.kind)) {
+        KrtDriverError("E_PROJECT", "unsupported project type; choose console, system, or library");
+        return null;
+    }
+    if (KrtProjectOptimization(project.optimization) < 0) {
+        KrtDriverError("E_OPTION", "project optimization level must be 0, 1, 2 or 3");
+        return null;
+    }
+    if (KrtProjectTarget(project.target) < 0) {
+        KrtDriverError("E_OPTION", "native project target must be elf, linux-x86_64, exe, kro, ir or asm");
+        return null;
+    }
     KrtDriverPath include = project.includes;
-    while (include != null) { include.value = KrtDriverAbsolutePath(KrtDriverJoinPath(project.directory,include.value)); include = include.next; }
+    while (include != null) {
+        include.value = KrtDriverAbsolutePath(KrtDriverJoinPath(project.directory, include.value));
+        include = include.next;
+    }
     if (!clean) {
-        if (project.patterns == null) { KrtDriverError("E_PROJECT","no Sources defined"); return null; }
+        if (project.patterns == null) {
+            KrtDriverError("E_PROJECT", "no Sources defined");
+            return null;
+        }
         KrtDriverPath pattern = project.patterns;
-        while (pattern != null) { KrtDriverPath matches = KrtProjectGlobPaths(project.directory,pattern.value);
+        while (pattern != null) {
+            KrtDriverPath matches = KrtProjectGlobPaths(project.directory, pattern.value);
             if (matches == null) {
                 KrtDriverPath parts = KrtProjectSpecs(pattern.value);
-                while (parts != null) { KrtDriverPath selected = KrtProjectGlobPaths(project.directory,parts.value);
-                    if (selected == null) { KrtDriverError("E_INPUT",(string)KrtProjectCat((int64)"source pattern matched no files: ",parts.value)); return null; }
-                    while (selected != null) { matches = KrtProjectAppend(matches,selected.value,true); selected = selected.next; } parts = parts.next;
+                while (parts != null) {
+                    KrtDriverPath selected = KrtProjectGlobPaths(project.directory, parts.value);
+                    if (selected == null) {
+                        KrtDriverError("E_INPUT",
+                            (string)KrtProjectCat((int64)"source pattern matched no files: ", parts.value));
+                        return null;
+                    }
+                    while (selected != null) {
+                        matches = KrtProjectAppend(matches, selected.value, true);
+                        selected = selected.next;
+                    }
+                    parts = parts.next;
                 }
-                if (matches == null) { KrtDriverError("E_INPUT",(string)KrtProjectCat((int64)"source pattern matched no files: ",pattern.value)); return null; }
+                if (matches == null) {
+                    KrtDriverError("E_INPUT",
+                        (string)KrtProjectCat((int64)"source pattern matched no files: ", pattern.value));
+                    return null;
+                }
             }
-            while (matches != null) { if (!KrtDriverStringEqual(matches.value,path) && !KrtProjectAdd(project,matches.value)) { return null; } matches = matches.next; }
+            while (matches != null) {
+                if (!KrtDriverStringEqual(matches.value, path) && !KrtProjectAdd(project, matches.value)) {
+                    return null;
+                }
+                matches = matches.next;
+            }
             pattern = pattern.next;
         }
-        if (!KrtProjectResolveLibraries(project,library_root)) { return null; }
-        if (project.sources == null) { KrtDriverError("E_PROJECT","no source files selected"); return null; }
+        if (!KrtProjectResolveLibraries(project, library_root)) {
+            return null;
+        }
+        if (project.sources == null) {
+            KrtDriverError("E_PROJECT", "no source files selected");
+            return null;
+        }
     }
-    if (project.output == 0) { project.output = KrtProjectCat(KrtProjectCat((int64)"bin/",configuration),KrtProjectCat((int64)"/",project.name)); }
+    if (project.output == 0) {
+        project.output =
+            KrtProjectCat(KrtProjectCat((int64)"bin/", configuration), KrtProjectCat((int64)"/", project.name));
+    }
     bool separator = false;
-    unsafe(using krt.mem;) { byte* bytes = (byte*)project.output; int64 i = 0; while (bytes[i] != 0) { if (bytes[i] == 47 || bytes[i] == 92) { separator = true; } i++; } }
-    if (!separator) { project.output = KrtProjectCat(KrtProjectCat((int64)"bin/",KrtDriverPlatform()),KrtProjectCat((int64)"/",project.output)); }
-    if (KrtProjectIsLibrary(project) && !KrtProjectEnds(project.output,".kro")) { project.output = KrtProjectCat(project.output,(int64)".kro"); }
-    project.output = KrtDriverAbsolutePath(KrtDriverJoinPath(project.directory,project.output)); return project;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)project.output;
+        int64 i = 0;
+        while (bytes[i] != 0) {
+            if (bytes[i] == 47 || bytes[i] == 92) {
+                separator = true;
+            }
+            i++;
+        }
+    }
+    if (!separator) {
+        project.output =
+            KrtProjectCat(KrtProjectCat((int64)"bin/", KrtDriverPlatform()), KrtProjectCat((int64)"/", project.output));
+    }
+    if (KrtProjectIsLibrary(project) && !KrtProjectEnds(project.output, ".kro")) {
+        project.output = KrtProjectCat(project.output, (int64)".kro");
+    }
+    project.output = KrtDriverAbsolutePath(KrtDriverJoinPath(project.directory, project.output));
+    return project;
 }
 
 int64 KrtProjectCache(KrtProject project) {
-    int64 identifier = KrtProjectHex(KrtProjectHashString(14695981039346656037,project.path));
-    return KrtDriverJoinPath(KrtDriverJoinPath(project.directory,(int64)".krtcache"),identifier);
+    int64 identifier = KrtProjectHex(KrtProjectHashString(14695981039346656037, project.path));
+    return KrtDriverJoinPath(KrtDriverJoinPath(project.directory, (int64)".krtcache"), identifier);
 }
 
 void KrtProjectStore64(int64 data, int64 offset, uint64 value) {
-    unsafe(using krt.mem;) { byte* bytes = (byte*)data; int64 i = 0; while (i < 8) { bytes[offset+i] = (byte)(value & 255); value = value >> 8; i++; } }
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)data;
+        int64 i = 0;
+        while (i < 8) {
+            bytes[offset + i] = (byte)(value & 255);
+            value = value >> 8;
+            i++;
+        }
+    }
 }
 
 uint64 KrtProjectRead64(int64 data, int64 offset) {
-    unsafe(using krt.mem;) { byte* bytes = (byte*)data; uint64 value = 0; int64 i = 8;
-        while (i > 0) { i--; value = (value << 8) | (uint64)bytes[offset+i]; } return value;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)data;
+        uint64 value = 0;
+        int64 i = 8;
+        while (i > 0) {
+            i--;
+            value = (value << 8) | (uint64)bytes[offset + i];
+        }
+        return value;
     }
 }
 
 int64 KrtProjectStoreString(int64 data, int64 offset, int64 text) {
-    int64 length = KrtDriverStringLength(text); KrtProjectStore64(data,offset,(uint64)length); offset += 8;
-    unsafe(using krt.mem;) { byte* target = (byte*)data; byte* source = (byte*)text; int64 i = 0; while (i < length) { target[offset+i] = source[i]; i++; } }
-    return offset+length;
+    int64 length = KrtDriverStringLength(text);
+    KrtProjectStore64(data, offset, (uint64)length);
+    offset += 8;
+    unsafe(using krt.mem;) {
+        byte* target = (byte*)data;
+        byte* source = (byte*)text;
+        int64 i = 0;
+        while (i < length) {
+            target[offset + i] = source[i];
+            i++;
+        }
+    }
+    return offset + length;
 }
 
-class KrtProjectManifestReader { public int64 data; public int64 length; public int64 position; public bool ok; }
+class KrtProjectManifestReader {
+    public int64 data;
+    public int64 length;
+    public int64 position;
+    public bool ok;
+}
 
 uint64 KrtProjectManifestNumber(KrtProjectManifestReader reader) {
-    if (!reader.ok || reader.position > reader.length-8) { reader.ok = false; return 0; }
-    uint64 value = KrtProjectRead64(reader.data,reader.position); reader.position = reader.position+8; return value;
+    if (!reader.ok || reader.position > reader.length - 8) {
+        reader.ok = false;
+        return 0;
+    }
+    uint64 value = KrtProjectRead64(reader.data, reader.position);
+    reader.position = reader.position + 8;
+    return value;
 }
 
 int64 KrtProjectManifestString(KrtProjectManifestReader reader) {
     uint64 length = KrtProjectManifestNumber(reader);
-    if (!reader.ok || length > (uint64)(reader.length-reader.position)) { reader.ok = false; return 0; }
-    int64 result = KrtDriverCopyString(reader.data+reader.position,(int64)length); reader.position = reader.position+(int64)length; return result;
+    if (!reader.ok || length > (uint64)(reader.length - reader.position)) {
+        reader.ok = false;
+        return 0;
+    }
+    int64 result = KrtDriverCopyString(reader.data + reader.position, (int64)length);
+    reader.position = reader.position + (int64)length;
+    return result;
 }
 
 KrtProjectManifest KrtProjectReadManifest(int64 cache, int64 project_path) {
-    KrtProjectManifest manifest = new KrtProjectManifest(); KrtDriverBuffer file = new KrtDriverBuffer(); KrtDriverReadFile(KrtDriverJoinPath(cache,(int64)"manifest.krtcache"),file);
-    if (!file.ok || file.length < 48 || KrtProjectRead64(file.data,0) != 3620692004850487883) { return manifest; }
-    KrtProjectManifestReader reader = new KrtProjectManifestReader(); reader.data = file.data; reader.length = file.length; reader.position = 8; reader.ok = true;
-    manifest.key = KrtProjectManifestNumber(reader); manifest.artifact_hash = KrtProjectManifestNumber(reader);
-    manifest.project = KrtProjectManifestString(reader); manifest.output = KrtProjectManifestString(reader); uint64 count = KrtProjectManifestNumber(reader);
-    if (!reader.ok || count > (uint64)((reader.length-reader.position)/24)) { return manifest; } KrtProjectRecord tail = null; uint64 i = 0;
-    while (reader.ok && i < count) { KrtProjectRecord record = new KrtProjectRecord(); record.output = KrtProjectManifestString(reader); record.cached = KrtProjectManifestString(reader);
-        record.hash = KrtProjectManifestNumber(reader); if (tail == null) { manifest.objects = record; } else { tail.next = record; } tail = record; i++;
+    KrtProjectManifest manifest = new KrtProjectManifest();
+    KrtDriverBuffer file = new KrtDriverBuffer();
+    KrtDriverReadFile(KrtDriverJoinPath(cache, (int64)"manifest.krtcache"), file);
+    if (!file.ok || file.length < 48 || KrtProjectRead64(file.data, 0) != 3620692004850487883) {
+        return manifest;
     }
-    manifest.valid = reader.ok && reader.position == reader.length && KrtDriverStringEqual(manifest.project,project_path); return manifest;
+    KrtProjectManifestReader reader = new KrtProjectManifestReader();
+    reader.data = file.data;
+    reader.length = file.length;
+    reader.position = 8;
+    reader.ok = true;
+    manifest.key = KrtProjectManifestNumber(reader);
+    manifest.artifact_hash = KrtProjectManifestNumber(reader);
+    manifest.project = KrtProjectManifestString(reader);
+    manifest.output = KrtProjectManifestString(reader);
+    uint64 count = KrtProjectManifestNumber(reader);
+    if (!reader.ok || count > (uint64)((reader.length - reader.position) / 24)) {
+        return manifest;
+    }
+    KrtProjectRecord tail = null;
+    uint64 i = 0;
+    while (reader.ok && i < count) {
+        KrtProjectRecord record = new KrtProjectRecord();
+        record.output = KrtProjectManifestString(reader);
+        record.cached = KrtProjectManifestString(reader);
+        record.hash = KrtProjectManifestNumber(reader);
+        if (tail == null) {
+            manifest.objects = record;
+        } else {
+            tail.next = record;
+        }
+        tail = record;
+        i++;
+    }
+    manifest.valid = reader.ok && reader.position == reader.length &&
+        KrtDriverStringEqual(manifest.project, project_path);
+    return manifest;
 }
 
 bool KrtProjectWriteManifest(int64 cache, KrtProjectManifest manifest) {
-    int64 size = 48+KrtDriverStringLength(manifest.project)+KrtDriverStringLength(manifest.output); uint64 count = 0; KrtProjectRecord record = manifest.objects;
-    while (record != null) { size += 24+KrtDriverStringLength(record.output)+KrtDriverStringLength(record.cached); count++; record = record.next; }
-    int64 data = KrtDriverAlloc(size); KrtProjectStore64(data,0,3620692004850487883); KrtProjectStore64(data,8,manifest.key); KrtProjectStore64(data,16,manifest.artifact_hash);
-    int64 offset = KrtProjectStoreString(data,24,manifest.project); offset = KrtProjectStoreString(data,offset,manifest.output); KrtProjectStore64(data,offset,count); offset += 8;
-    record = manifest.objects; while (record != null) { offset = KrtProjectStoreString(data,offset,record.output); offset = KrtProjectStoreString(data,offset,record.cached);
-        KrtProjectStore64(data,offset,record.hash); offset += 8; record = record.next;
+    int64 size = 48 + KrtDriverStringLength(manifest.project) + KrtDriverStringLength(manifest.output);
+    uint64 count = 0;
+    KrtProjectRecord record = manifest.objects;
+    while (record != null) {
+        size += 24 + KrtDriverStringLength(record.output) + KrtDriverStringLength(record.cached);
+        count++;
+        record = record.next;
     }
-    int64 temporary = KrtDriverJoinPath(cache,(int64)"manifest.pending");
-    return KrtDriverWriteFile(temporary,data,size) && KrtProjectPublish(temporary,KrtDriverJoinPath(cache,(int64)"manifest.krtcache"),false);
+    int64 data = KrtDriverAlloc(size);
+    KrtProjectStore64(data, 0, 3620692004850487883);
+    KrtProjectStore64(data, 8, manifest.key);
+    KrtProjectStore64(data, 16, manifest.artifact_hash);
+    int64 offset = KrtProjectStoreString(data, 24, manifest.project);
+    offset = KrtProjectStoreString(data, offset, manifest.output);
+    KrtProjectStore64(data, offset, count);
+    offset += 8;
+    record = manifest.objects;
+    while (record != null) {
+        offset = KrtProjectStoreString(data, offset, record.output);
+        offset = KrtProjectStoreString(data, offset, record.cached);
+        KrtProjectStore64(data, offset, record.hash);
+        offset += 8;
+        record = record.next;
+    }
+    int64 temporary = KrtDriverJoinPath(cache, (int64)"manifest.pending");
+    return KrtDriverWriteFile(temporary, data, size) &&
+        KrtProjectPublish(temporary, KrtDriverJoinPath(cache, (int64)"manifest.krtcache"), false);
 }
 
 bool KrtProjectBelow(int64 directory, int64 path) {
-    int64 length = KrtDriverStringLength(directory); int64 count = KrtDriverStringLength(path); if (count <= length) { return false; }
-    unsafe(using krt.mem;) { byte* a = (byte*)directory; byte* b = (byte*)path; int64 i = 0;
-        while (i < length) { if (a[i] != b[i]) { return false; } i++; } return b[length] == 47;
+    int64 length = KrtDriverStringLength(directory);
+    int64 count = KrtDriverStringLength(path);
+    if (count <= length) {
+        return false;
+    }
+    unsafe(using krt.mem;) {
+        byte* a = (byte*)directory;
+        byte* b = (byte*)path;
+        int64 i = 0;
+        while (i < length) {
+            if (a[i] != b[i]) {
+                return false;
+            }
+            i++;
+        }
+        return b[length] == 47;
     }
 }
 
-bool KrtProjectOutputSafe(KrtProject project, KrtDriverOptions options, KrtSourceBundle bundle, int64 output, int64 cache) {
-    if (KrtDriverStringEqual(output,project.path) || KrtDriverStringEqual(output,options.compiler) || KrtDriverStringEqual(output,options.linker)) { KrtDriverError("E_OUTPUT","output would overwrite an input file or tool"); return false; }
-    KrtDriverPath object = project.objects; while (object != null) { if (KrtDriverStringEqual(output,object.value)) { KrtDriverError("E_OUTPUT","output would overwrite an input file"); return false; } object = object.next; }
-    KrtSourceFile file = bundle.files; while (file != null) { if (KrtDriverStringEqual(output,file.path)) { KrtDriverError("E_OUTPUT","output would overwrite an input file"); return false; } file = file.order_next; }
-    if (KrtDriverStringEqual(cache,output) || KrtProjectBelow(cache,output)) { KrtDriverError("E_OUTPUT","output must be outside the project cache"); return false; } return true;
+bool KrtProjectOutputSafe(KrtProject project, KrtDriverOptions options, KrtSourceBundle bundle, int64 output,
+    int64 cache) {
+    if (KrtDriverStringEqual(output, project.path) || KrtDriverStringEqual(output, options.compiler) ||
+        KrtDriverStringEqual(output, options.linker)) {
+        KrtDriverError("E_OUTPUT", "output would overwrite an input file or tool");
+        return false;
+    }
+    KrtDriverPath object = project.objects;
+    while (object != null) {
+        if (KrtDriverStringEqual(output, object.value)) {
+            KrtDriverError("E_OUTPUT", "output would overwrite an input file");
+            return false;
+        }
+        object = object.next;
+    }
+    KrtSourceFile file = bundle.files;
+    while (file != null) {
+        if (KrtDriverStringEqual(output, file.path)) {
+            KrtDriverError("E_OUTPUT", "output would overwrite an input file");
+            return false;
+        }
+        file = file.order_next;
+    }
+    if (KrtDriverStringEqual(cache, output) || KrtProjectBelow(cache, output)) {
+        KrtDriverError("E_OUTPUT", "output must be outside the project cache");
+        return false;
+    }
+    return true;
 }
 
 uint64 KrtProjectBuildKey(KrtProject project, KrtDriverOptions options, KrtSourceBundle bundle) {
-    uint64 hash = KrtProjectHashString(14695981039346656037,(int64)"native-project-cache-v4"); hash = KrtProjectHashString(hash,project.configuration);
+    uint64 hash = KrtProjectHashString(14695981039346656037, (int64)"native-project-cache-v4");
+    hash = KrtProjectHashString(hash, project.configuration);
     int64 mode = project.compile_together ? (int64)"compile-together" : (int64)"compile-separately";
-    if (!project.compile_together_set) { mode = (int64)"combined-with-objects"; }
-    hash = KrtProjectHashString(hash,mode);
-    hash = KrtProjectHashString(hash,options.output); hash = KrtProjectHashString(hash,project.kind); hash = KrtProjectHashString(hash,options.library_root);
-    hash = KrtProjectHashString(hash,KrtProjectDecimal(options.optimization)); hash = KrtProjectHashString(hash,KrtProjectDecimal(options.target));
-    hash=KrtProjectHashString(hash,KrtProjectDecimal(options.platform));hash=KrtProjectHashString(hash,options.shared?(int64)"shared":(int64)"executable");
-    hash=KrtProjectHashString(hash,options.debug?(int64)"debug":(int64)"release");
-    if(options.compat_rekrtc){hash=KrtProjectHashString(hash,(int64)"--compat-rekrtc");}
-    hash=KrtProjectHashString(hash,KrtProjectDecimal(options.source_limit));hash=KrtProjectHashString(hash,KrtProjectDecimal(options.diagnostic_limit));
-    int64 target_kind = (int64)"native-target"; if (options.kro_executable) { target_kind = (int64)"kro-executable"; }
-    hash = KrtProjectHashString(hash,target_kind);
-    if (options.keep_temp) { hash = KrtProjectHashString(hash,(int64)"keep-temp"); hash = KrtProjectHashString(hash,KrtDriverRetainedObject(options,bundle)); }
-    KrtDriverBuffer configuration = new KrtDriverBuffer(); KrtDriverReadFile(project.path,configuration); hash = KrtProjectHashBytes(hash,configuration.data,configuration.length);
-    KrtDriverPath directory = options.includes; while (directory != null) { hash = KrtProjectHashString(hash,directory.value); directory = directory.next; }
-    KrtSourceFile file = bundle.files; while (file != null) { hash = KrtProjectHashString(hash,file.path);hash=KrtProjectHashString(hash,KrtSourcesIdentityPath(file)); hash = KrtProjectHashBytes(hash,file.original,file.length); file = file.order_next; }
-    KrtDriverPath objects = project.objects; while (objects != null) { hash = KrtProjectHashString(hash,objects.value); hash = (hash ^ KrtProjectFileHash(objects.value))*1099511628211; objects = objects.next; }
-    hash = KrtProjectHashString(hash,options.compiler); hash = (hash ^ KrtProjectFileHash(options.compiler))*1099511628211;
-    if (!options.object_mode) { hash = KrtProjectHashString(hash,options.linker); hash = (hash ^ KrtProjectFileHash(options.linker))*1099511628211; }
+    if (!project.compile_together_set) {
+        mode = (int64)"combined-with-objects";
+    }
+    hash = KrtProjectHashString(hash, mode);
+    hash = KrtProjectHashString(hash, options.output);
+    hash = KrtProjectHashString(hash, project.kind);
+    hash = KrtProjectHashString(hash, options.library_root);
+    hash = KrtProjectHashString(hash, KrtProjectDecimal(options.optimization));
+    hash = KrtProjectHashString(hash, KrtProjectDecimal(options.target));
+    hash = KrtProjectHashString(hash, KrtProjectDecimal(options.platform));
+    hash = KrtProjectHashString(hash, options.shared ? (int64)"shared" : (int64)"executable");
+    hash = KrtProjectHashString(hash, options.debug ? (int64)"debug" : (int64)"release");
+    if (options.compat_rekrtc) {
+        hash = KrtProjectHashString(hash, (int64)"--compat-rekrtc");
+    }
+    hash = KrtProjectHashString(hash, KrtProjectDecimal(options.source_limit));
+    hash = KrtProjectHashString(hash, KrtProjectDecimal(options.diagnostic_limit));
+    int64 target_kind = (int64)"native-target";
+    if (options.kro_executable) {
+        target_kind = (int64)"kro-executable";
+    }
+    hash = KrtProjectHashString(hash, target_kind);
+    if (options.keep_temp) {
+        hash = KrtProjectHashString(hash, (int64)"keep-temp");
+        hash = KrtProjectHashString(hash, KrtDriverRetainedObject(options, bundle));
+    }
+    KrtDriverBuffer configuration = new KrtDriverBuffer();
+    KrtDriverReadFile(project.path, configuration);
+    hash = KrtProjectHashBytes(hash, configuration.data, configuration.length);
+    KrtDriverPath directory = options.includes;
+    while (directory != null) {
+        hash = KrtProjectHashString(hash, directory.value);
+        directory = directory.next;
+    }
+    KrtSourceFile file = bundle.files;
+    while (file != null) {
+        hash = KrtProjectHashString(hash, file.path);
+        hash = KrtProjectHashString(hash, KrtSourcesIdentityPath(file));
+        hash = KrtProjectHashBytes(hash, file.original, file.length);
+        file = file.order_next;
+    }
+    KrtDriverPath objects = project.objects;
+    while (objects != null) {
+        hash = KrtProjectHashString(hash, objects.value);
+        hash = (hash ^ KrtProjectFileHash(objects.value)) * 1099511628211;
+        objects = objects.next;
+    }
+    hash = KrtProjectHashString(hash, options.compiler);
+    hash = (hash ^ KrtProjectFileHash(options.compiler)) * 1099511628211;
+    if (!options.object_mode) {
+        hash = KrtProjectHashString(hash, options.linker);
+        hash = (hash ^ KrtProjectFileHash(options.linker)) * 1099511628211;
+    }
     return hash;
 }
 
 KrtDriverOptions KrtProjectOptions(KrtDriverOptions original) {
-    KrtDriverOptions result = new KrtDriverOptions(); result.compiler = original.compiler; result.linker = original.linker;
-    result.library_root = original.library_root; result.configuration = original.configuration; result.includes = original.includes;
-    result.object_mode = original.object_mode; result.check = original.check; result.rebuild = original.rebuild;
-    result.optimization = original.optimization; result.optimization_set = original.optimization_set;
-    result.target = original.target; result.target_set = original.target_set; result.kro_executable = original.kro_executable;
-    result.keep_temp = original.keep_temp; result.show_ir = original.show_ir;
-    result.retained_output = original.retained_output; result.jobs = original.jobs;
-    result.platform=original.platform;result.shared=original.shared;result.debug=original.debug;
-    result.compat_rekrtc=original.compat_rekrtc;
-    result.source_limit=original.source_limit;result.diagnostic_limit=original.diagnostic_limit;
-    result.package_registry=original.package_registry;result.package_locked=original.package_locked;
+    KrtDriverOptions result = new KrtDriverOptions();
+    result.compiler = original.compiler;
+    result.linker = original.linker;
+    result.library_root = original.library_root;
+    result.configuration = original.configuration;
+    result.includes = original.includes;
+    result.object_mode = original.object_mode;
+    result.check = original.check;
+    result.rebuild = original.rebuild;
+    result.optimization = original.optimization;
+    result.optimization_set = original.optimization_set;
+    result.target = original.target;
+    result.target_set = original.target_set;
+    result.kro_executable = original.kro_executable;
+    result.keep_temp = original.keep_temp;
+    result.show_ir = original.show_ir;
+    result.retained_output = original.retained_output;
+    result.jobs = original.jobs;
+    result.platform = original.platform;
+    result.shared = original.shared;
+    result.debug = original.debug;
+    result.compat_rekrtc = original.compat_rekrtc;
+    result.source_limit = original.source_limit;
+    result.diagnostic_limit = original.diagnostic_limit;
+    result.package_registry = original.package_registry;
+    result.package_locked = original.package_locked;
     return result;
 }
 
 bool KrtProjectRestore(KrtProjectManifest manifest, int64 cache, int64 output, bool executable) {
-    if (!manifest.valid) { return false; } int64 artifact = KrtDriverJoinPath(cache,(int64)"artifact");
-    if (!KrtDriverFileExists(artifact) || KrtProjectFileHash(artifact) != manifest.artifact_hash) { return false; }
-    KrtProjectRecord object = manifest.objects;
-    while (object != null) { int64 cached = KrtDriverJoinPath(cache,object.cached);
-        if (!KrtDriverFileExists(cached) || KrtProjectFileHash(cached) != object.hash) { return false; } object = object.next;
+    if (!manifest.valid) {
+        return false;
     }
-    if (!KrtDriverFileExists(output) || KrtProjectFileHash(output) != manifest.artifact_hash) { if (!KrtProjectPublish(artifact,output,executable)) { return false; } }
-    object = manifest.objects; while (object != null) {
+    int64 artifact = KrtDriverJoinPath(cache, (int64)"artifact");
+    if (!KrtDriverFileExists(artifact) || KrtProjectFileHash(artifact) != manifest.artifact_hash) {
+        return false;
+    }
+    KrtProjectRecord object = manifest.objects;
+    while (object != null) {
+        int64 cached = KrtDriverJoinPath(cache, object.cached);
+        if (!KrtDriverFileExists(cached) || KrtProjectFileHash(cached) != object.hash) {
+            return false;
+        }
+        object = object.next;
+    }
+    if (!KrtDriverFileExists(output) || KrtProjectFileHash(output) != manifest.artifact_hash) {
+        if (!KrtProjectPublish(artifact, output, executable)) {
+            return false;
+        }
+    }
+    object = manifest.objects;
+    while (object != null) {
         if (!KrtDriverFileExists(object.output) || KrtProjectFileHash(object.output) != object.hash) {
-            if (!KrtProjectPublish(KrtDriverJoinPath(cache,object.cached),object.output,false)) { return false; }
-        } object = object.next;
-    } return true;
+            if (!KrtProjectPublish(KrtDriverJoinPath(cache, object.cached), object.output, false)) {
+                return false;
+            }
+        }
+        object = object.next;
+    }
+    return true;
 }
 
 int64 KrtProjectObjectOutput(KrtProject project, int64 source) {
     int64 relative = 0;
-    if (KrtProjectBelow(project.directory,source)) { relative = source+KrtDriverStringLength(project.directory)+1; }
-    else { relative = KrtProjectCat(KrtProjectCat((int64)"_external/",KrtProjectHex(KrtProjectHashString(14695981039346656037,source))),KrtProjectCat((int64)"-",KrtProjectName(source))); }
-    int64 length = KrtDriverStringLength(relative); int64 dot = length;
-    unsafe(using krt.mem;) { byte* bytes = (byte*)relative; while (dot > 0 && bytes[dot-1] != 46 && bytes[dot-1] != 47) { dot--; }
-        if (dot <= 1 || bytes[dot-1] == 47 || (dot >= 2 && bytes[dot-2] == 47)) { dot = length+1; }
+    if (KrtProjectBelow(project.directory, source)) {
+        relative = source + KrtDriverStringLength(project.directory) + 1;
+    } else {
+        relative =
+            KrtProjectCat(KrtProjectCat((int64)"_external/",
+            KrtProjectHex(KrtProjectHashString(14695981039346656037, source))),
+            KrtProjectCat((int64)"-", KrtProjectName(source)));
     }
-    relative = KrtProjectCat(KrtDriverCopyString(relative,dot-1),(int64)".kro");
-    return KrtDriverAbsolutePath(KrtDriverJoinPath(KrtDriverJoinPath(project.directory,(int64)"obj"),relative));
+    int64 length = KrtDriverStringLength(relative);
+    int64 dot = length;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)relative;
+        while (dot > 0 && bytes[dot - 1] != 46 && bytes[dot - 1] != 47) {
+            dot--;
+        }
+        if (dot <= 1 || bytes[dot - 1] == 47 || (dot >= 2 && bytes[dot - 2] == 47)) {
+            dot = length + 1;
+        }
+    }
+    relative = KrtProjectCat(KrtDriverCopyString(relative, dot - 1), (int64)".kro");
+    return KrtDriverAbsolutePath(KrtDriverJoinPath(KrtDriverJoinPath(project.directory, (int64)"obj"), relative));
 }
 
 int32 KrtProjectBuild(KrtProject project, KrtDriverOptions original) {
-    KrtDriverOptions options = KrtProjectOptions(original); options.sources = project.sources; options.objects = project.objects;
-    options.object_mode = (KrtProjectIsLibrary(project)&&!original.shared) || original.object_mode; options.check = KrtProjectEqual(original.command,"check");
-    KrtDriverSourceLimit=options.source_limit>0?options.source_limit:2147483646;
-    KrtDriverPlatformTarget=options.platform;
-    if (!original.optimization_set && project.optimization_set) { options.optimization = KrtProjectOptimization(project.optimization); }
-    if (!original.target_set && project.target_set) { options.target = KrtProjectTarget(project.target); options.kro_executable = options.target == 1; }
+    KrtDriverOptions options = KrtProjectOptions(original);
+    options.sources = project.sources;
+    options.objects = project.objects;
+    options.object_mode = (KrtProjectIsLibrary(project) && !original.shared) || original.object_mode;
+    options.check = KrtProjectEqual(original.command, "check");
+    KrtDriverSourceLimit = options.source_limit > 0 ? options.source_limit : 2147483646;
+    KrtDriverPlatformTarget = options.platform;
+    if (!original.optimization_set && project.optimization_set) {
+        options.optimization = KrtProjectOptimization(project.optimization);
+    }
+    if (!original.target_set && project.target_set) {
+        options.target = KrtProjectTarget(project.target);
+        options.kro_executable = options.target == 1;
+    }
     if (!project.compile_together && options.object_mode) {
-        KrtDriverError("E_OPTION","CompileTogether(false) requires an executable project"); return 1;
+        KrtDriverError("E_OPTION", "CompileTogether(false) requires an executable project");
+        return 1;
     }
     if (!project.compile_together && options.target >= 2) {
-        KrtDriverError("E_OPTION","CompileTogether(false) supports executable targets only"); return 1;
+        KrtDriverError("E_OPTION", "CompileTogether(false) supports executable targets only");
+        return 1;
     }
     if (!project.compile_together && options.show_ir) {
-        KrtDriverError("E_OPTION","--show-ir requires CompileTogether(true)"); return 1;
+        KrtDriverError("E_OPTION", "--show-ir requires CompileTogether(true)");
+        return 1;
     }
-    if (options.kro_executable) { options.keep_temp = true; }
+    if (options.kro_executable) {
+        options.keep_temp = true;
+    }
     options.output = project.output;
-    if(original.shared&&KrtProjectIsLibrary(project)&&KrtDriverEndsWith(options.output,".kro")){
-        options.output=KrtDriverConcat(KrtDriverCopyString(options.output,KrtDriverStringLength(options.output)-4),options.platform==1?(int64)".dll":(int64)".so");
+    if (original.shared && KrtProjectIsLibrary(project) && KrtDriverEndsWith(options.output, ".kro")) {
+        options.output =
+            KrtDriverConcat(KrtDriverCopyString(options.output, KrtDriverStringLength(options.output) - 4),
+            options.platform == 1 ? (int64)".dll" : (int64)".so");
     }
-    if (original.output != 0) { options.output = KrtDriverAbsolutePath(original.output); }
-    options.includes = null; KrtDriverPath include = project.includes;
-    while (include != null) { options.includes = KrtProjectAppend(options.includes,include.value,true); include = include.next; }
-    include = original.includes; while (include != null) { options.includes = KrtProjectAppend(options.includes,KrtDriverAbsolutePath(include.value),true); include = include.next; }
-    bool packages_ok=true;include=KrtPackageIncludes(project.directory,ref packages_ok);if(!packages_ok){return 1;}
-    while(include!=null){options.includes=KrtProjectAppend(options.includes,include.value,true);include=include.next;}
-    KrtSourceBundle bundle = new KrtSourceBundle(); if (!KrtSourcesCollectModules(options.sources,options.includes,options.library_root,bundle,options.objects)) { return 1; }
-    int64 cache = KrtProjectCache(project); if (!KrtProjectOutputSafe(project,options,bundle,options.output,cache)) { return 1; }
-    int64 retained = project.compile_together ? KrtDriverRetainedObject(options,bundle) : 0;
-    if (retained != 0 && !KrtProjectOutputSafe(project,options,bundle,retained,cache)) { return 1; }
-    if (options.check) { int32 status = KrtDriverCompileBundle(options,bundle); if (status == 0) { KrtDriverPrint((string)KrtProjectCat((int64)"checked: ",KrtProjectCat(project.path,(int64)"\n"))); } return status; }
-    uint64 key = KrtProjectBuildKey(project,options,bundle); KrtProjectManifest previous = KrtProjectReadManifest(cache,project.path);
-    if (!options.rebuild && !options.show_ir && previous.valid && previous.key == key && KrtProjectRestore(previous,cache,options.output,KrtProjectExecutable(options))) {
-        KrtDriverPrint((string)KrtProjectCat((int64)"up-to-date: ",KrtProjectCat(options.output,(int64)"\n"))); return 0;
+    if (original.output != 0) {
+        options.output = KrtDriverAbsolutePath(original.output);
     }
-    if (!KrtDriverMakeDirectories(cache)) { KrtDriverError("E_OUTPUT","unable to create project cache"); return 1; }
-    int64 output = options.output; int64 temporary = KrtDriverJoinPath(cache,KrtProjectCat((int64)".build-",KrtProjectDecimal(__KrtHostProcessId())));
-    if (!KrtDriverMakeDirectories(temporary)) { KrtDriverError("E_OUTPUT","unable to create project build directory"); return 1; }
-    int64 candidate = KrtDriverJoinPath(temporary,(int64)"artifact"); options.output = candidate;
-    if (retained != 0) { options.retained_output = KrtDriverJoinPath(temporary,(int64)"retained.kro"); }
+    options.includes = null;
+    KrtDriverPath include = project.includes;
+    while (include != null) {
+        options.includes = KrtProjectAppend(options.includes, include.value, true);
+        include = include.next;
+    }
+    include = original.includes;
+    while (include != null) {
+        options.includes = KrtProjectAppend(options.includes, KrtDriverAbsolutePath(include.value), true);
+        include = include.next;
+    }
+    bool packages_ok = true;
+    include = KrtPackageIncludes(project.directory, ref packages_ok);
+    if (!packages_ok) {
+        return 1;
+    }
+    while (include != null) {
+        options.includes = KrtProjectAppend(options.includes, include.value, true);
+        include = include.next;
+    }
+    KrtSourceBundle bundle = new KrtSourceBundle();
+    if (!KrtSourcesCollectModules(options.sources, options.includes, options.library_root, bundle, options.objects)) {
+        return 1;
+    }
+    int64 cache = KrtProjectCache(project);
+    if (!KrtProjectOutputSafe(project, options, bundle, options.output, cache)) {
+        return 1;
+    }
+    int64 retained = project.compile_together ? KrtDriverRetainedObject(options, bundle) : 0;
+    if (retained != 0 && !KrtProjectOutputSafe(project, options, bundle, retained, cache)) {
+        return 1;
+    }
+    if (options.check) {
+        int32 status = KrtDriverCompileBundle(options, bundle);
+        if (status == 0) {
+            KrtDriverPrint((string)KrtProjectCat((int64)"checked: ", KrtProjectCat(project.path, (int64)"\n")));
+        }
+        return status;
+    }
+    uint64 key = KrtProjectBuildKey(project, options, bundle);
+    KrtProjectManifest previous = KrtProjectReadManifest(cache, project.path);
+    if (!options.rebuild && !options.show_ir && previous.valid && previous.key == key &&
+        KrtProjectRestore(previous, cache, options.output, KrtProjectExecutable(options))) {
+        KrtDriverPrint((string)KrtProjectCat((int64)"up-to-date: ", KrtProjectCat(options.output, (int64)"\n")));
+        return 0;
+    }
+    if (!KrtDriverMakeDirectories(cache)) {
+        KrtDriverError("E_OUTPUT", "unable to create project cache");
+        return 1;
+    }
+    int64 output = options.output;
+    int64 temporary =
+        KrtDriverJoinPath(cache, KrtProjectCat((int64)".build-", KrtProjectDecimal(__KrtHostProcessId())));
+    if (!KrtDriverMakeDirectories(temporary)) {
+        KrtDriverError("E_OUTPUT", "unable to create project build directory");
+        return 1;
+    }
+    int64 candidate = KrtDriverJoinPath(temporary, (int64)"artifact");
+    options.output = candidate;
+    if (retained != 0) {
+        options.retained_output = KrtDriverJoinPath(temporary, (int64)"retained.kro");
+    }
     bool parallel_native = !project.compile_together;
-    int64 context_path=0;
-    if(parallel_native){
-        context_path=KrtDriverJoinPath(temporary,(int64)"context.kro");
-        if(!KrtProjectWriteInterface(options,bundle,context_path)){KrtDriverRemoveTree(temporary);return 1;}
-    }else{
-        int32 status = KrtDriverCompileBundle(options,bundle);
-        if (status != 0) { KrtDriverRemoveTree(temporary); return status; }
+    int64 context_path = 0;
+    if (parallel_native) {
+        context_path = KrtDriverJoinPath(temporary, (int64)"context.kro");
+        if (!KrtProjectWriteInterface(options, bundle, context_path)) {
+            KrtDriverRemoveTree(temporary);
+            return 1;
+        }
+    } else {
+        int32 status = KrtDriverCompileBundle(options, bundle);
+        if (status != 0) {
+            KrtDriverRemoveTree(temporary);
+            return status;
+        }
     }
-    KrtProjectManifest manifest = new KrtProjectManifest(); manifest.key = key; manifest.project = project.path; manifest.output = output; manifest.valid = true;
+    KrtProjectManifest manifest = new KrtProjectManifest();
+    manifest.key = key;
+    manifest.project = project.path;
+    manifest.output = output;
+    manifest.valid = true;
     // An explicit CompileTogether(true) requests one translation unit.
     // Projects that omit the setting also get standalone objects when possible.
     KrtDriverPath source = null;
-    if (parallel_native) { source = KrtProjectSourceUnits(bundle); }
-    else if (!project.compile_together_set) { source = project.sources; }
-    int64 index = 0; KrtProjectRecord tail = null;
-    KrtDriverCompileTask tasks = null; KrtDriverCompileTask task_tail = null;
-    while (source != null) {
-        int64 object_output = KrtProjectObjectOutput(project,source.value);
-        if (!KrtProjectOutputSafe(project,options,bundle,object_output,cache) || KrtDriverStringEqual(object_output,output)) { KrtDriverRemoveTree(temporary); return 1; }
-        int64 cache_name = KrtProjectCat(KrtProjectCat((int64)"unit-",KrtProjectDecimal(index)),(int64)".kro");
-        KrtDriverOptions unit = KrtProjectOptions(options); unit.sources = KrtProjectAppend(null,source.value,false); unit.object_mode = true; unit.target = 1; unit.kro_executable = false; unit.show_ir = false; unit.keep_temp = false; unit.check = false; unit.quiet = true;
-        if(parallel_native){
-            unit.project_context=context_path;unit.project_authority=project.path;KrtDriverPath object=options.objects;
-            while(object!=null){unit.objects=KrtDriverAppend(unit.objects,object.value);object=object.next;}
-            unit.objects=KrtDriverAppend(unit.objects,context_path);
-        }
-        unit.output = KrtDriverJoinPath(temporary,cache_name);
-        KrtDriverCompileTask task = new KrtDriverCompileTask(); task.options = unit; task.source = source.value; task.output = object_output; task.cached = cache_name;
-        task.log_path = KrtDriverJoinPath(temporary,KrtProjectCat(KrtProjectCat((int64)"worker-",KrtProjectDecimal(index)),(int64)".log"));
-        if (task_tail == null) { tasks = task; } else { task_tail.next = task; } task_tail = task;
-        source = source.next; index++;
+    if (parallel_native) {
+        source = KrtProjectSourceUnits(bundle);
+    } else if (!project.compile_together_set) {
+        source = project.sources;
     }
-    if (!KrtDriverParallelCompile(tasks,options.jobs)) { KrtDriverRemoveTree(temporary); return 1; }
-    if(parallel_native&&!KrtProjectLinkUnits(options,tasks)){KrtDriverRemoveTree(temporary);return 1;}
+    int64 index = 0;
+    KrtProjectRecord tail = null;
+    KrtDriverCompileTask tasks = null;
+    KrtDriverCompileTask task_tail = null;
+    while (source != null) {
+        int64 object_output = KrtProjectObjectOutput(project, source.value);
+        if (!KrtProjectOutputSafe(project, options, bundle, object_output, cache) ||
+            KrtDriverStringEqual(object_output, output)) {
+            KrtDriverRemoveTree(temporary);
+            return 1;
+        }
+        int64 cache_name = KrtProjectCat(KrtProjectCat((int64)"unit-", KrtProjectDecimal(index)), (int64)".kro");
+        KrtDriverOptions unit = KrtProjectOptions(options);
+        unit.sources = KrtProjectAppend(null, source.value, false);
+        unit.object_mode = true;
+        unit.target = 1;
+        unit.kro_executable = false;
+        unit.show_ir = false;
+        unit.keep_temp = false;
+        unit.check = false;
+        unit.quiet = true;
+        if (parallel_native) {
+            unit.project_context = context_path;
+            unit.project_authority = project.path;
+            KrtDriverPath object = options.objects;
+            while (object != null) {
+                unit.objects = KrtDriverAppend(unit.objects, object.value);
+                object = object.next;
+            }
+            unit.objects = KrtDriverAppend(unit.objects, context_path);
+        }
+        unit.output = KrtDriverJoinPath(temporary, cache_name);
+        KrtDriverCompileTask task = new KrtDriverCompileTask();
+        task.options = unit;
+        task.source = source.value;
+        task.output = object_output;
+        task.cached = cache_name;
+        task.log_path =
+            KrtDriverJoinPath(temporary,
+            KrtProjectCat(KrtProjectCat((int64)"worker-", KrtProjectDecimal(index)), (int64)".log"));
+        if (task_tail == null) {
+            tasks = task;
+        } else {
+            task_tail.next = task;
+        }
+        task_tail = task;
+        source = source.next;
+        index++;
+    }
+    if (!KrtDriverParallelCompile(tasks, options.jobs)) {
+        KrtDriverRemoveTree(temporary);
+        return 1;
+    }
+    if (parallel_native && !KrtProjectLinkUnits(options, tasks)) {
+        KrtDriverRemoveTree(temporary);
+        return 1;
+    }
     KrtDriverCompileTask task = tasks;
     while (task != null) {
         if (task.status == 0) {
-            if (!KrtProjectPublish(task.options.output,task.output,false) || !KrtProjectPublish(task.options.output,KrtDriverJoinPath(cache,task.cached),false)) { KrtDriverRemoveTree(temporary); return 1; }
-            KrtProjectRecord record = new KrtProjectRecord(); record.output = task.output; record.cached = task.cached; record.hash = KrtProjectFileHash(task.options.output);
-            if (tail == null) { manifest.objects = record; } else { tail.next = record; } tail = record;
+            if (!KrtProjectPublish(task.options.output, task.output, false) ||
+                !KrtProjectPublish(task.options.output, KrtDriverJoinPath(cache, task.cached), false)) {
+                KrtDriverRemoveTree(temporary);
+                return 1;
+            }
+            KrtProjectRecord record = new KrtProjectRecord();
+            record.output = task.output;
+            record.cached = task.cached;
+            record.hash = KrtProjectFileHash(task.options.output);
+            if (tail == null) {
+                manifest.objects = record;
+            } else {
+                tail.next = record;
+            }
+            tail = record;
+        } else {
+            KrtDriverPrint((string)KrtProjectCat((int64)"object deferred: ",
+                KrtProjectCat(task.source, (int64)" requires the combined project context\n")));
         }
-        else { KrtDriverPrint((string)KrtProjectCat((int64)"object deferred: ",KrtProjectCat(task.source,(int64)" requires the combined project context\n"))); }
         task = task.next;
     }
     if (retained != 0) {
-        if (!KrtDriverFileExists(options.retained_output) || !KrtProjectPublish(options.retained_output,retained,false) || !KrtProjectPublish(options.retained_output,KrtDriverJoinPath(cache,(int64)"retained.kro"),false)) { KrtDriverRemoveTree(temporary); return 1; }
-        KrtProjectRecord record = new KrtProjectRecord(); record.output = retained; record.cached = (int64)"retained.kro"; record.hash = KrtProjectFileHash(options.retained_output);
-        if (tail == null) { manifest.objects = record; } else { tail.next = record; } tail = record;
+        if (!KrtDriverFileExists(options.retained_output) ||
+            !KrtProjectPublish(options.retained_output, retained, false) ||
+            !KrtProjectPublish(options.retained_output, KrtDriverJoinPath(cache, (int64)"retained.kro"), false)) {
+            KrtDriverRemoveTree(temporary);
+            return 1;
+        }
+        KrtProjectRecord record = new KrtProjectRecord();
+        record.output = retained;
+        record.cached = (int64)"retained.kro";
+        record.hash = KrtProjectFileHash(options.retained_output);
+        if (tail == null) {
+            manifest.objects = record;
+        } else {
+            tail.next = record;
+        }
+        tail = record;
     }
     KrtProjectRecord old = previous.objects;
-    while (previous.valid && old != null) { bool retained = false; KrtProjectRecord current = manifest.objects;
-        while (current != null) { if (KrtDriverStringEqual(current.output,old.output)) { retained = true; } current = current.next; }
-        if (!retained && KrtDriverFileExists(old.output) && KrtProjectFileHash(old.output) == old.hash) { KrtDriverRemoveFile(old.output); } old = old.next;
+    while (previous.valid && old != null) {
+        bool retained = false;
+        KrtProjectRecord current = manifest.objects;
+        while (current != null) {
+            if (KrtDriverStringEqual(current.output, old.output)) {
+                retained = true;
+            }
+            current = current.next;
+        }
+        if (!retained && KrtDriverFileExists(old.output) && KrtProjectFileHash(old.output) == old.hash) {
+            KrtDriverRemoveFile(old.output);
+        }
+        old = old.next;
     }
-    if (!KrtProjectPublish(candidate,output,KrtProjectExecutable(options)) || !KrtProjectPublish(candidate,KrtDriverJoinPath(cache,(int64)"artifact"),KrtProjectExecutable(options))) { KrtDriverRemoveTree(temporary); return 1; }
+    if (!KrtProjectPublish(candidate, output, KrtProjectExecutable(options)) ||
+        !KrtProjectPublish(candidate, KrtDriverJoinPath(cache, (int64)"artifact"), KrtProjectExecutable(options))) {
+        KrtDriverRemoveTree(temporary);
+        return 1;
+    }
     manifest.artifact_hash = KrtProjectFileHash(candidate);
-    if (!KrtProjectWriteManifest(cache,manifest)) { KrtDriverError("E_OUTPUT","unable to publish project manifest"); KrtDriverRemoveTree(temporary); return 1; }
-    KrtDriverRemoveTree(temporary); KrtDriverPrint((string)KrtProjectCat((int64)"built: ",KrtProjectCat(output,(int64)"\n"))); return 0;
+    if (!KrtProjectWriteManifest(cache, manifest)) {
+        KrtDriverError("E_OUTPUT", "unable to publish project manifest");
+        KrtDriverRemoveTree(temporary);
+        return 1;
+    }
+    KrtDriverRemoveTree(temporary);
+    KrtDriverPrint((string)KrtProjectCat((int64)"built: ", KrtProjectCat(output, (int64)"\n")));
+    return 0;
 }
 
 int32 KrtProjectClean(KrtProject project) {
-    int64 cache = KrtProjectCache(project); KrtProjectManifest manifest = KrtProjectReadManifest(cache,project.path);
+    int64 cache = KrtProjectCache(project);
+    KrtProjectManifest manifest = KrtProjectReadManifest(cache, project.path);
     if (manifest.valid) {
         if (KrtDriverFileExists(manifest.output) && KrtProjectFileHash(manifest.output) == manifest.artifact_hash) {
-            KrtDriverRemoveFile(manifest.output); KrtDriverPrint((string)KrtProjectCat((int64)"removed: ",KrtProjectCat(manifest.output,(int64)"\n")));
+            KrtDriverRemoveFile(manifest.output);
+            KrtDriverPrint((string)KrtProjectCat((int64)"removed: ", KrtProjectCat(manifest.output, (int64)"\n")));
         }
-        KrtProjectRecord record = manifest.objects; while (record != null) {
-            if (KrtDriverFileExists(record.output) && KrtProjectFileHash(record.output) == record.hash) { KrtDriverRemoveFile(record.output); } record = record.next;
+        KrtProjectRecord record = manifest.objects;
+        while (record != null) {
+            if (KrtDriverFileExists(record.output) && KrtProjectFileHash(record.output) == record.hash) {
+                KrtDriverRemoveFile(record.output);
+            }
+            record = record.next;
         }
     }
-    if (KrtDriverIsDirectory(cache)) { if (!KrtDriverRemoveTree(cache)) { KrtDriverError("E_OUTPUT","unable to remove project cache"); return 1; }
-        KrtDriverPrint((string)KrtProjectCat((int64)"cleaned: ",KrtProjectCat(cache,(int64)"\n")));
-    } return 0;
+    if (KrtDriverIsDirectory(cache)) {
+        if (!KrtDriverRemoveTree(cache)) {
+            KrtDriverError("E_OUTPUT", "unable to remove project cache");
+            return 1;
+        }
+        KrtDriverPrint((string)KrtProjectCat((int64)"cleaned: ", KrtProjectCat(cache, (int64)"\n")));
+    }
+    return 0;
 }
 
 int64 KrtProjectJsonQuote(int64 value) {
-    int64 length = KrtDriverStringLength(value); int64 result = KrtDriverAlloc(length*6+3); int64 count = 0;
-    if (result == 0) { return 0; }
-    unsafe(using krt.mem;) { byte* source = (byte*)value; byte* output = (byte*)result; byte* digits = (byte*)(int64)"0123456789abcdef"; output[count++] = 34; int64 i = 0;
-        while (i < length) { int64 b = source[i++]; if (b == 34 || b == 92) { output[count++] = 92; output[count++] = (byte)b; }
-            else if (b < 32) { output[count++] = 92; output[count++] = 117; output[count++] = 48; output[count++] = 48; output[count++] = digits[b/16]; output[count++] = digits[b%16]; }
-            else { output[count++] = (byte)b; }
-        } output[count++] = 34; output[count] = 0;
-    } return result;
+    int64 length = KrtDriverStringLength(value);
+    int64 result = KrtDriverAlloc(length * 6 + 3);
+    int64 count = 0;
+    if (result == 0) {
+        return 0;
+    }
+    unsafe(using krt.mem;) {
+        byte* source = (byte*)value;
+        byte* output = (byte*)result;
+        byte* digits = (byte*)(int64)"0123456789abcdef";
+        output[count++] = 34;
+        int64 i = 0;
+        while (i < length) {
+            int64 b = source[i++];
+            if (b == 34 || b == 92) {
+                output[count++] = 92;
+                output[count++] = (byte)b;
+            } else if (b < 32) {
+                output[count++] = 92;
+                output[count++] = 117;
+                output[count++] = 48;
+                output[count++] = 48;
+                output[count++] = digits[b / 16];
+                output[count++] = digits[b % 16];
+            } else {
+                output[count++] = (byte)b;
+            }
+        }
+        output[count++] = 34;
+        output[count] = 0;
+    }
+    return result;
 }
 
 int32 KrtProjectNew(KrtDriverOptions options) {
     KrtDriverPath positional = options.sources;
-    if (positional == null || positional.next == null || positional.next.next != null) { KrtDriverError("E_OPTION","new requires a project type and directory"); return 1; }
-    int64 kind = positional.value; int64 directory = KrtDriverAbsolutePath(positional.next.value);
-    if (!KrtProjectKind(kind)) { KrtDriverError("E_PROJECT","unsupported project type; choose console, system, or library"); return 1; }
-    if (KrtDriverFileExists(directory) || (KrtDriverIsDirectory(directory) && KrtDriverListEntries(directory) != null)) { KrtDriverError("E_PROJECT","destination is not empty"); return 1; }
-    int64 name = KrtProjectName(directory); if (options.name != 0) { name = options.name; }
-    bool invalid = KrtDriverStringLength(name) == 0 || KrtProjectEqual(name,".") || KrtProjectEqual(name,"..");
-    unsafe(using krt.mem;) { byte* bytes = (byte*)name; int64 i = 0; while (bytes[i] != 0) { if (bytes[i] == 47 || bytes[i] == 92 || bytes[i] == 10 || bytes[i] == 13) { invalid = true; } i++; } }
-    if (invalid) { KrtDriverError("E_PROJECT","project name must not contain a path separator or newline"); return 1; }
-    int64 source_dir = KrtDriverJoinPath(directory,(int64)"src"); if (!KrtDriverMakeDirectories(source_dir)) { KrtDriverError("E_OUTPUT","unable to create project directory"); return 1; }
-    bool library = KrtProjectEqual(kind,"library") || KrtProjectEqual(kind,"lib") || KrtProjectEqual(kind,"dll");
-    int64 source = (int64)"using System.Console;\n\nint32 main() {\n    Console.WriteLine(\"Hello, Kairote!\");\n    return 0;\n}\n";
-    int64 source_name = (int64)"main.krt";
-    if (library) { source = (int64)"int64 Add(int64 left, int64 right) { return left + right; }\n"; source_name = (int64)"library.krt"; }
-    int64 companion_name = 0; int64 companion_source = 0;
-    if (library) { companion_name = (int64)"exports.krt"; companion_source = (int64)"void export_symbols() { }\n"; }
-    else if (KrtProjectEqual(kind,"web")) {
-        source_name = (int64)"app.krt";
-        source = (int64)"using System.Console;\n\nvoid handle_request() {\n    Console.Write(\"HTTP/1.1 200 OK\\r\\nContent-Type: text/html\\r\\n\\r\\n<h1>Hello from Kairote Lang Web!</h1>\");\n}\n\nint32 main() {\n    configure_routes();\n    handle_request();\n    return 0;\n}\n";
-        companion_name = (int64)"routes.krt"; companion_source = (int64)"void configure_routes() { }\n";
-    } else if (KrtProjectEqual(kind,"system")) {
-        source_name = (int64)"kernel.krt";
-        source = (int64)"int32 main() {\n    init_drivers();\n    print(\"System.Everything is ready\");\n    return 0;\n}\n";
-        companion_name = (int64)"drivers.krt"; companion_source = (int64)"void init_drivers() { }\n";
+    if (positional == null || positional.next == null || positional.next.next != null) {
+        KrtDriverError("E_OPTION", "new requires a project type and directory");
+        return 1;
     }
-    int64 filename = KrtDriverJoinPath(source_dir,source_name);
+    int64 kind = positional.value;
+    int64 directory = KrtDriverAbsolutePath(positional.next.value);
+    if (!KrtProjectKind(kind)) {
+        KrtDriverError("E_PROJECT", "unsupported project type; choose console, system, or library");
+        return 1;
+    }
+    if (KrtDriverFileExists(directory) ||
+        (KrtDriverIsDirectory(directory) && KrtDriverListEntries(directory) != null)) {
+        KrtDriverError("E_PROJECT", "destination is not empty");
+        return 1;
+    }
+    int64 name = KrtProjectName(directory);
+    if (options.name != 0) {
+        name = options.name;
+    }
+    bool invalid = KrtDriverStringLength(name) == 0 || KrtProjectEqual(name, ".") || KrtProjectEqual(name, "..");
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)name;
+        int64 i = 0;
+        while (bytes[i] != 0) {
+            if (bytes[i] == 47 || bytes[i] == 92 || bytes[i] == 10 || bytes[i] == 13) {
+                invalid = true;
+            }
+            i++;
+        }
+    }
+    if (invalid) {
+        KrtDriverError("E_PROJECT", "project name must not contain a path separator or newline");
+        return 1;
+    }
+    int64 source_dir = KrtDriverJoinPath(directory, (int64)"src");
+    if (!KrtDriverMakeDirectories(source_dir)) {
+        KrtDriverError("E_OUTPUT", "unable to create project directory");
+        return 1;
+    }
+    bool library = KrtProjectEqual(kind, "library") || KrtProjectEqual(kind, "lib") || KrtProjectEqual(kind, "dll");
+    int64 source =
+        (int64)"using System.Console;\n\nint32 main() {\n    Console.WriteLine(\"Hello, Kairote!\");\n    return 0;\n}\n";
+    int64 source_name = (int64)"main.krt";
+    if (library) {
+        source = (int64)"int64 Add(int64 left, int64 right) { return left + right; }\n";
+        source_name = (int64)"library.krt";
+    }
+    int64 companion_name = 0;
+    int64 companion_source = 0;
+    if (library) {
+        companion_name = (int64)"exports.krt";
+        companion_source = (int64)"void export_symbols() { }\n";
+    } else if (KrtProjectEqual(kind, "web")) {
+        source_name = (int64)"app.krt";
+        source =
+            (int64)"using System.Console;\n\nvoid handle_request() {\n    Console.Write(\"HTTP/1.1 200 OK\\r\\nContent-Type: text/html\\r\\n\\r\\n<h1>Hello from Kairote Lang Web!</h1>\");\n}\n\nint32 main() {\n    configure_routes();\n    handle_request();\n    return 0;\n}\n";
+        companion_name = (int64)"routes.krt";
+        companion_source = (int64)"void configure_routes() { }\n";
+    } else if (KrtProjectEqual(kind, "system")) {
+        source_name = (int64)"kernel.krt";
+        source =
+            (int64)"int32 main() {\n    init_drivers();\n    print(\"System.Everything is ready\");\n    return 0;\n}\n";
+        companion_name = (int64)"drivers.krt";
+        companion_source = (int64)"void init_drivers() { }\n";
+    }
+    int64 filename = KrtDriverJoinPath(source_dir, source_name);
     int64 quoted_name = KrtProjectJsonQuote(name);
     int64 quoted_kind = KrtProjectJsonQuote(kind);
-    int64 quoted_output = KrtProjectJsonQuote(KrtProjectJoin((int64)"bin/${config}/",name));
-    int64 configuration = KrtProjectJoin((int64)"// Native Kairote project\nfunction Configure(Project p) {\n    p.Name(",quoted_name);
-    configuration = KrtProjectJoin(configuration,KrtProjectJoin((int64)");\n    p.Type(",quoted_kind));
-    configuration = KrtProjectJoin(configuration,(int64)");\n    p.Sources(\"src/**/*.krt\");\n    p.Output(");
-    configuration = KrtProjectJoin(configuration,quoted_output); configuration = KrtProjectJoin(configuration,(int64)");\n}\n");
-    if (configuration == 0) { KrtDriverError("E_MEMORY","unable to allocate project configuration"); return 1; }
-    int64 project_path = KrtDriverJoinPath(directory,(int64)"project.krt"); int64 ignore = (int64)"bin/\nobj/\n.krtcache/\n";
-    if (!KrtDriverWriteFile(filename,source,KrtDriverStringLength(source)) || !KrtDriverWriteFile(project_path,configuration,KrtDriverStringLength(configuration)) || !KrtDriverWriteFile(KrtDriverJoinPath(directory,(int64)".gitignore"),ignore,KrtDriverStringLength(ignore))) { KrtDriverError("E_OUTPUT","unable to write new project"); return 1; }
-    if (companion_name != 0 && !KrtDriverWriteFile(KrtDriverJoinPath(source_dir,companion_name),companion_source,KrtDriverStringLength(companion_source))) { KrtDriverError("E_OUTPUT","unable to write new project source"); return 1; }
-    KrtDriverPrint((string)KrtProjectCat((int64)"created: ",KrtProjectCat(project_path,(int64)"\n"))); return 0;
+    int64 quoted_output = KrtProjectJsonQuote(KrtProjectJoin((int64)"bin/${config}/", name));
+    int64 configuration =
+        KrtProjectJoin((int64)"// Native Kairote project\nfunction Configure(Project p) {\n    p.Name(", quoted_name);
+    configuration = KrtProjectJoin(configuration, KrtProjectJoin((int64)");\n    p.Type(", quoted_kind));
+    configuration = KrtProjectJoin(configuration, (int64)");\n    p.Sources(\"src/**/*.krt\");\n    p.Output(");
+    configuration = KrtProjectJoin(configuration, quoted_output);
+    configuration = KrtProjectJoin(configuration, (int64)");\n}\n");
+    if (configuration == 0) {
+        KrtDriverError("E_MEMORY", "unable to allocate project configuration");
+        return 1;
+    }
+    int64 project_path = KrtDriverJoinPath(directory, (int64)"project.krt");
+    int64 ignore = (int64)"bin/\nobj/\n.krtcache/\n";
+    if (!KrtDriverWriteFile(filename, source, KrtDriverStringLength(source)) ||
+        !KrtDriverWriteFile(project_path, configuration, KrtDriverStringLength(configuration)) ||
+        !KrtDriverWriteFile(KrtDriverJoinPath(directory, (int64)".gitignore"), ignore, KrtDriverStringLength(ignore))) {
+        KrtDriverError("E_OUTPUT", "unable to write new project");
+        return 1;
+    }
+    if (companion_name != 0 &&
+        !KrtDriverWriteFile(KrtDriverJoinPath(source_dir, companion_name), companion_source,
+        KrtDriverStringLength(companion_source))) {
+        KrtDriverError("E_OUTPUT", "unable to write new project source");
+        return 1;
+    }
+    KrtDriverPrint((string)KrtProjectCat((int64)"created: ", KrtProjectCat(project_path, (int64)"\n")));
+    return 0;
 }
 
 int64 KrtProjectInfoPaths(KrtDriverPath paths) {
-    int64 result = (int64)"["; bool first = true;
+    int64 result = (int64)"[";
+    bool first = true;
     while (paths != null) {
-        if (!first) { result = KrtProjectJoin(result,(int64)","); }
-        result = KrtProjectJoin(result,KrtProjectJsonQuote(paths.value)); first = false; paths = paths.next;
-    } return KrtProjectJoin(result,(int64)"]");
+        if (!first) {
+            result = KrtProjectJoin(result, (int64)",");
+        }
+        result = KrtProjectJoin(result, KrtProjectJsonQuote(paths.value));
+        first = false;
+        paths = paths.next;
+    }
+    return KrtProjectJoin(result, (int64)"]");
 }
 
 int64 KrtProjectInfoQuote(int64 result, int64 prefix, int64 value) {
-    return KrtProjectJoin(result,KrtProjectJoin(prefix,KrtProjectJsonQuote(value)));
+    return KrtProjectJoin(result, KrtProjectJoin(prefix, KrtProjectJsonQuote(value)));
 }
 
 int32 KrtProjectInfo(KrtProject project) {
-    int64 result = KrtProjectJoin((int64)"{\"path\":",KrtProjectJsonQuote(project.path));
-    result = KrtProjectInfoQuote(result,(int64)",\"name\":",project.name);
-    result = KrtProjectInfoQuote(result,(int64)",\"type\":",project.kind);
-    result = KrtProjectInfoQuote(result,(int64)",\"output\":",project.output);
-    result = KrtProjectInfoQuote(result,(int64)",\"configuration\":",project.configuration);
-    result = KrtProjectJoin(result,KrtProjectJoin((int64)",\"sources\":",KrtProjectInfoPaths(project.sources)));
-    result = KrtProjectJoin(result,KrtProjectJoin((int64)",\"includes\":",KrtProjectInfoPaths(project.includes)));
-    result = KrtProjectJoin(result,KrtProjectJoin((int64)",\"objects\":",KrtProjectInfoPaths(project.objects)));
-    int64 output = KrtProjectJoin(result,(int64)"}\n");
-    if (output == 0) { KrtDriverError("E_MEMORY","unable to allocate project info"); return 1; }
-    KrtDriverPrint((string)output); return 0;
+    int64 result = KrtProjectJoin((int64)"{\"path\":", KrtProjectJsonQuote(project.path));
+    result = KrtProjectInfoQuote(result, (int64)",\"name\":", project.name);
+    result = KrtProjectInfoQuote(result, (int64)",\"type\":", project.kind);
+    result = KrtProjectInfoQuote(result, (int64)",\"output\":", project.output);
+    result = KrtProjectInfoQuote(result, (int64)",\"configuration\":", project.configuration);
+    result = KrtProjectJoin(result, KrtProjectJoin((int64)",\"sources\":", KrtProjectInfoPaths(project.sources)));
+    result = KrtProjectJoin(result, KrtProjectJoin((int64)",\"includes\":", KrtProjectInfoPaths(project.includes)));
+    result = KrtProjectJoin(result, KrtProjectJoin((int64)",\"objects\":", KrtProjectInfoPaths(project.objects)));
+    int64 output = KrtProjectJoin(result, (int64)"}\n");
+    if (output == 0) {
+        KrtDriverError("E_MEMORY", "unable to allocate project info");
+        return 1;
+    }
+    KrtDriverPrint((string)output);
+    return 0;
 }
 
 int32 KrtDriverProject(KrtDriverOptions options) {
-    if (KrtProjectEqual(options.command,"new")) { return KrtProjectNew(options); }
-    if (options.sources != null && options.sources.next != null) { KrtDriverError("E_OPTION","project command accepts one project path"); return 1; }
-    int64 path = (int64)"."; if (options.sources != null) { path = options.sources.value; }
-    KrtProject project = KrtProjectLoad(path,options.configuration,options.library_root,KrtProjectEqual(options.command,"clean"));
-    if (project == null) { return 1; } if (KrtProjectEqual(options.command,"clean")) { return KrtProjectClean(project); }
-    if (KrtProjectEqual(options.command,"project-info")) { return KrtProjectInfo(project); }
-    return KrtProjectBuild(project,options);
+    if (KrtProjectEqual(options.command, "new")) {
+        return KrtProjectNew(options);
+    }
+    if (options.sources != null && options.sources.next != null) {
+        KrtDriverError("E_OPTION", "project command accepts one project path");
+        return 1;
+    }
+    int64 path = (int64)".";
+    if (options.sources != null) {
+        path = options.sources.value;
+    }
+    KrtProject project =
+        KrtProjectLoad(path, options.configuration, options.library_root, KrtProjectEqual(options.command, "clean"));
+    if (project == null) {
+        return 1;
+    }
+    if (KrtProjectEqual(options.command, "clean")) {
+        return KrtProjectClean(project);
+    }
+    if (KrtProjectEqual(options.command, "project-info")) {
+        return KrtProjectInfo(project);
+    }
+    return KrtProjectBuild(project, options);
 }
 
 // Project configuration is interpreted by the native compiler driver. It is a
@@ -683,247 +1518,557 @@ class KrtProjectParser {
 }
 
 int64 KrtProjectCat(int64 first, int64 second) {
-    int64 a = KrtDriverStringLength(first); int64 b = KrtDriverStringLength(second);
+    int64 a = KrtDriverStringLength(first);
+    int64 b = KrtDriverStringLength(second);
     int64 result = KrtDriverAlloc(a + b + 1);
-    if (result == 0) { return 0; }
+    if (result == 0) {
+        return 0;
+    }
     unsafe(using krt.mem;) {
-        byte* target = (byte*)result; byte* left = (byte*)first; byte* right = (byte*)second;
-        int64 i = 0; while (i < a) { target[i] = left[i]; i++; }
-        i = 0; while (i < b) { target[a+i] = right[i]; i++; } target[a+b] = 0;
+        byte* target = (byte*)result;
+        byte* left = (byte*)first;
+        byte* right = (byte*)second;
+        int64 i = 0;
+        while (i < a) {
+            target[i] = left[i];
+            i++;
+        }
+        i = 0;
+        while (i < b) {
+            target[a + i] = right[i];
+            i++;
+        }
+        target[a + b] = 0;
     }
     return result;
 }
 
 int64 KrtProjectJoin(int64 first, int64 second) {
-    if (first == 0 || second == 0) { return 0; }
+    if (first == 0 || second == 0) {
+        return 0;
+    }
     return KrtProjectCat(first, second);
 }
 
 int64 KrtProjectDecimal(int64 number) {
     unsafe(using krt.mem;) {
-        byte* buffer = stackalloc byte[32]; int64 index = 31; buffer[index] = 0;
-        bool negative = number < 0; uint64 magnitude = (uint64)number;
-        if (negative) { magnitude = (uint64)(-(number+1))+1; }
-        do { index--; buffer[index] = (byte)(48 + magnitude % 10); magnitude = magnitude / 10; } while (magnitude != 0);
-        if (negative) { index--; buffer[index] = 45; }
-        return KrtDriverCopyString((int64)(buffer+index), 31-index);
+        byte* buffer = stackalloc byte[32];
+        int64 index = 31;
+        buffer[index] = 0;
+        bool negative = number < 0;
+        uint64 magnitude = (uint64)number;
+        if (negative) {
+            magnitude = (uint64)(-(number + 1)) + 1;
+        }
+        do {
+            index--;
+            buffer[index] = (byte)(48 + magnitude % 10);
+            magnitude = magnitude / 10;
+        } while (magnitude != 0);
+        if (negative) {
+            index--;
+            buffer[index] = 45;
+        }
+        return KrtDriverCopyString((int64)(buffer + index), 31 - index);
     }
 }
 
 int64 KrtProjectLower(int64 text) {
     int64 result = KrtDriverCopyString(text, KrtDriverStringLength(text));
-    unsafe(using krt.mem;) { byte* bytes = (byte*)result; int64 i = 0;
-        while (bytes[i] != 0) { if (bytes[i] >= 65 && bytes[i] <= 90) { bytes[i] = bytes[i]+32; } i++; }
-    } return result;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)result;
+        int64 i = 0;
+        while (bytes[i] != 0) {
+            if (bytes[i] >= 65 && bytes[i] <= 90) {
+                bytes[i] = bytes[i] + 32;
+            }
+            i++;
+        }
+    }
+    return result;
 }
 
-bool KrtProjectEqual(int64 text, string expected) { return KrtDriverStringEqual(text, (int64)expected); }
+bool KrtProjectEqual(int64 text, string expected) {
+    return KrtDriverStringEqual(text, (int64)expected);
+}
 
 bool KrtProjectEnds(int64 text, string suffix) {
-    int64 length = KrtDriverStringLength(text); int64 count = KrtDriverStringLength((int64)suffix);
-    return length >= count && KrtDriverStringEqual(text+length-count, (int64)suffix);
+    int64 length = KrtDriverStringLength(text);
+    int64 count = KrtDriverStringLength((int64)suffix);
+    return length >= count && KrtDriverStringEqual(text + length - count, (int64)suffix);
 }
 
 KrtDriverPath KrtProjectAppend(KrtDriverPath head, int64 value, bool unique) {
     KrtDriverPath tail = head;
     while (tail != null) {
-        if (unique && KrtDriverStringEqual(tail.value, value)) { return head; }
-        if (tail.next == null) { break; } tail = tail.next;
+        if (unique && KrtDriverStringEqual(tail.value, value)) {
+            return head;
+        }
+        if (tail.next == null) {
+            break;
+        }
+        tail = tail.next;
     }
-    KrtDriverPath item = new KrtDriverPath(); item.value = value;
-    if (tail == null) { return item; } tail.next = item; return head;
+    KrtDriverPath item = new KrtDriverPath();
+    item.value = value;
+    if (tail == null) {
+        return item;
+    }
+    tail.next = item;
+    return head;
 }
 
 void KrtProjectFail(KrtProjectParser parser, string message) {
-    if (parser.errors != 0) { return; } parser.errors = parser.errors+1;
+    if (parser.errors != 0) {
+        return;
+    }
+    parser.errors = parser.errors + 1;
     int64 detail = KrtProjectCat(parser.project.path, (int64)":");
     detail = KrtProjectCat(detail, KrtProjectDecimal(parser.token.line));
     detail = KrtProjectCat(detail, (int64)":");
     detail = KrtProjectCat(detail, KrtProjectDecimal(parser.token.column));
-    detail = KrtProjectCat(detail, (int64)": "); detail = KrtProjectCat(detail, (int64)message);
+    detail = KrtProjectCat(detail, (int64)": ");
+    detail = KrtProjectCat(detail, (int64)message);
     KrtDriverError("E_PROJECT", (string)detail);
 }
 
 int64 KrtProjectToken(KrtProjectParser parser) {
-    return KrtDriverCopyString(parser.lexer.source+parser.token.start, parser.token.length);
+    return KrtDriverCopyString(parser.lexer.source + parser.token.start, parser.token.length);
 }
 
 bool KrtProjectIs(KrtProjectParser parser, string word) {
     int64 count = KrtDriverStringLength((int64)word);
-    if (parser.token.length != count) { return false; }
-    unsafe(using krt.mem;) { byte* source = (byte*)parser.lexer.source; byte* expected = (byte*)(int64)word;
-        int64 i = 0; while (i < count) { if (source[parser.token.start+i] != expected[i]) { return false; } i++; }
-    } return true;
+    if (parser.token.length != count) {
+        return false;
+    }
+    unsafe(using krt.mem;) {
+        byte* source = (byte*)parser.lexer.source;
+        byte* expected = (byte*)(int64)word;
+        int64 i = 0;
+        while (i < count) {
+            if (source[parser.token.start + i] != expected[i]) {
+                return false;
+            }
+            i++;
+        }
+    }
+    return true;
 }
 
 void KrtProjectNext(KrtProjectParser parser) {
-    if (parser.errors != 0) { return; }
+    if (parser.errors != 0) {
+        return;
+    }
     KrtLexerNextMode(parser.lexer, parser.token, false);
-    if (parser.token.kind == KrtTokenKind.Invalid) { KrtProjectFail(parser, "unrecognized configuration token"); }
+    if (parser.token.kind == KrtTokenKind.Invalid) {
+        KrtProjectFail(parser, "unrecognized configuration token");
+    }
 }
 
 bool KrtProjectTake(KrtProjectParser parser, string word) {
     if (!KrtProjectIs(parser, word)) {
         int64 message = KrtProjectCat((int64)"expected '", (int64)word);
-        message = KrtProjectCat(message, (int64)"'"); KrtProjectFail(parser, (string)message); return false;
-    } KrtProjectNext(parser); return true;
+        message = KrtProjectCat(message, (int64)"'");
+        KrtProjectFail(parser, (string)message);
+        return false;
+    }
+    KrtProjectNext(parser);
+    return true;
 }
 
 KrtProjectValue KrtProjectString(int64 text) {
-    KrtProjectValue value = new KrtProjectValue(); value.kind = 1; value.text = text; return value;
+    KrtProjectValue value = new KrtProjectValue();
+    value.kind = 1;
+    value.text = text;
+    return value;
 }
 
 KrtProjectValue KrtProjectBoolean(bool flag) {
-    KrtProjectValue value = new KrtProjectValue(); value.kind = 3; value.number = flag ? 1 : 0;
-    value.text = (int64)"False"; if (flag) { value.text = (int64)"True"; } return value;
+    KrtProjectValue value = new KrtProjectValue();
+    value.kind = 3;
+    value.number = flag ? 1 : 0;
+    value.text = (int64)"False";
+    if (flag) {
+        value.text = (int64)"True";
+    }
+    return value;
 }
 
 bool KrtProjectTruth(KrtProjectValue value) {
-    if (value == null) { return false; } return value.kind == 1 ? KrtDriverStringLength(value.text) != 0 : value.number != 0;
+    if (value == null) {
+        return false;
+    }
+    return value.kind == 1 ? KrtDriverStringLength(value.text) != 0 : value.number != 0;
 }
 
 KrtProjectValue KrtProjectLookup(KrtProjectParser parser, int64 name) {
     KrtProjectVariable variable = parser.variables;
-    while (variable != null) { if (KrtDriverStringEqual(variable.name, name)) { return variable.value; } variable = variable.next; }
+    while (variable != null) {
+        if (KrtDriverStringEqual(variable.name, name)) {
+            return variable.value;
+        }
+        variable = variable.next;
+    }
     return null;
 }
 
 void KrtProjectAssign(KrtProjectParser parser, int64 name, KrtProjectValue value) {
     KrtProjectVariable variable = parser.variables;
     while (variable != null) {
-        if (KrtDriverStringEqual(variable.name, name)) { variable.value = value; return; } variable = variable.next;
+        if (KrtDriverStringEqual(variable.name, name)) {
+            variable.value = value;
+            return;
+        }
+        variable = variable.next;
     }
-    variable = new KrtProjectVariable(); variable.name = name; variable.value = value;
-    variable.next = parser.variables; parser.variables = variable;
+    variable = new KrtProjectVariable();
+    variable.name = name;
+    variable.value = value;
+    variable.next = parser.variables;
+    parser.variables = variable;
 }
 
 KrtProjectVariable KrtProjectSnapshot(KrtProjectVariable variables) {
-    KrtProjectVariable head = null; KrtProjectVariable tail = null;
-    while (variables != null) { KrtProjectVariable copy = new KrtProjectVariable(); copy.name = variables.name; copy.value = variables.value;
-        if (tail == null) { head = copy; } else { tail.next = copy; } tail = copy; variables = variables.next;
-    } return head;
+    KrtProjectVariable head = null;
+    KrtProjectVariable tail = null;
+    while (variables != null) {
+        KrtProjectVariable copy = new KrtProjectVariable();
+        copy.name = variables.name;
+        copy.value = variables.value;
+        if (tail == null) {
+            head = copy;
+        } else {
+            tail.next = copy;
+        }
+        tail = copy;
+        variables = variables.next;
+    }
+    return head;
 }
 
 int64 KrtProjectExpand(KrtProjectParser parser, int64 text) {
-    int64 result = (int64)""; int64 start = 0; int64 index = 0; int64 length = KrtDriverStringLength(text);
-    unsafe(using krt.mem;) { byte* bytes = (byte*)text;
+    int64 result = (int64)"";
+    int64 start = 0;
+    int64 index = 0;
+    int64 length = KrtDriverStringLength(text);
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)text;
         while (index < length) {
-            if (bytes[index] == 36 && index+1 < length && bytes[index+1] == 123) {
-                int64 end = index+2; while (end < length && bytes[end] != 125) { end++; }
-                if (end == length) { index++; continue; }
-                result = KrtProjectCat(result, KrtDriverCopyString(text+start, index-start));
-                int64 name = KrtDriverCopyString(text+index+2, end-index-2); int64 replacement = 0;
-                if (end-index-2 >= 4 && bytes[index+2] == 101 && bytes[index+3] == 110 && bytes[index+4] == 118 && bytes[index+5] == 58) {
-                    replacement = KrtDriverGetEnv((string)(name+4)); if (replacement == 0) { replacement = (int64)""; }
-                } else { KrtProjectValue variable = KrtProjectLookup(parser, name);
-                    if (variable == null) { KrtProjectFail(parser,(string)KrtProjectCat((int64)"unknown variable in string expansion: ",name)); return 0; } replacement = variable.text;
+            if (bytes[index] == 36 && index + 1 < length && bytes[index + 1] == 123) {
+                int64 end = index + 2;
+                while (end < length && bytes[end] != 125) {
+                    end++;
                 }
-                result = KrtProjectCat(result, replacement); index = end+1; start = index;
-            } else { index++; }
+                if (end == length) {
+                    index++;
+                    continue;
+                }
+                result = KrtProjectCat(result, KrtDriverCopyString(text + start, index - start));
+                int64 name = KrtDriverCopyString(text + index + 2, end - index - 2);
+                int64 replacement = 0;
+                if (end - index - 2 >= 4 && bytes[index + 2] == 101 && bytes[index + 3] == 110 && bytes[index + 4] ==
+                    118 && bytes[index + 5] == 58) {
+                    replacement = KrtDriverGetEnv((string)(name + 4));
+                    if (replacement == 0) {
+                        replacement = (int64)"";
+                    }
+                } else {
+                    KrtProjectValue variable = KrtProjectLookup(parser, name);
+                    if (variable == null) {
+                        KrtProjectFail(parser,
+                            (string)KrtProjectCat((int64)"unknown variable in string expansion: ", name));
+                        return 0;
+                    }
+                    replacement = variable.text;
+                }
+                result = KrtProjectCat(result, replacement);
+                index = end + 1;
+                start = index;
+            } else {
+                index++;
+            }
         }
     }
-    return KrtProjectCat(result, KrtDriverCopyString(text+start, length-start));
+    return KrtProjectCat(result, KrtDriverCopyString(text + start, length - start));
 }
 
 int64 KrtProjectQuoted(KrtProjectParser parser, bool expand) {
-    if (parser.token.category != KrtTokenCategory.String) { KrtProjectFail(parser, "expected string"); return 0; }
-    int64 result = KrtDriverAlloc(parser.token.length+1); int64 count = 0;
-    unsafe(using krt.mem;) { byte* source = (byte*)parser.lexer.source; byte* output = (byte*)result;
-        int64 index = parser.token.start+1; int64 end = parser.token.start+parser.token.length-1;
+    if (parser.token.category != KrtTokenCategory.String) {
+        KrtProjectFail(parser, "expected string");
+        return 0;
+    }
+    int64 result = KrtDriverAlloc(parser.token.length + 1);
+    int64 count = 0;
+    unsafe(using krt.mem;) {
+        byte* source = (byte*)parser.lexer.source;
+        byte* output = (byte*)result;
+        int64 index = parser.token.start + 1;
+        int64 end = parser.token.start + parser.token.length - 1;
         while (index < end) {
             int64 value = source[index++];
             if (value == 92) {
-                if (index >= end) { KrtProjectFail(parser, "invalid string escape"); return 0; }
+                if (index >= end) {
+                    KrtProjectFail(parser, "invalid string escape");
+                    return 0;
+                }
                 value = source[index++];
-                if (value == 110) { value = 10; } else if (value == 114) { value = 13; } else if (value == 116) { value = 9; }
-                else if (value == 98) { value = 8; } else if (value == 102) { value = 12; }
-                else if (value == 117) {
-                    int64 scalar = 0; int64 n = 0;
-                    while (n < 4) { if (index >= end || lexer_hex_digit(source[index]) < 0) { KrtProjectFail(parser, "invalid Unicode escape"); return 0; }
-                        scalar = scalar*16+lexer_hex_digit(source[index++]); n++; }
+                if (value == 110) {
+                    value = 10;
+                } else if (value == 114) {
+                    value = 13;
+                } else if (value == 116) {
+                    value = 9;
+                } else if (value == 98) {
+                    value = 8;
+                } else if (value == 102) {
+                    value = 12;
+                } else if (value == 117) {
+                    int64 scalar = 0;
+                    int64 n = 0;
+                    while (n < 4) {
+                        if (index >= end || lexer_hex_digit(source[index]) < 0) {
+                            KrtProjectFail(parser, "invalid Unicode escape");
+                            return 0;
+                        }
+                        scalar = scalar * 16 + lexer_hex_digit(source[index++]);
+                        n++;
+                    }
                     if (scalar >= 55296 && scalar <= 56319) {
-                        if (index+6 > end || source[index] != 92 || source[index+1] != 117) { KrtProjectFail(parser, "unpaired Unicode surrogate"); return 0; }
-                        index += 2; int64 low = 0; n = 0; while (n < 4) { if (lexer_hex_digit(source[index]) < 0) { KrtProjectFail(parser, "invalid Unicode escape"); return 0; }
-                            low = low*16+lexer_hex_digit(source[index++]); n++; }
-                        if (low < 56320 || low > 57343) { KrtProjectFail(parser, "unpaired Unicode surrogate"); return 0; }
-                        scalar = 65536+(scalar-55296)*1024+low-56320;
-                    } else if (scalar >= 56320 && scalar <= 57343) { KrtProjectFail(parser, "unpaired Unicode surrogate"); return 0; }
-                    if (scalar == 0) { KrtProjectFail(parser, "NUL is not allowed in project strings"); return 0; }
-                    if (scalar < 128) { output[count++] = (byte)scalar; }
-                    else if (scalar < 2048) { output[count++] = (byte)(192+scalar/64); output[count++] = (byte)(128+scalar%64); }
-                    else if (scalar < 65536) { output[count++] = (byte)(224+scalar/4096); output[count++] = (byte)(128+scalar/64%64); output[count++] = (byte)(128+scalar%64); }
-                    else { output[count++] = (byte)(240+scalar/262144); output[count++] = (byte)(128+scalar/4096%64); output[count++] = (byte)(128+scalar/64%64); output[count++] = (byte)(128+scalar%64); }
+                        if (index + 6 > end || source[index] != 92 || source[index + 1] != 117) {
+                            KrtProjectFail(parser, "unpaired Unicode surrogate");
+                            return 0;
+                        }
+                        index += 2;
+                        int64 low = 0;
+                        n = 0;
+                        while (n < 4) {
+                            if (lexer_hex_digit(source[index]) < 0) {
+                                KrtProjectFail(parser, "invalid Unicode escape");
+                                return 0;
+                            }
+                            low = low * 16 + lexer_hex_digit(source[index++]);
+                            n++;
+                        }
+                        if (low < 56320 || low > 57343) {
+                            KrtProjectFail(parser, "unpaired Unicode surrogate");
+                            return 0;
+                        }
+                        scalar = 65536 + (scalar - 55296) * 1024 + low - 56320;
+                    } else if (scalar >= 56320 && scalar <= 57343) {
+                        KrtProjectFail(parser, "unpaired Unicode surrogate");
+                        return 0;
+                    }
+                    if (scalar == 0) {
+                        KrtProjectFail(parser, "NUL is not allowed in project strings");
+                        return 0;
+                    }
+                    if (scalar < 128) {
+                        output[count++] = (byte)scalar;
+                    } else if (scalar < 2048) {
+                        output[count++] = (byte)(192 + scalar / 64);
+                        output[count++] = (byte)(128 + scalar % 64);
+                    } else if (scalar < 65536) {
+                        output[count++] = (byte)(224 + scalar / 4096);
+                        output[count++] = (byte)(128 + scalar / 64 % 64);
+                        output[count++] = (byte)(128 + scalar % 64);
+                    } else {
+                        output[count++] = (byte)(240 + scalar / 262144);
+                        output[count++] = (byte)(128 + scalar / 4096 % 64);
+                        output[count++] = (byte)(128 + scalar / 64 % 64);
+                        output[count++] = (byte)(128 + scalar % 64);
+                    }
                     continue;
-                } else if (value != 34 && value != 92 && value != 47) { KrtProjectFail(parser, "invalid string escape"); return 0; }
-            } else if (value < 32) { KrtProjectFail(parser, "control character in string"); return 0; }
+                } else if (value != 34 && value != 92 && value != 47) {
+                    KrtProjectFail(parser, "invalid string escape");
+                    return 0;
+                }
+            } else if (value < 32) {
+                KrtProjectFail(parser, "control character in string");
+                return 0;
+            }
             output[count++] = (byte)value;
-        } output[count] = 0;
+        }
+        output[count] = 0;
     }
-    KrtProjectNext(parser); if (expand) { return KrtProjectExpand(parser,result); } return result;
+    KrtProjectNext(parser);
+    if (expand) {
+        return KrtProjectExpand(parser, result);
+    }
+    return result;
 }
 
 KrtProjectValue KrtProjectPrimary(KrtProjectParser parser) {
-    if (parser.errors != 0) { return null; }
-    if (KrtProjectIs(parser, "(")) { KrtProjectNext(parser); KrtProjectValue value = KrtProjectExpression(parser, 0); KrtProjectTake(parser, ")"); return value; }
-    if (KrtProjectIs(parser, "!")) { KrtProjectNext(parser); return KrtProjectBoolean(!KrtProjectTruth(KrtProjectPrimary(parser))); }
-    if (parser.token.category == KrtTokenCategory.String) { return KrtProjectString(KrtProjectQuoted(parser, true)); }
-    if (parser.token.category == KrtTokenCategory.Integer) {
-        int64 text = KrtProjectToken(parser); int64 start = 0; int64 length = parser.token.length;
-        unsafe(using krt.mem;) { byte* bytes = (byte*)text; int64 i = 0;
-            while (i < length) { if (!lexer_digit(bytes[i])) { KrtProjectFail(parser, "expected decimal configuration integer"); return null; } i++; }
-            while (start < length-1 && bytes[start] == 48) { start++; }
-        }
-        KrtProjectValue value = new KrtProjectValue(); value.kind = 2; value.text = KrtDriverCopyString(text+start,length-start);
-        value.number = KrtProjectEqual(value.text,"0") ? 0 : 1; KrtProjectNext(parser); return value;
+    if (parser.errors != 0) {
+        return null;
     }
-    int64 name = KrtProjectToken(parser); KrtProjectValue value = KrtProjectLookup(parser, name);
-    if (value == null) { KrtProjectFail(parser,(string)KrtProjectCat((int64)"unknown variable: ",name)); return null; } KrtProjectNext(parser); return value;
+    if (KrtProjectIs(parser, "(")) {
+        KrtProjectNext(parser);
+        KrtProjectValue value = KrtProjectExpression(parser, 0);
+        KrtProjectTake(parser, ")");
+        return value;
+    }
+    if (KrtProjectIs(parser, "!")) {
+        KrtProjectNext(parser);
+        return KrtProjectBoolean(!KrtProjectTruth(KrtProjectPrimary(parser)));
+    }
+    if (parser.token.category == KrtTokenCategory.String) {
+        return KrtProjectString(KrtProjectQuoted(parser, true));
+    }
+    if (parser.token.category == KrtTokenCategory.Integer) {
+        int64 text = KrtProjectToken(parser);
+        int64 start = 0;
+        int64 length = parser.token.length;
+        unsafe(using krt.mem;) {
+            byte* bytes = (byte*)text;
+            int64 i = 0;
+            while (i < length) {
+                if (!lexer_digit(bytes[i])) {
+                    KrtProjectFail(parser, "expected decimal configuration integer");
+                    return null;
+                }
+                i++;
+            }
+            while (start < length - 1 && bytes[start] == 48) {
+                start++;
+            }
+        }
+        KrtProjectValue value = new KrtProjectValue();
+        value.kind = 2;
+        value.text = KrtDriverCopyString(text + start, length - start);
+        value.number = KrtProjectEqual(value.text, "0") ? 0 : 1;
+        KrtProjectNext(parser);
+        return value;
+    }
+    int64 name = KrtProjectToken(parser);
+    KrtProjectValue value = KrtProjectLookup(parser, name);
+    if (value == null) {
+        KrtProjectFail(parser, (string)KrtProjectCat((int64)"unknown variable: ", name));
+        return null;
+    }
+    KrtProjectNext(parser);
+    return value;
 }
 
 int32 KrtProjectPrecedence(KrtProjectParser parser) {
-    if (KrtProjectIs(parser,"||")) { return 1; } if (KrtProjectIs(parser,"&&")) { return 2; }
-    if (KrtProjectIs(parser,"==") || KrtProjectIs(parser,"!=")) { return 3; } if (KrtProjectIs(parser,"+")) { return 4; } return -1;
+    if (KrtProjectIs(parser, "||")) {
+        return 1;
+    }
+    if (KrtProjectIs(parser, "&&")) {
+        return 2;
+    }
+    if (KrtProjectIs(parser, "==") || KrtProjectIs(parser, "!=")) {
+        return 3;
+    }
+    if (KrtProjectIs(parser, "+")) {
+        return 4;
+    }
+    return -1;
 }
 
 KrtProjectValue KrtProjectExpression(KrtProjectParser parser, int32 minimum) {
-    parser.depth = parser.depth+1; if (parser.depth > 128) { KrtProjectFail(parser, "configuration nesting limit exceeded"); parser.depth = parser.depth-1; return null; }
+    parser.depth = parser.depth + 1;
+    if (parser.depth > 128) {
+        KrtProjectFail(parser, "configuration nesting limit exceeded");
+        parser.depth = parser.depth - 1;
+        return null;
+    }
     KrtProjectValue value = KrtProjectPrimary(parser);
     while (parser.errors == 0 && KrtProjectPrecedence(parser) >= minimum) {
-        int32 precedence = KrtProjectPrecedence(parser); int64 operation = KrtProjectToken(parser); KrtProjectNext(parser);
-        KrtProjectValue right = KrtProjectExpression(parser, precedence+1);
-        if (value == null || right == null) { break; }
-        if (KrtProjectEqual(operation,"+")) { if (value.kind != 1 || right.kind != 1) { KrtProjectFail(parser,"configuration + accepts strings only"); break; }
-            value = KrtProjectString(KrtProjectCat(value.text,right.text));
-        } else if (KrtProjectEqual(operation,"==") || KrtProjectEqual(operation,"!=")) {
-            bool same = value.kind == right.kind && (value.kind == 3 ? value.number == right.number : KrtDriverStringEqual(value.text,right.text));
+        int32 precedence = KrtProjectPrecedence(parser);
+        int64 operation = KrtProjectToken(parser);
+        KrtProjectNext(parser);
+        KrtProjectValue right = KrtProjectExpression(parser, precedence + 1);
+        if (value == null || right == null) {
+            break;
+        }
+        if (KrtProjectEqual(operation, "+")) {
+            if (value.kind != 1 || right.kind != 1) {
+                KrtProjectFail(parser, "configuration + accepts strings only");
+                break;
+            }
+            value = KrtProjectString(KrtProjectCat(value.text, right.text));
+        } else if (KrtProjectEqual(operation, "==") || KrtProjectEqual(operation, "!=")) {
+            bool same = value.kind == right.kind &&
+                (value.kind == 3 ? value.number == right.number : KrtDriverStringEqual(value.text, right.text));
             // Python's configuration contract compares bools and integers by value.
-            if (value.kind == 2 && right.kind == 3) { string expected_number = "0"; if (right.number != 0) { expected_number = "1"; } same = KrtProjectEqual(value.text,expected_number); }
-            if (value.kind == 3 && right.kind == 2) { string expected_number = "0"; if (value.number != 0) { expected_number = "1"; } same = KrtProjectEqual(right.text,expected_number); }
-            if (KrtProjectEqual(operation,"!=")) { same = !same; }
+            if (value.kind == 2 && right.kind == 3) {
+                string expected_number = "0";
+                if (right.number != 0) {
+                    expected_number = "1";
+                }
+                same = KrtProjectEqual(value.text, expected_number);
+            }
+            if (value.kind == 3 && right.kind == 2) {
+                string expected_number = "0";
+                if (value.number != 0) {
+                    expected_number = "1";
+                }
+                same = KrtProjectEqual(right.text, expected_number);
+            }
+            if (KrtProjectEqual(operation, "!=")) {
+                same = !same;
+            }
             value = KrtProjectBoolean(same);
-        } else if (KrtProjectEqual(operation,"&&")) { value = KrtProjectBoolean(KrtProjectTruth(value) && KrtProjectTruth(right)); }
-        else { value = KrtProjectBoolean(KrtProjectTruth(value) || KrtProjectTruth(right)); }
-    } parser.depth = parser.depth-1; return value;
+        } else if (KrtProjectEqual(operation, "&&")) {
+            value = KrtProjectBoolean(KrtProjectTruth(value) && KrtProjectTruth(right));
+        } else {
+            value = KrtProjectBoolean(KrtProjectTruth(value) || KrtProjectTruth(right));
+        }
+    }
+    parser.depth = parser.depth - 1;
+    return value;
 }
 
 int32 KrtProjectOption(int64 name) {
     name = KrtProjectLower(name);
-    if (KrtProjectEqual(name,"project") || KrtProjectEqual(name,"name")) { return 1; }
-    if (KrtProjectEqual(name,"type")) { return 2; } if (KrtProjectEqual(name,"output")) { return 3; }
-    if (KrtProjectEqual(name,"sources") || KrtProjectEqual(name,"source")) { return 4; }
-    if (KrtProjectEqual(name,"libraries") || KrtProjectEqual(name,"using")) { return 5; }
-    if (KrtProjectEqual(name,"includes") || KrtProjectEqual(name,"include") || KrtProjectEqual(name,"includepaths")) { return 6; }
-    if (KrtProjectEqual(name,"optimization") || KrtProjectEqual(name,"optimize")) { return 7; }
-    if (KrtProjectEqual(name,"target")) { return 8; } if (KrtProjectEqual(name,"version")) { return 9; }
-    if (KrtProjectEqual(name,"description")) { return 10; }
-    if (KrtProjectEqual(name,"compiletogether") || KrtProjectEqual(name,"compile_together")) { return 11; } return 0;
+    if (KrtProjectEqual(name, "project") || KrtProjectEqual(name, "name")) {
+        return 1;
+    }
+    if (KrtProjectEqual(name, "type")) {
+        return 2;
+    }
+    if (KrtProjectEqual(name, "output")) {
+        return 3;
+    }
+    if (KrtProjectEqual(name, "sources") || KrtProjectEqual(name, "source")) {
+        return 4;
+    }
+    if (KrtProjectEqual(name, "libraries") || KrtProjectEqual(name, "using")) {
+        return 5;
+    }
+    if (KrtProjectEqual(name, "includes") || KrtProjectEqual(name, "include") ||
+        KrtProjectEqual(name, "includepaths")) {
+        return 6;
+    }
+    if (KrtProjectEqual(name, "optimization") || KrtProjectEqual(name, "optimize")) {
+        return 7;
+    }
+    if (KrtProjectEqual(name, "target")) {
+        return 8;
+    }
+    if (KrtProjectEqual(name, "version")) {
+        return 9;
+    }
+    if (KrtProjectEqual(name, "description")) {
+        return 10;
+    }
+    if (KrtProjectEqual(name, "compiletogether") || KrtProjectEqual(name, "compile_together")) {
+        return 11;
+    }
+    return 0;
 }
 
 bool KrtProjectSet(KrtProjectParser parser, int64 name, KrtProjectValue values, bool active) {
     int32 option = KrtProjectOption(name);
-    if (option == 0) { KrtProjectFail(parser,(string)KrtProjectCat((int64)"unknown project option: ",name)); return false; }
+    if (option == 0) {
+        KrtProjectFail(parser, (string)KrtProjectCat((int64)"unknown project option: ", name));
+        return false;
+    }
     if (option == 11) {
-        if (values == null || values.next != null || values.kind != 3) { KrtProjectFail(parser,"CompileTogether requires one boolean"); return false; }
+        if (values == null || values.next != null || values.kind != 3) {
+            KrtProjectFail(parser, "CompileTogether requires one boolean");
+            return false;
+        }
         if (active) {
             parser.project.compile_together = values.number != 0;
             parser.project.compile_together_set = true;
@@ -931,185 +2076,480 @@ bool KrtProjectSet(KrtProjectParser parser, int64 name, KrtProjectValue values, 
         return true;
     }
     if (option >= 4 && option <= 6) {
-        while (values != null) { if (values.kind != 1) { KrtProjectFail(parser,"project path options require string paths"); return false; }
-            if (active) { if (option == 4) { parser.project.patterns = KrtProjectAppend(parser.project.patterns,values.text,false); }
-                else if (option == 5) { parser.project.libraries = KrtProjectAppend(parser.project.libraries,values.text,false); }
-                else { parser.project.includes = KrtProjectAppend(parser.project.includes,values.text,false); }
-            } values = values.next;
-        } return true;
+        while (values != null) {
+            if (values.kind != 1) {
+                KrtProjectFail(parser, "project path options require string paths");
+                return false;
+            }
+            if (active) {
+                if (option == 4) {
+                    parser.project.patterns = KrtProjectAppend(parser.project.patterns, values.text, false);
+                } else if (option == 5) {
+                    parser.project.libraries = KrtProjectAppend(parser.project.libraries, values.text, false);
+                } else {
+                    parser.project.includes = KrtProjectAppend(parser.project.includes, values.text, false);
+                }
+            }
+            values = values.next;
+        }
+        return true;
     }
-    if (values == null || values.next != null || (values.kind != 1 && values.kind != 2)) { KrtProjectFail(parser,"project option requires one string or integer"); return false; }
-    if (!active) { return true; }
-    if (option == 1) { parser.project.name = values.text; } else if (option == 2) { parser.project.kind = values.text; }
-    else if (option == 3) { parser.project.output = values.text; } else if (option == 7) { parser.project.optimization = values.text; parser.project.optimization_set = true; }
-    else if (option == 8) { parser.project.target = values.text; parser.project.target_set = true; } else if (option == 9) { parser.project.version = values.text; }
-    else if (option == 10) { parser.project.description = values.text; } return true;
+    if (values == null || values.next != null || (values.kind != 1 && values.kind != 2)) {
+        KrtProjectFail(parser, "project option requires one string or integer");
+        return false;
+    }
+    if (!active) {
+        return true;
+    }
+    if (option == 1) {
+        parser.project.name = values.text;
+    } else if (option == 2) {
+        parser.project.kind = values.text;
+    } else if (option == 3) {
+        parser.project.output = values.text;
+    } else if (option == 7) {
+        parser.project.optimization = values.text;
+        parser.project.optimization_set = true;
+    } else if (option == 8) {
+        parser.project.target = values.text;
+        parser.project.target_set = true;
+    } else if (option == 9) {
+        parser.project.version = values.text;
+    } else if (option == 10) {
+        parser.project.description = values.text;
+    }
+    return true;
 }
 
 KrtProjectValue KrtProjectValueCopy(KrtProjectValue original) {
-    if (original == null) { return null; } KrtProjectValue result = new KrtProjectValue(); result.kind = original.kind;
-    result.text = original.text; result.number = original.number; return result;
+    if (original == null) {
+        return null;
+    }
+    KrtProjectValue result = new KrtProjectValue();
+    result.kind = original.kind;
+    result.text = original.text;
+    result.number = original.number;
+    return result;
 }
 
 void KrtProjectStatement(KrtProjectParser parser, bool active) {
-    if (parser.errors != 0) { return; }
-    parser.depth = parser.depth+1; if (parser.depth > 128) { KrtProjectFail(parser,"configuration nesting limit exceeded"); parser.depth = parser.depth-1; return; }
-    if (KrtProjectIs(parser,"{")) {
-        KrtProjectNext(parser); while (parser.errors == 0 && !KrtProjectIs(parser,"}")) {
-            if (parser.token.kind == KrtTokenKind.Eof) { KrtProjectFail(parser,"unexpected end of configuration"); break; }
-            KrtProjectStatement(parser,active);
-        } KrtProjectTake(parser,"}");
-    } else if (KrtProjectIs(parser,"if")) {
-        KrtProjectNext(parser); KrtProjectTake(parser,"("); bool condition = KrtProjectTruth(KrtProjectExpression(parser,0)); KrtProjectTake(parser,")");
-        KrtProjectVariable previous = KrtProjectSnapshot(parser.variables); KrtProjectStatement(parser,active && condition);
-        if (!active || !condition) { parser.variables = previous; }
-        if (KrtProjectIs(parser,"else")) { KrtProjectNext(parser); previous = KrtProjectSnapshot(parser.variables);
-            KrtProjectStatement(parser,active && !condition); if (!active || condition) { parser.variables = previous; }
+    if (parser.errors != 0) {
+        return;
+    }
+    parser.depth = parser.depth + 1;
+    if (parser.depth > 128) {
+        KrtProjectFail(parser, "configuration nesting limit exceeded");
+        parser.depth = parser.depth - 1;
+        return;
+    }
+    if (KrtProjectIs(parser, "{")) {
+        KrtProjectNext(parser);
+        while (parser.errors == 0 && !KrtProjectIs(parser, "}")) {
+            if (parser.token.kind == KrtTokenKind.Eof) {
+                KrtProjectFail(parser, "unexpected end of configuration");
+                break;
+            }
+            KrtProjectStatement(parser, active);
         }
-    } else if (KrtProjectIs(parser,"string") || KrtProjectIs(parser,"var") || KrtProjectIs(parser,"let")) {
-        KrtProjectNext(parser); if (parser.token.category != KrtTokenCategory.Identifier) { KrtProjectFail(parser,"expected variable name"); }
-        int64 name = KrtProjectToken(parser); KrtProjectNext(parser); KrtProjectTake(parser,"=");
-        KrtProjectValue value = KrtProjectExpression(parser,0); KrtProjectTake(parser,";"); KrtProjectAssign(parser,name,value);
+        KrtProjectTake(parser, "}");
+    } else if (KrtProjectIs(parser, "if")) {
+        KrtProjectNext(parser);
+        KrtProjectTake(parser, "(");
+        bool condition = KrtProjectTruth(KrtProjectExpression(parser, 0));
+        KrtProjectTake(parser, ")");
+        KrtProjectVariable previous = KrtProjectSnapshot(parser.variables);
+        KrtProjectStatement(parser, active && condition);
+        if (!active || !condition) {
+            parser.variables = previous;
+        }
+        if (KrtProjectIs(parser, "else")) {
+            KrtProjectNext(parser);
+            previous = KrtProjectSnapshot(parser.variables);
+            KrtProjectStatement(parser, active && !condition);
+            if (!active || condition) {
+                parser.variables = previous;
+            }
+        }
+    } else if (KrtProjectIs(parser, "string") || KrtProjectIs(parser, "var") || KrtProjectIs(parser, "let")) {
+        KrtProjectNext(parser);
+        if (parser.token.category != KrtTokenCategory.Identifier) {
+            KrtProjectFail(parser, "expected variable name");
+        }
+        int64 name = KrtProjectToken(parser);
+        KrtProjectNext(parser);
+        KrtProjectTake(parser, "=");
+        KrtProjectValue value = KrtProjectExpression(parser, 0);
+        KrtProjectTake(parser, ";");
+        KrtProjectAssign(parser, name, value);
     } else {
-        int64 name = KrtProjectToken(parser); KrtProjectNext(parser); bool receiver_method = false;
-        if (KrtDriverStringEqual(name,parser.receiver) && KrtProjectIs(parser,".")) { receiver_method = true; KrtProjectNext(parser); name = KrtProjectToken(parser); KrtProjectNext(parser); }
-        else if (KrtProjectIs(parser,"=") && KrtProjectLookup(parser,name) != null) {
-            KrtProjectNext(parser); KrtProjectValue value = KrtProjectExpression(parser,0); KrtProjectTake(parser,";"); KrtProjectAssign(parser,name,value); parser.depth = parser.depth-1; return;
+        int64 name = KrtProjectToken(parser);
+        KrtProjectNext(parser);
+        bool receiver_method = false;
+        if (KrtDriverStringEqual(name, parser.receiver) && KrtProjectIs(parser, ".")) {
+            receiver_method = true;
+            KrtProjectNext(parser);
+            name = KrtProjectToken(parser);
+            KrtProjectNext(parser);
+        } else if (KrtProjectIs(parser, "=") && KrtProjectLookup(parser, name) != null) {
+            KrtProjectNext(parser);
+            KrtProjectValue value = KrtProjectExpression(parser, 0);
+            KrtProjectTake(parser, ";");
+            KrtProjectAssign(parser, name, value);
+            parser.depth = parser.depth - 1;
+            return;
         }
-        if (!KrtProjectIs(parser,"(") || (!receiver_method && KrtProjectOption(name) == 0)) { KrtProjectFail(parser,"unsupported configuration statement"); parser.depth = parser.depth-1; return; }
-        KrtProjectNext(parser); KrtProjectValue values = null; KrtProjectValue tail = null;
-        if (!KrtProjectIs(parser,")")) { while (parser.errors == 0) {
-            KrtProjectValue value = KrtProjectValueCopy(KrtProjectExpression(parser,0));
-            if (tail == null) { values = value; } else { tail.next = value; } tail = value;
-            if (!KrtProjectIs(parser,",")) { break; } KrtProjectNext(parser);
-        } }
-        KrtProjectTake(parser,")"); KrtProjectTake(parser,";"); if (parser.errors == 0) { KrtProjectSet(parser,name,values,active); }
-    } parser.depth = parser.depth-1;
+        if (!KrtProjectIs(parser, "(") || (!receiver_method && KrtProjectOption(name) == 0)) {
+            KrtProjectFail(parser, "unsupported configuration statement");
+            parser.depth = parser.depth - 1;
+            return;
+        }
+        KrtProjectNext(parser);
+        KrtProjectValue values = null;
+        KrtProjectValue tail = null;
+        if (!KrtProjectIs(parser, ")")) {
+            while (parser.errors == 0) {
+                KrtProjectValue value = KrtProjectValueCopy(KrtProjectExpression(parser, 0));
+                if (tail == null) {
+                    values = value;
+                } else {
+                    tail.next = value;
+                }
+                tail = value;
+                if (!KrtProjectIs(parser, ",")) {
+                    break;
+                }
+                KrtProjectNext(parser);
+            }
+        }
+        KrtProjectTake(parser, ")");
+        KrtProjectTake(parser, ";");
+        if (parser.errors == 0) {
+            KrtProjectSet(parser, name, values, active);
+        }
+    }
+    parser.depth = parser.depth - 1;
 }
 
 bool KrtProjectConfigure(KrtProjectParser parser) {
     bool found = false;
     while (parser.errors == 0 && parser.token.kind != KrtTokenKind.Eof) {
-        if (KrtProjectIs(parser,"function")) {
-            if (found) { KrtProjectFail(parser,"only one Configure function is allowed"); break; } found = true;
-            KrtProjectNext(parser); KrtProjectTake(parser,"Configure"); KrtProjectTake(parser,"(");
-            if (!KrtProjectIs(parser,")")) { KrtProjectTake(parser,"Project");
-                if (parser.token.category != KrtTokenCategory.Identifier) { KrtProjectFail(parser,"expected Configure receiver"); break; }
-                parser.receiver = KrtProjectToken(parser); KrtProjectNext(parser);
-            } KrtProjectTake(parser,")"); if (!KrtProjectIs(parser,"{")) { KrtProjectFail(parser,"Configure requires a body"); break; }
-            KrtProjectStatement(parser,true);
-        } else { KrtProjectStatement(parser,true); }
+        if (KrtProjectIs(parser, "function")) {
+            if (found) {
+                KrtProjectFail(parser, "only one Configure function is allowed");
+                break;
+            }
+            found = true;
+            KrtProjectNext(parser);
+            KrtProjectTake(parser, "Configure");
+            KrtProjectTake(parser, "(");
+            if (!KrtProjectIs(parser, ")")) {
+                KrtProjectTake(parser, "Project");
+                if (parser.token.category != KrtTokenCategory.Identifier) {
+                    KrtProjectFail(parser, "expected Configure receiver");
+                    break;
+                }
+                parser.receiver = KrtProjectToken(parser);
+                KrtProjectNext(parser);
+            }
+            KrtProjectTake(parser, ")");
+            if (!KrtProjectIs(parser, "{")) {
+                KrtProjectFail(parser, "Configure requires a body");
+                break;
+            }
+            KrtProjectStatement(parser, true);
+        } else {
+            KrtProjectStatement(parser, true);
+        }
     }
-    if (!found && parser.errors == 0) { KrtProjectFail(parser,"expected function Configure(Project p)"); }
+    if (!found && parser.errors == 0) {
+        KrtProjectFail(parser, "expected function Configure(Project p)");
+    }
     return parser.errors == 0;
 }
 
 KrtProjectValue KrtProjectJsonValue(KrtProjectParser parser) {
-    if (parser.token.category == KrtTokenCategory.String) { return KrtProjectString(KrtProjectQuoted(parser,false)); }
+    if (parser.token.category == KrtTokenCategory.String) {
+        return KrtProjectString(KrtProjectQuoted(parser, false));
+    }
     if (parser.token.category == KrtTokenCategory.Integer) {
-        unsafe(using krt.mem;) { if (parser.token.length > 1 && ((byte*)parser.lexer.source)[parser.token.start] == 48) { KrtProjectFail(parser,"JSON integers must not have leading zeroes"); return null; } }
+        unsafe(using krt.mem;) {
+            if (parser.token.length > 1 && ((byte*)parser.lexer.source)[parser.token.start] == 48) {
+                KrtProjectFail(parser, "JSON integers must not have leading zeroes");
+                return null;
+            }
+        }
         return KrtProjectPrimary(parser);
     }
-    if (KrtProjectIs(parser,"-")) { KrtProjectNext(parser);
-        if (parser.token.category != KrtTokenCategory.Integer) { KrtProjectFail(parser,"expected JSON integer"); return null; }
-        unsafe(using krt.mem;) { if (parser.token.length > 1 && ((byte*)parser.lexer.source)[parser.token.start] == 48) { KrtProjectFail(parser,"JSON integers must not have leading zeroes"); return null; } }
+    if (KrtProjectIs(parser, "-")) {
+        KrtProjectNext(parser);
+        if (parser.token.category != KrtTokenCategory.Integer) {
+            KrtProjectFail(parser, "expected JSON integer");
+            return null;
+        }
+        unsafe(using krt.mem;) {
+            if (parser.token.length > 1 && ((byte*)parser.lexer.source)[parser.token.start] == 48) {
+                KrtProjectFail(parser, "JSON integers must not have leading zeroes");
+                return null;
+            }
+        }
         KrtProjectValue value = KrtProjectPrimary(parser);
-        if (value == null || value.kind != 2) { KrtProjectFail(parser,"expected JSON integer"); return null; }
-        if (!KrtProjectEqual(value.text,"0")) { value.text = KrtProjectCat((int64)"-",value.text); } return value;
+        if (value == null || value.kind != 2) {
+            KrtProjectFail(parser, "expected JSON integer");
+            return null;
+        }
+        if (!KrtProjectEqual(value.text, "0")) {
+            value.text = KrtProjectCat((int64)"-", value.text);
+        }
+        return value;
     }
-    if (KrtProjectIs(parser,"true") || KrtProjectIs(parser,"false")) { bool flag = KrtProjectIs(parser,"true"); KrtProjectNext(parser); return KrtProjectBoolean(flag); }
-    KrtProjectFail(parser,"project JSON values must be strings or integers"); return null;
+    if (KrtProjectIs(parser, "true") || KrtProjectIs(parser, "false")) {
+        bool flag = KrtProjectIs(parser, "true");
+        KrtProjectNext(parser);
+        return KrtProjectBoolean(flag);
+    }
+    KrtProjectFail(parser, "project JSON values must be strings or integers");
+    return null;
 }
 
 bool KrtProjectJson(KrtProjectParser parser) {
     // JSON never inherits the source language's comment extension.
-    unsafe(using krt.mem;) { byte* bytes = (byte*)parser.lexer.source; int64 i = 0; bool quoted = false;
-        while (i < parser.lexer.length) { int64 value = bytes[i++];
-            if (quoted && value == 92) { i++; }
-            else if (value == 34) { quoted = !quoted; }
-            else if (!quoted && value == 47) { KrtProjectFail(parser,"comments are not allowed in JSON configuration"); return false; }
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)parser.lexer.source;
+        int64 i = 0;
+        bool quoted = false;
+        while (i < parser.lexer.length) {
+            int64 value = bytes[i++];
+            if (quoted && value == 92) {
+                i++;
+            } else if (value == 34) {
+                quoted = !quoted;
+            } else if (!quoted && value == 47) {
+                KrtProjectFail(parser, "comments are not allowed in JSON configuration");
+                return false;
+            }
         }
     }
-    KrtProjectTake(parser,"{");
-    if (!KrtProjectIs(parser,"}")) { while (parser.errors == 0) {
-        int64 name = KrtProjectQuoted(parser,false); KrtProjectTake(parser,":"); KrtProjectValue values = null; KrtProjectValue tail = null;
-        if (KrtProjectIs(parser,"[")) { KrtProjectNext(parser);
-            if (!KrtProjectIs(parser,"]")) { while (parser.errors == 0) { KrtProjectValue value = KrtProjectJsonValue(parser);
-                if (tail == null) { values = value; } else { tail.next = value; } tail = value;
-                if (!KrtProjectIs(parser,",")) { break; } KrtProjectNext(parser);
-            } } KrtProjectTake(parser,"]");
-        } else { values = KrtProjectJsonValue(parser); }
-        if (parser.errors == 0) { KrtProjectSet(parser,name,values,true); }
-        if (!KrtProjectIs(parser,",")) { break; } KrtProjectNext(parser);
-    } } KrtProjectTake(parser,"}");
-    if (parser.errors == 0 && parser.token.kind != KrtTokenKind.Eof) { KrtProjectFail(parser,"unexpected text after JSON object"); }
+    KrtProjectTake(parser, "{");
+    if (!KrtProjectIs(parser, "}")) {
+        while (parser.errors == 0) {
+            int64 name = KrtProjectQuoted(parser, false);
+            KrtProjectTake(parser, ":");
+            KrtProjectValue values = null;
+            KrtProjectValue tail = null;
+            if (KrtProjectIs(parser, "[")) {
+                KrtProjectNext(parser);
+                if (!KrtProjectIs(parser, "]")) {
+                    while (parser.errors == 0) {
+                        KrtProjectValue value = KrtProjectJsonValue(parser);
+                        if (tail == null) {
+                            values = value;
+                        } else {
+                            tail.next = value;
+                        }
+                        tail = value;
+                        if (!KrtProjectIs(parser, ",")) {
+                            break;
+                        }
+                        KrtProjectNext(parser);
+                    }
+                }
+                KrtProjectTake(parser, "]");
+            } else {
+                values = KrtProjectJsonValue(parser);
+            }
+            if (parser.errors == 0) {
+                KrtProjectSet(parser, name, values, true);
+            }
+            if (!KrtProjectIs(parser, ",")) {
+                break;
+            }
+            KrtProjectNext(parser);
+        }
+    }
+    KrtProjectTake(parser, "}");
+    if (parser.errors == 0 && parser.token.kind != KrtTokenKind.Eof) {
+        KrtProjectFail(parser, "unexpected text after JSON object");
+    }
     return parser.errors == 0;
 }
 
 bool KrtProjectLegacy(KrtProjectParser parser) {
-    unsafe(using krt.mem;) { byte* bytes = (byte*)parser.lexer.source; int64 index = 0; int64 line = 1;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)parser.lexer.source;
+        int64 index = 0;
+        int64 line = 1;
         while (index < parser.lexer.length && parser.errors == 0) {
-            int64 end = index; while (end < parser.lexer.length && bytes[end] != 10 && bytes[end] != 13) { end++; }
-            int64 start = index; while (start < end && (bytes[start] == 32 || bytes[start] == 9)) { start++; }
-            parser.token.line = line; parser.token.column = start-index+1;
-            if (start < end && bytes[start] != 35 && !(bytes[start] == 47 && start+1 < end && bytes[start+1] == 47)) {
-                int64 colon = start; while (colon < end && bytes[colon] != 58) { colon++; }
-                if (colon == end) { KrtProjectFail(parser,"expected key: value"); return false; }
-                int64 name_end = colon; while (name_end > start && (bytes[name_end-1] == 32 || bytes[name_end-1] == 9)) { name_end--; }
-                int64 name = KrtDriverCopyString(parser.lexer.source+start,name_end-start); int64 cursor = colon+1;
-                KrtProjectValue values = null; KrtProjectValue tail = null;
-                while (cursor < end) {
-                    while (cursor < end && (bytes[cursor] == 32 || bytes[cursor] == 9)) { cursor++; }
-                    if (cursor >= end || bytes[cursor] == 35) { break; }
-                    int64 text = KrtDriverAlloc(end-cursor+1); if (text == 0) { KrtProjectFail(parser,"project allocation failed"); return false; } byte* target = (byte*)text; int64 count = 0; int64 quote = 0;
-                    while (cursor < end) { int64 value = bytes[cursor];
-                        if (quote == 0 && (value == 32 || value == 9 || value == 35)) { break; }
-                        cursor++; if (value == 34 || value == 39) { if (quote == 0) { quote = value; continue; } if (quote == value) { quote = 0; continue; } }
-                        if (value == 92 && quote != 39 && cursor < end) { value = bytes[cursor++]; }
-                        target[count++] = (byte)value;
-                    } target[count] = 0; if (quote != 0) { KrtProjectFail(parser,"unterminated legacy project quote"); return false; }
-                    KrtProjectValue value = KrtProjectString(text); if (tail == null) { values = value; } else { tail.next = value; } tail = value;
-                    if (cursor < end && bytes[cursor] == 35) { break; }
-                } KrtProjectSet(parser,name,values,true);
+            int64 end = index;
+            while (end < parser.lexer.length && bytes[end] != 10 && bytes[end] != 13) {
+                end++;
             }
-            index = end; if (index < parser.lexer.length && bytes[index] == 13) { index++; } if (index < parser.lexer.length && bytes[index] == 10) { index++; } line++;
+            int64 start = index;
+            while (start < end && (bytes[start] == 32 || bytes[start] == 9)) {
+                start++;
+            }
+            parser.token.line = line;
+            parser.token.column = start - index + 1;
+            if (start < end && bytes[start] != 35 &&
+                !(bytes[start] == 47 && start + 1 < end && bytes[start + 1] == 47)) {
+                int64 colon = start;
+                while (colon < end && bytes[colon] != 58) {
+                    colon++;
+                }
+                if (colon == end) {
+                    KrtProjectFail(parser, "expected key: value");
+                    return false;
+                }
+                int64 name_end = colon;
+                while (name_end > start && (bytes[name_end - 1] == 32 || bytes[name_end - 1] == 9)) {
+                    name_end--;
+                }
+                int64 name = KrtDriverCopyString(parser.lexer.source + start, name_end - start);
+                int64 cursor = colon + 1;
+                KrtProjectValue values = null;
+                KrtProjectValue tail = null;
+                while (cursor < end) {
+                    while (cursor < end && (bytes[cursor] == 32 || bytes[cursor] == 9)) {
+                        cursor++;
+                    }
+                    if (cursor >= end || bytes[cursor] == 35) {
+                        break;
+                    }
+                    int64 text = KrtDriverAlloc(end - cursor + 1);
+                    if (text == 0) {
+                        KrtProjectFail(parser, "project allocation failed");
+                        return false;
+                    }
+                    byte* target = (byte*)text;
+                    int64 count = 0;
+                    int64 quote = 0;
+                    while (cursor < end) {
+                        int64 value = bytes[cursor];
+                        if (quote == 0 && (value == 32 || value == 9 || value == 35)) {
+                            break;
+                        }
+                        cursor++;
+                        if (value == 34 || value == 39) {
+                            if (quote == 0) {
+                                quote = value;
+                                continue;
+                            }
+                            if (quote == value) {
+                                quote = 0;
+                                continue;
+                            }
+                        }
+                        if (value == 92 && quote != 39 && cursor < end) {
+                            value = bytes[cursor++];
+                        }
+                        target[count++] = (byte)value;
+                    }
+                    target[count] = 0;
+                    if (quote != 0) {
+                        KrtProjectFail(parser, "unterminated legacy project quote");
+                        return false;
+                    }
+                    KrtProjectValue value = KrtProjectString(text);
+                    if (tail == null) {
+                        values = value;
+                    } else {
+                        tail.next = value;
+                    }
+                    tail = value;
+                    if (cursor < end && bytes[cursor] == 35) {
+                        break;
+                    }
+                }
+                KrtProjectSet(parser, name, values, true);
+            }
+            index = end;
+            if (index < parser.lexer.length && bytes[index] == 13) {
+                index++;
+            }
+            if (index < parser.lexer.length && bytes[index] == 10) {
+                index++;
+            }
+            line++;
         }
-    } return parser.errors == 0;
+    }
+    return parser.errors == 0;
 }
 
 bool KrtProjectLegacyFormat(KrtDriverBuffer source) {
-    unsafe(using krt.mem;) { byte* bytes = (byte*)source.data; int64 index = 0;
+    unsafe(using krt.mem;) {
+        byte* bytes = (byte*)source.data;
+        int64 index = 0;
         while (index < source.length) {
-            int64 end = index; while (end < source.length && bytes[end] != 10 && bytes[end] != 13) { end++; }
-            int64 start = index; while (start < end && (bytes[start] == 32 || bytes[start] == 9)) { start++; }
-            int64 name_end = start; while (name_end < end && lexer_letter(bytes[name_end])) { name_end++; }
-            int64 colon = name_end; while (colon < end && (bytes[colon] == 32 || bytes[colon] == 9)) { colon++; }
-            if (colon < end && bytes[colon] == 58) {
-                int64 name = KrtDriverCopyString(source.data+start,name_end-start);
-                if (KrtProjectEqual(name,"project") || KrtProjectEqual(name,"name") || KrtProjectEqual(name,"type") || KrtProjectEqual(name,"output") || KrtProjectEqual(name,"sources")) { return true; }
+            int64 end = index;
+            while (end < source.length && bytes[end] != 10 && bytes[end] != 13) {
+                end++;
             }
-            index = end; if (index < source.length && bytes[index] == 13) { index++; } if (index < source.length && bytes[index] == 10) { index++; }
+            int64 start = index;
+            while (start < end && (bytes[start] == 32 || bytes[start] == 9)) {
+                start++;
+            }
+            int64 name_end = start;
+            while (name_end < end && lexer_letter(bytes[name_end])) {
+                name_end++;
+            }
+            int64 colon = name_end;
+            while (colon < end && (bytes[colon] == 32 || bytes[colon] == 9)) {
+                colon++;
+            }
+            if (colon < end && bytes[colon] == 58) {
+                int64 name = KrtDriverCopyString(source.data + start, name_end - start);
+                if (KrtProjectEqual(name, "project") || KrtProjectEqual(name, "name") ||
+                    KrtProjectEqual(name, "type") || KrtProjectEqual(name, "output") ||
+                    KrtProjectEqual(name, "sources")) {
+                    return true;
+                }
+            }
+            index = end;
+            if (index < source.length && bytes[index] == 13) {
+                index++;
+            }
+            if (index < source.length && bytes[index] == 10) {
+                index++;
+            }
         }
-    } return false;
+    }
+    return false;
 }
 
 bool KrtProjectParse(KrtProject project, KrtDriverBuffer source) {
-    KrtProjectParser parser = new KrtProjectParser(); parser.project = project; parser.lexer = new KrtLexer(); parser.token = new KrtToken(); parser.receiver = (int64)"p";
-    unsafe(using krt.mem;) { KrtLexerInit(parser.lexer,(byte*)source.data,source.length); }
-    KrtProjectAssign(parser,(int64)"os",KrtProjectString(KrtDriverPlatform())); KrtProjectAssign(parser,(int64)"platform",KrtProjectString(KrtDriverPlatform()));
-    KrtProjectAssign(parser,(int64)"config",KrtProjectString(project.configuration));
-    KrtProjectAssign(parser,(int64)"true",KrtProjectBoolean(true)); KrtProjectAssign(parser,(int64)"false",KrtProjectBoolean(false));
-    bool json_path = KrtProjectEnds(KrtProjectLower(project.path),".json");
-    if (!json_path && KrtProjectLegacyFormat(source)) { return KrtProjectLegacy(parser); }
+    KrtProjectParser parser = new KrtProjectParser();
+    parser.project = project;
+    parser.lexer = new KrtLexer();
+    parser.token = new KrtToken();
+    parser.receiver = (int64)"p";
+    unsafe(using krt.mem;) {
+        KrtLexerInit(parser.lexer, (byte*)source.data, source.length);
+    }
+    KrtProjectAssign(parser, (int64)"os", KrtProjectString(KrtDriverPlatform()));
+    KrtProjectAssign(parser, (int64)"platform", KrtProjectString(KrtDriverPlatform()));
+    KrtProjectAssign(parser, (int64)"config", KrtProjectString(project.configuration));
+    KrtProjectAssign(parser, (int64)"true", KrtProjectBoolean(true));
+    KrtProjectAssign(parser, (int64)"false", KrtProjectBoolean(false));
+    bool json_path = KrtProjectEnds(KrtProjectLower(project.path), ".json");
+    if (!json_path && KrtProjectLegacyFormat(source)) {
+        return KrtProjectLegacy(parser);
+    }
     KrtProjectNext(parser);
-    if (json_path || KrtProjectIs(parser,"{")) { return KrtProjectJson(parser); }
+    if (json_path || KrtProjectIs(parser, "{")) {
+        return KrtProjectJson(parser);
+    }
     return KrtProjectConfigure(parser);
 }
 
 class KrtProjectGlobTask {
-    public int64 directory;public int64 pattern;public KrtProjectGlobTask next;
+    public int64 directory;
+    public int64 pattern;
+    public KrtProjectGlobTask next;
 }
 
-void KrtProjectGlobQueue(ref KrtProjectGlobTask pending,int64 directory,int64 pattern){
-    KrtProjectGlobTask task=new KrtProjectGlobTask();task.directory=directory;task.pattern=pattern;task.next=pending;pending=task;
+void KrtProjectGlobQueue(ref KrtProjectGlobTask pending, int64 directory, int64 pattern) {
+    KrtProjectGlobTask task = new KrtProjectGlobTask();
+    task.directory = directory;
+    task.pattern = pattern;
+    task.next = pending;
+    pending = task;
 }

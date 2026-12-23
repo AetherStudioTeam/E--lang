@@ -1,60 +1,127 @@
 // Project workers share an immutable declaration interface. The original file
 // order and module access authority survive independently compiled units.
-static int64 KrtDriverProjectContext=0;
+static int64 KrtDriverProjectContext = 0;
 
-static int64 KrtDriverProjectAuthority=0;
+static int64 KrtDriverProjectAuthority = 0;
 
-KrtDriverPath KrtProjectSourceUnits(KrtSourceBundle bundle){
-    KrtDriverPath paths=null;KrtSourceFile file=bundle.files;
-    while(file!=null){if(!file.imported_metadata){paths=KrtDriverAppend(paths,file.path);}file=file.order_next;}
+KrtDriverPath KrtProjectSourceUnits(KrtSourceBundle bundle) {
+    KrtDriverPath paths = null;
+    KrtSourceFile file = bundle.files;
+    while (file != null) {
+        if (!file.imported_metadata) {
+            paths = KrtDriverAppend(paths, file.path);
+        }
+        file = file.order_next;
+    }
     return paths;
 }
 
-bool KrtProjectContextOrder(KrtSourceBundle bundle){
-    if(KrtDriverProjectContext==0){return true;}
-    if(bundle==null||bundle.count<0||bundle.count>2147483645){return false;}
-    KrtSourceFile[] ordered=new KrtSourceFile[bundle.count+1];
-    KrtSourceFile tail=null;KrtSourceFile other=null;KrtSourceFile other_tail=null;
-    KrtSourceFile file=bundle.files;
-    while(file!=null){
-        KrtSourceFile next=file.order_next;
-        if(file.context_order>0){
-            if(file.context_order>bundle.count||ordered[file.context_order]!=null){delete ordered;KrtDriverError("E_PROJECT_CONTEXT","invalid or repeated project interface order");return false;}
-            ordered[file.context_order]=file;
-        }else{if(other==null){other=file;}else{other_tail.order_next=file;}other_tail=file;}
-        file=next;
+bool KrtProjectContextOrder(KrtSourceBundle bundle) {
+    if (KrtDriverProjectContext == 0) {
+        return true;
     }
-    if(other_tail!=null){other_tail.order_next=null;}
-    bundle.files=null;int32 index=1;
-    while(index<=bundle.count){
-        file=ordered[index];
-        if(file!=null){if(tail==null){bundle.files=file;}else{tail.order_next=file;}tail=file;}
+    if (bundle == null || bundle.count < 0 || bundle.count > 2147483645) {
+        return false;
+    }
+    KrtSourceFile[] ordered = new KrtSourceFile[bundle.count + 1];
+    KrtSourceFile tail = null;
+    KrtSourceFile other = null;
+    KrtSourceFile other_tail = null;
+    KrtSourceFile file = bundle.files;
+    while (file != null) {
+        KrtSourceFile next = file.order_next;
+        if (file.context_order > 0) {
+            if (file.context_order > bundle.count || ordered[file.context_order] != null) {
+                delete ordered;
+                KrtDriverError("E_PROJECT_CONTEXT", "invalid or repeated project interface order");
+                return false;
+            }
+            ordered[file.context_order] = file;
+        } else {
+            if (other == null) {
+                other = file;
+            } else {
+                other_tail.order_next = file;
+            }
+            other_tail = file;
+        }
+        file = next;
+    }
+    if (other_tail != null) {
+        other_tail.order_next = null;
+    }
+    bundle.files = null;
+    int32 index = 1;
+    while (index <= bundle.count) {
+        file = ordered[index];
+        if (file != null) {
+            if (tail == null) {
+                bundle.files = file;
+            } else {
+                tail.order_next = file;
+            }
+            tail = file;
+        }
         index++;
     }
-    if(tail==null){bundle.files=other;}else{tail.order_next=other;}
-    bundle.order_tail=other_tail!=null?other_tail:tail;delete ordered;return true;
+    if (tail == null) {
+        bundle.files = other;
+    } else {
+        tail.order_next = other;
+    }
+    bundle.order_tail = other_tail != null ? other_tail : tail;
+    delete ordered;
+    return true;
 }
 
-bool KrtProjectWriteInterface(KrtDriverOptions options,KrtSourceBundle bundle,int64 path){
-    KrtDriverOptimization=options.optimization;KrtDriverPlatformTarget=options.platform;KrtDriverDebug=options.debug;
-    KrtDriverSourceLimit=options.source_limit;KrtDriverDiagnosticLimit=options.diagnostic_limit;
-    KrtDriverArtifactTarget=1;KrtDriverProjectContext=0;KrtDriverProjectAuthority=0;KrtDriverActiveBundle=bundle;
-    if(!KrtModulesImport(bundle,options.objects)||!KrtSourcesValidate(bundle)){KrtDriverActiveBundle=null;return false;}
-    KrtKroObject object=new KrtKroObject();KrtDriverInterfaceOnly=true;
-    bool ok=KrtCompileNativeSourceMode((string)bundle.data,(int32)bundle.length,object,options.object_mode||options.shared);
-    KrtDriverInterfaceOnly=false;KrtDriverActiveBundle=null;
-    if(ok){ok=KrtKroWriteObjectToPath(object,(string)path);if(!ok){KrtDriverError("E_OUTPUT","unable to write project declaration interface");}}
+bool KrtProjectWriteInterface(KrtDriverOptions options, KrtSourceBundle bundle, int64 path) {
+    KrtDriverOptimization = options.optimization;
+    KrtDriverPlatformTarget = options.platform;
+    KrtDriverDebug = options.debug;
+    KrtDriverSourceLimit = options.source_limit;
+    KrtDriverDiagnosticLimit = options.diagnostic_limit;
+    KrtDriverArtifactTarget = 1;
+    KrtDriverProjectContext = 0;
+    KrtDriverProjectAuthority = 0;
+    KrtDriverActiveBundle = bundle;
+    if (!KrtModulesImport(bundle, options.objects) || !KrtSourcesValidate(bundle)) {
+        KrtDriverActiveBundle = null;
+        return false;
+    }
+    KrtKroObject object = new KrtKroObject();
+    KrtDriverInterfaceOnly = true;
+    bool ok =
+        KrtCompileNativeSourceMode((string)bundle.data, (int32)bundle.length, object, options.object_mode ||
+        options.shared);
+    KrtDriverInterfaceOnly = false;
+    KrtDriverActiveBundle = null;
+    if (ok) {
+        ok = KrtKroWriteObjectToPath(object, (string)path);
+        if (!ok) {
+            KrtDriverError("E_OUTPUT", "unable to write project declaration interface");
+        }
+    }
     return ok;
 }
 
-bool KrtProjectLinkUnits(KrtDriverOptions options,KrtDriverCompileTask tasks){
-    KrtDriverOptions linked=KrtProjectOptions(options);linked.output=options.output;linked.sources=null;linked.objects=null;
-    KrtDriverCompileTask task=tasks;
-    while(task!=null){
-        if(task.status!=0){KrtDriverWorkerDiagnostic(task);return false;}
-        linked.objects=KrtDriverAppend(linked.objects,task.options.output);task=task.next;
+bool KrtProjectLinkUnits(KrtDriverOptions options, KrtDriverCompileTask tasks) {
+    KrtDriverOptions linked = KrtProjectOptions(options);
+    linked.output = options.output;
+    linked.sources = null;
+    linked.objects = null;
+    KrtDriverCompileTask task = tasks;
+    while (task != null) {
+        if (task.status != 0) {
+            KrtDriverWorkerDiagnostic(task);
+            return false;
+        }
+        linked.objects = KrtDriverAppend(linked.objects, task.options.output);
+        task = task.next;
     }
-    KrtDriverPath object=options.objects;
-    while(object!=null){linked.objects=KrtDriverAppend(linked.objects,object.value);object=object.next;}
-    return KrtDriverCompileBundle(linked,null)==0;
+    KrtDriverPath object = options.objects;
+    while (object != null) {
+        linked.objects = KrtDriverAppend(linked.objects, object.value);
+        object = object.next;
+    }
+    return KrtDriverCompileBundle(linked, null) == 0;
 }

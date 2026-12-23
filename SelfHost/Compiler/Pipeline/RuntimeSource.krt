@@ -5,61 +5,63 @@ bool KrtRuntimeUsesHeap(KrtTokenKind kind, int64 source, int64 start, int64 leng
     if (kind == KrtTokenKind.Identifier) {
         unsafe(using krt.mem;) {
             byte* word = (byte*)(source + start);
-            if (length >= 2 && word[0] == 95 && word[1] == 95) { return true; }
+            if (length >= 2 && word[0] == 95 && word[1] == 95) {
+                return true;
+            }
         }
-        return KrtNativeSpanWord(source,start,length,"nameof") ||
-               KrtNativeSpanWord(source,start,length,"malloc") ||
-               KrtNativeSpanWord(source,start,length,"free");
+        return KrtNativeSpanWord(source, start, length, "nameof") ||
+            KrtNativeSpanWord(source, start, length, "malloc") || KrtNativeSpanWord(source, start, length, "free");
     }
-    return kind == KrtTokenKind.LeftBracket || kind == KrtTokenKind.Class ||
-           kind == KrtTokenKind.Object || kind == KrtTokenKind.Interface || kind == KrtTokenKind.Struct ||
-           kind == KrtTokenKind.New || kind == KrtTokenKind.Delete ||
-           kind == KrtTokenKind.Fixed || kind == KrtTokenKind.Lock ||
-           kind == KrtTokenKind.Async || kind == KrtTokenKind.Await ||
-           kind == KrtTokenKind.Yield || kind == KrtTokenKind.Foreach ||
-           kind == KrtTokenKind.Lambda || kind == KrtTokenKind.Delegate ||
-           kind == KrtTokenKind.Function || kind == KrtTokenKind.Fn ||
-           kind == KrtTokenKind.String || kind == KrtTokenKind.TypeString ||
-           kind == KrtTokenKind.Dollar || kind == KrtTokenKind.Extern ||
-           kind == KrtTokenKind.Attribute || kind == KrtTokenKind.Null ||
-           kind == KrtTokenKind.As || kind == KrtTokenKind.Is ||
-           kind == KrtTokenKind.Try || kind == KrtTokenKind.Throw;
+    return kind == KrtTokenKind.LeftBracket || kind == KrtTokenKind.Class || kind == KrtTokenKind.Object || kind ==
+        KrtTokenKind.Interface || kind == KrtTokenKind.Struct || kind == KrtTokenKind.New || kind ==
+        KrtTokenKind.Delete || kind == KrtTokenKind.Fixed || kind == KrtTokenKind.Lock || kind == KrtTokenKind.Async ||
+        kind == KrtTokenKind.Await || kind == KrtTokenKind.Yield || kind == KrtTokenKind.Foreach || kind ==
+        KrtTokenKind.Lambda || kind == KrtTokenKind.Delegate || kind == KrtTokenKind.Function || kind ==
+        KrtTokenKind.Fn || kind == KrtTokenKind.String || kind == KrtTokenKind.TypeString || kind ==
+        KrtTokenKind.Dollar || kind == KrtTokenKind.Extern || kind == KrtTokenKind.Attribute || kind ==
+        KrtTokenKind.Null || kind == KrtTokenKind.As || kind == KrtTokenKind.Is || kind == KrtTokenKind.Try || kind ==
+        KrtTokenKind.Throw;
 }
 
 // Use lexer boundaries so comments and quoted identifiers cannot request
 // helpers or disable host services. Inspect the original bytes only.
-bool KrtSelectRuntimes(int64 source, int32 length, ref bool print_runtime,
-                       ref bool managed, ref bool host) {
+bool KrtSelectRuntimes(int64 source, int32 length, ref bool print_runtime, ref bool managed, ref bool host) {
     KrtLexer lexer = new KrtLexer();
     KrtToken token = new KrtToken();
     bool implements_host = false;
     bool valid = false;
-    unsafe(using krt.mem;) { valid = KrtLexerInit(lexer,(byte*)source,length); }
+    unsafe(using krt.mem;) {
+        valid = KrtLexerInit(lexer, (byte*)source, length);
+    }
     if (valid) {
         managed = KrtDriverPlatformTarget != 0;
-        KrtLexerNext(lexer,token);
+        KrtLexerNext(lexer, token);
         while (token.kind != KrtTokenKind.Eof) {
-            if (!managed && KrtRuntimeUsesHeap(token.kind,source,token.start,token.length)) {
+            if (!managed && KrtRuntimeUsesHeap(token.kind, source, token.start, token.length)) {
                 managed = true;
             }
-            if (token.kind == KrtTokenKind.Dollar) { print_runtime = true; }
+            if (token.kind == KrtTokenKind.Dollar) {
+                print_runtime = true;
+            }
             if (token.category == KrtTokenCategory.Identifier) {
-                if (KrtNativeSpanWord(source,token.start,token.length,"print")) {
+                if (KrtNativeSpanWord(source, token.start, token.length, "print")) {
                     print_runtime = true;
                     managed = true;
                 }
-                if (token.length >= 9 && KrtNativeSpanWord(source,token.start,9,"__KrtHost")) {
+                if (token.length >= 9 && KrtNativeSpanWord(source, token.start, 9, "__KrtHost")) {
                     host = true;
                     managed = true;
-                    if (KrtNativeSpanWord(source,token.start,token.length,"__KrtHostProtocol")) {
+                    if (KrtNativeSpanWord(source, token.start, token.length, "__KrtHostProtocol")) {
                         implements_host = true;
                     }
                 }
             }
-            KrtLexerNext(lexer,token);
+            KrtLexerNext(lexer, token);
         }
     }
-    if (implements_host) { host = false; }
+    if (implements_host) {
+        host = false;
+    }
     delete token;
     delete lexer;
     return valid;
@@ -67,17 +69,19 @@ bool KrtSelectRuntimes(int64 source, int32 length, ref bool print_runtime,
 
 // Source spans borrow this mapping until the compile workspace is released.
 // Copy each part once and keep the original byte count, including embedded NULs.
-bool KrtAppendRuntimes(KrtCompileWorkspace workspace, ref string source, ref int32 length,
-                       ref int32 managed_start, ref int32 host_start) {
+bool KrtAppendRuntimes(KrtCompileWorkspace workspace, ref string source, ref int32 length, ref int32 managed_start,
+    ref int32 host_start) {
     bool print_runtime = false;
     bool managed = false;
     bool host = false;
-    if (!KrtSelectRuntimes((int64)source,length,ref print_runtime,ref managed,ref host)) {
+    if (!KrtSelectRuntimes((int64)source, length, ref print_runtime, ref managed, ref host)) {
         return false;
     }
     managed_start = length;
     host_start = length;
-    if (!managed) { return true; }
+    if (!managed) {
+        return true;
+    }
     unsafe(using krt.mem;) {
         int64* parts = stackalloc int64[8];
         int64* sizes = stackalloc int64[8];
@@ -95,7 +99,7 @@ bool KrtAppendRuntimes(KrtCompileWorkspace workspace, ref string source, ref int
         while (i < 8) {
             sizes[i] = KrtDriverStringLength(parts[i]);
             if (sizes[i] > 2147483646 - total) {
-                KrtDiagnostic("E_SOURCE_SIZE",13,0);
+                KrtDiagnostic("E_SOURCE_SIZE", 13, 0);
                 return false;
             }
             total = total + sizes[i];
@@ -103,14 +107,20 @@ bool KrtAppendRuntimes(KrtCompileWorkspace workspace, ref string source, ref int
         }
         workspace.source_bytes = total + 1;
         workspace.source_mapping = __krt_platform_map(workspace.source_bytes);
-        if (workspace.source_mapping == 0) { KrtDiagnostic("E_MEMORY",8,0); return false; }
+        if (workspace.source_mapping == 0) {
+            KrtDiagnostic("E_MEMORY", 8, 0);
+            return false;
+        }
         byte* target = (byte*)workspace.source_mapping;
         int64 offset = 0;
         i = 0;
         while (i < 8) {
             byte* part = (byte*)parts[i];
             int64 n = 0;
-            while (n < sizes[i]) { target[offset+n] = part[n]; n++; }
+            while (n < sizes[i]) {
+                target[offset + n] = part[n];
+                n++;
+            }
             offset = offset + sizes[i];
             i++;
         }
