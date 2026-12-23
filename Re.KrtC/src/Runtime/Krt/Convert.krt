@@ -1,11 +1,9 @@
 namespace System.Runtime;
 
 
-public static class Convert
-{
+public static class Convert {
     // 字符串转 int32
-    public static int32 ToInt32(string s)
-    {
+    public static int32 ToInt32(string s) {
         if (s == null) return 0;
 
         int32 len = StringOps.Length(s);
@@ -16,14 +14,12 @@ public static class Convert
         int32 i = 0;
         int32 negative = 0;
 
-        if (len > 0 && arr[0] == '-')
-        {
+        if (len > 0 && arr[0] == '-') {
             negative = 1;
             i = 1;
         }
 
-        while (i < len)
-        {
+        while (i < len) {
             char c = arr[i];
             if (c < '0' || c > '9') break;
             result = result * 10 + ((int32)c - (int32)'0');
@@ -35,8 +31,7 @@ public static class Convert
     }
 
     // 字符串转 int64
-    public static int64 ToInt64(string s)
-    {
+    public static int64 ToInt64(string s) {
         if (s == null) return 0;
 
         int32 len = StringOps.Length(s);
@@ -47,14 +42,12 @@ public static class Convert
         int32 i = 0;
         int32 negative = 0;
 
-        if (len > 0 && arr[0] == '-')
-        {
+        if (len > 0 && arr[0] == '-') {
             negative = 1;
             i = 1;
         }
 
-        while (i < len)
-        {
+        while (i < len) {
             char c = arr[i];
             if (c < '0' || c > '9') break;
             result = result * 10 + ((int64)c - (int64)'0');
@@ -66,20 +59,17 @@ public static class Convert
     }
 
     // int32 转 string
-    public static string ToString(int32 value)
-    {
+    public static string ToString(int32 value) {
         return StringOps.FromInt32(value);
     }
 
     // int64 转 string
-    public static string ToString(int64 value)
-    {
+    public static string ToString(int64 value) {
         return StringOps.FromInt64(value);
     }
 
     // bool 转 string
-    public static string ToString(bool value)
-    {
+    public static string ToString(bool value) {
         if (value) return "True";
         return "False";
     }

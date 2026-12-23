@@ -3,188 +3,167 @@ namespace System.Runtime;
 // 当前状态: 实现完成, 但受限于编译器跨文件调用限制,
 // 需要在同一文件中包含所有依赖函数。
 
-public static class StringBuilder
-{
+public static class StringBuilder {
     // 分配缓冲区
     // 使用 syscall(mmap) 直接分配内存
-    public static int64 AllocateBuffer(int32 capacity)
-    {
+    public static int64 AllocateBuffer(int32 capacity) {
         // mmap(NULL, size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
-        return Sys.syscall(9, 0, (int64)(capacity + 1), 3, 0x22, -1, 0);
+        if (capacity < 0 || capacity == 2147483647) return 0;
+        int64 buffer = Sys.syscall(9, 0, (int64)capacity + 1, 3, 0x22, -1, 0);
+        if (buffer <= 0) return 0;
+        return buffer;
     }
 
     // 释放缓冲区
-    public static void FreeBuffer(int64 buffer, int32 capacity)
-    {
-        Sys.syscall(11, buffer, (int64)(capacity + 1), 0, 0, 0, 0);
+    public static void FreeBuffer(int64 buffer, int32 capacity) {
+        if (buffer <= 0 || capacity < 0 || capacity == 2147483647) return;
+        Sys.syscall(11, buffer, (int64)capacity + 1, 0, 0, 0, 0);
     }
 
     // 追加字符串到缓冲区
     // 返回: 新长度, 如果容量不足或参数无效返回 -1
-    public static int32 AppendString(int64 buffer, int32 bufferSize, int32 currentLength, string value)
-    {
-        if (buffer <= 0 || bufferSize < 0 || currentLength < 0 || currentLength > bufferSize) return -1;
-        if (value == null) return currentLength;
+    public static int32 AppendString(int64 buffer, int32 buffer_size, int32 current_length, string value) {
+        if (buffer <= 0 || buffer_size < 0 || current_length < 0 || current_length > buffer_size) return -1;
+        if (value == null) return current_length;
 
-        int64 valueLen64 = Sys.InternalStringLength(value);
-        if (valueLen64 < 0 || valueLen64 > (int64)(bufferSize - currentLength)) return -1;
-        if (valueLen64 == 0) return currentLength;
-        int32 valueLen = (int32)valueLen64;
+        int64 value_len64 = Sys.InternalStringLength(value);
+        if (value_len64 < 0 || value_len64 > (int64)(buffer_size - current_length)) return -1;
+        if (value_len64 == 0) return current_length;
+        int32 value_len = (int32)value_len64;
 
-        int64 valuePtr = Sys.InternalStringPtr(value);
-        char[] src = (char[])valuePtr;
+        int64 value_ptr = Sys.InternalStringPtr(value);
+        char[] src = (char[])value_ptr;
         char[] dst = (char[])buffer;
 
         int32 i = 0;
-        while (i < valueLen)
-        {
-            dst[currentLength + i] = src[i];
+        while (i < value_len) {
+            dst[current_length + i] = src[i];
             i = i + 1;
         }
 
-        return currentLength + valueLen;
+        return current_length + value_len;
     }
 
     // 追加字符到缓冲区
-    public static int32 AppendChar(int64 buffer, int32 bufferSize, int32 currentLength, char value)
-    {
-        if (buffer <= 0 || bufferSize < 0 || currentLength < 0 || currentLength > bufferSize) return -1;
-        if (currentLength == bufferSize) return -1;
+    public static int32 AppendChar(int64 buffer, int32 buffer_size, int32 current_length, char value) {
+        if (buffer <= 0 || buffer_size < 0 || current_length < 0 || current_length > buffer_size) return -1;
+        if (current_length == buffer_size) return -1;
 
         char[] dst = (char[])buffer;
-        dst[currentLength] = value;
-        return currentLength + 1;
+        dst[current_length] = value;
+        return current_length + 1;
     }
 
     // 追加 int32 到缓冲区
-    public static int32 AppendInt32(int64 buffer, int32 bufferSize, int32 currentLength, int32 value)
-    {
+    public static int32 AppendInt32(int64 buffer, int32 buffer_size, int32 current_length, int32 value) {
         string s = Sys.InternalInt32ToString(value);
         if (s == null) return -1;
-        return AppendString(buffer, bufferSize, currentLength, s);
+        return AppendString(buffer, buffer_size, current_length, s);
     }
 
     // 追加 bool 到缓冲区
-    public static int32 AppendBool(int64 buffer, int32 bufferSize, int32 currentLength, bool value)
-    {
-        if (value)
-        {
-            return AppendString(buffer, bufferSize, currentLength, "True");
-        }
-        else
-        {
-            return AppendString(buffer, bufferSize, currentLength, "False");
+    public static int32 AppendBool(int64 buffer, int32 buffer_size, int32 current_length, bool value) {
+        if (value) {
+            return AppendString(buffer, buffer_size, current_length, "True");
+        } else {
+            return AppendString(buffer, buffer_size, current_length, "False");
         }
     }
 
     // 追加一行（字符串 + 换行）
-    public static int32 AppendLine(int64 buffer, int32 bufferSize, int32 currentLength, string value)
-    {
-        int32 len = AppendString(buffer, bufferSize, currentLength, value);
+    public static int32 AppendLine(int64 buffer, int32 buffer_size, int32 current_length, string value) {
+        int32 len = AppendString(buffer, buffer_size, current_length, value);
         if (len < 0) return -1;
-        return AppendChar(buffer, bufferSize, len, '\n');
+        return AppendChar(buffer, buffer_size, len, '\n');
     }
 
     // 追加空行
-    public static int32 AppendLine(int64 buffer, int32 bufferSize, int32 currentLength)
-    {
-        return AppendChar(buffer, bufferSize, currentLength, '\n');
+    public static int32 AppendLine(int64 buffer, int32 buffer_size, int32 current_length) {
+        return AppendChar(buffer, buffer_size, current_length, '\n');
     }
 
     // 插入字符串
-    public static int32 Insert(int64 buffer, int32 bufferSize, int32 currentLength, int32 index, string value)
-    {
-        if (buffer <= 0 || bufferSize < 0 || currentLength < 0 || currentLength > bufferSize) return -1;
-        if (value == null) return currentLength;
+    public static int32 Insert(int64 buffer, int32 buffer_size, int32 current_length, int32 index, string value) {
+        if (buffer <= 0 || buffer_size < 0 || current_length < 0 || current_length > buffer_size) return -1;
+        if (value == null) return current_length;
         if (index < 0) index = 0;
-        if (index > currentLength) index = currentLength;
+        if (index > current_length) index = current_length;
 
-        int64 valueLen64 = Sys.InternalStringLength(value);
-        if (valueLen64 < 0 || valueLen64 > (int64)(bufferSize - currentLength)) return -1;
-        if (valueLen64 == 0) return currentLength;
-        int32 valueLen = (int32)valueLen64;
+        int64 value_len64 = Sys.InternalStringLength(value);
+        if (value_len64 < 0 || value_len64 > (int64)(buffer_size - current_length)) return -1;
+        if (value_len64 == 0) return current_length;
+        int32 value_len = (int32)value_len64;
 
         char[] buf = (char[])buffer;
-        int32 i = currentLength - 1;
-        while (i >= index)
-        {
-            buf[i + valueLen] = buf[i];
+        int32 i = current_length - 1;
+        while (i >= index) {
+            buf[i + value_len] = buf[i];
             i = i - 1;
         }
 
-        int64 valuePtr = Sys.InternalStringPtr(value);
-        char[] src = (char[])valuePtr;
+        int64 value_ptr = Sys.InternalStringPtr(value);
+        char[] src = (char[])value_ptr;
         i = 0;
-        while (i < valueLen)
-        {
+        while (i < value_len) {
             buf[index + i] = src[i];
             i = i + 1;
         }
 
-        return currentLength + valueLen;
+        return current_length + value_len;
     }
 
     // 移除指定范围的字符
-    public static int32 Remove(int64 buffer, int32 currentLength, int32 index, int32 length)
-    {
-        if (buffer <= 0 || currentLength < 0) return -1;
-        if (index < 0 || index >= currentLength || length <= 0) return currentLength;
+    public static int32 Remove(int64 buffer, int32 current_length, int32 index, int32 length) {
+        if (buffer <= 0 || current_length < 0) return -1;
+        if (index < 0 || index >= current_length || length <= 0) return current_length;
 
-        if (length > currentLength - index)
-        {
-            length = currentLength - index;
+        if (length > current_length - index) {
+            length = current_length - index;
         }
 
         char[] buf = (char[])buffer;
         int32 i = index + length;
-        while (i < currentLength)
-        {
+        while (i < current_length) {
             buf[i - length] = buf[i];
             i = i + 1;
         }
 
-        return currentLength - length;
+        return current_length - length;
     }
 
     // 清空缓冲区（重置长度）
-    public static int32 Clear(int32 currentLength)
-    {
+    public static int32 Clear(int32 current_length) {
         return 0;
     }
 
     // 从缓冲区创建字符串
     // 返回独立分配的副本（包括空串），调用方按 length + 1 字节释放
-    public static string BufferToString(int64 buffer, int32 length)
-    {
+    public static string BufferToString(int64 buffer, int32 length) {
         if (length < 0) return null;
         if (length > 0 && buffer <= 0) return null;
 
-        int64 newBuf = Sys.syscall(9, 0, (int64)length + 1, 3, 0x22, -1, 0);
-        if (newBuf <= 0) return null;
+        int64 new_buf = Sys.syscall(9, 0, (int64)length + 1, 3, 0x22, -1, 0);
+        if (new_buf <= 0) return null;
 
-        char[] dst = (char[])newBuf;
+        char[] dst = (char[])new_buf;
         int32 i = 0;
-        if (length > 0)
-        {
+        if (length > 0) {
             char[] src = (char[])buffer;
-            while (i < length)
-            {
+            while (i < length) {
                 dst[i] = src[i];
                 i = i + 1;
             }
         }
         dst[length] = '\0';
 
-        return (string)newBuf;
+        return (string)new_buf;
     }
 
     // 查找字符首次出现的位置
-    public static int32 IndexOf(int64 buffer, int32 length, char c)
-    {
+    public static int32 IndexOf(int64 buffer, int32 length, char c) {
         char[] buf = (char[])buffer;
         int32 i = 0;
-        while (i < length)
-        {
+        while (i < length) {
             if (buf[i] == c) return i;
             i = i + 1;
         }
@@ -192,12 +171,10 @@ public static class StringBuilder
     }
 
     // 查找字符最后一次出现的位置
-    public static int32 LastIndexOf(int64 buffer, int32 length, char c)
-    {
+    public static int32 LastIndexOf(int64 buffer, int32 length, char c) {
         char[] buf = (char[])buffer;
         int32 i = length - 1;
-        while (i >= 0)
-        {
+        while (i >= 0) {
             if (buf[i] == c) return i;
             i = i - 1;
         }
@@ -205,16 +182,13 @@ public static class StringBuilder
     }
 
     // 替换字符
-    public static int32 Replace(int64 buffer, int32 length, char oldChar, char newChar)
-    {
+    public static int32 Replace(int64 buffer, int32 length, char old_char, char new_char) {
         char[] buf = (char[])buffer;
         int32 count = 0;
         int32 i = 0;
-        while (i < length)
-        {
-            if (buf[i] == oldChar)
-            {
-                buf[i] = newChar;
+        while (i < length) {
+            if (buf[i] == old_char) {
+                buf[i] = new_char;
                 count = count + 1;
             }
             i = i + 1;

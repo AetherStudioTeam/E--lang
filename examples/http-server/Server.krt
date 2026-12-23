@@ -31,7 +31,7 @@ public static class HttpServer {
     private const int64 SYS_setsockopt = 54;
     private const int64 MSG_NOSIGNAL = 0x4000;
 
-    private static bool SendBytes(int64 client, int64 data, int64 length) {
+    private static bool send_bytes(int64 client, int64 data, int64 length) {
         int64 written = 0;
         while (written < length) {
             int64 count = Sys.Syscall(SYS_sendto, client, data + written,
@@ -43,12 +43,12 @@ public static class HttpServer {
         return true;
     }
 
-    private static bool SendAll(int64 client, string response) {
-        return SendBytes(client, Sys.InternalStringPtr(response),
+    private static bool send_all(int64 client, string response) {
+        return send_bytes(client, Sys.InternalStringPtr(response),
                          Sys.InternalStringLength(response));
     }
 
-    private static bool SendDecimal(int64 client, int64 value) {
+    private static bool send_decimal(int64 client, int64 value) {
         unsafe(using krt.mem;) {
             byte* digits = stackalloc byte[20];
             int32 position = 20;
@@ -57,11 +57,11 @@ public static class HttpServer {
                 digits[position] = (byte)(48 + value % 10);
                 value /= 10;
             } while (value != 0);
-            return SendBytes(client, (int64)(digits + position), 20 - position);
+            return send_bytes(client, (int64)(digits + position), 20 - position);
         }
     }
 
-    private static string Reason(int32 status) {
+    private static string reason(int32 status) {
         if (status == 200) { return "OK"; }
         if (status == 201) { return "Created"; }
         if (status == 202) { return "Accepted"; }
@@ -75,44 +75,44 @@ public static class HttpServer {
         return "Response";
     }
 
-    private static bool SendResponse(int64 client, HttpResponse response) {
+    private static bool send_response(int64 client, HttpResponse response) {
         if (response.status < 200 || response.status > 599) {
-            return Respond(client, 500);
+            return respond(client, 500);
         }
         int64 length = Sys.InternalStringLength(response.body);
-        bool header = SendAll(client, "HTTP/1.1 ") && SendDecimal(client, response.status) &&
-                      SendAll(client, " ") && SendAll(client, Reason(response.status)) &&
-                      SendAll(client, "\r\nContent-Type: text/plain; charset=utf-8");
+        bool header = send_all(client, "HTTP/1.1 ") && send_decimal(client, response.status) &&
+                      send_all(client, " ") && send_all(client, reason(response.status)) &&
+                      send_all(client, "\r\nContent-Type: text/plain; charset=utf-8");
         if (!header) { return false; }
         if (response.status == 204 || response.status == 304) {
-            return SendAll(client, "\r\nConnection: close\r\n\r\n");
+            return send_all(client, "\r\nConnection: close\r\n\r\n");
         }
-        return SendAll(client, "\r\nContent-Length: ") &&
-               SendDecimal(client, length) &&
-               SendAll(client, "\r\nConnection: close\r\n\r\n") &&
-               SendBytes(client, Sys.InternalStringPtr(response.body), length);
+        return send_all(client, "\r\nContent-Length: ") &&
+               send_decimal(client, length) &&
+               send_all(client, "\r\nConnection: close\r\n\r\n") &&
+               send_bytes(client, Sys.InternalStringPtr(response.body), length);
     }
 
-    private static bool Respond(int64 client, int32 status) {
+    private static bool respond(int64 client, int32 status) {
         if (status == 200) {
-            return SendAll(client, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 16\r\nConnection: close\r\n\r\nHello, Kairote!\n");
+            return send_all(client, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 16\r\nConnection: close\r\n\r\nHello, Kairote!\n");
         }
         if (status == 404) {
-            return SendAll(client, "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 10\r\nConnection: close\r\n\r\nNot Found\n");
+            return send_all(client, "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 10\r\nConnection: close\r\n\r\nNot Found\n");
         }
         if (status == 405) {
-            return SendAll(client, "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET\r\nContent-Length: 19\r\nConnection: close\r\n\r\nMethod Not Allowed\n");
+            return send_all(client, "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET\r\nContent-Length: 19\r\nConnection: close\r\n\r\nMethod Not Allowed\n");
         }
         if (status == 431) {
-            return SendAll(client, "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 25\r\nConnection: close\r\n\r\nRequest Header Too Large\n");
+            return send_all(client, "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 25\r\nConnection: close\r\n\r\nRequest Header Too Large\n");
         }
         if (status == 500) {
-            return SendAll(client, "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 22\r\nConnection: close\r\n\r\nInternal Server Error\n");
+            return send_all(client, "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 22\r\nConnection: close\r\n\r\nInternal Server Error\n");
         }
-        return SendAll(client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Request\n");
+        return send_all(client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 12\r\nConnection: close\r\n\r\nBad Request\n");
     }
 
-    private static HttpResponse DefaultHandler(string path) {
+    private static HttpResponse default_handler(string path) {
         HttpResponse response = default(HttpResponse);
         response.status = path == "/" ? 200 : 404;
         response.body = response.status == 200 ? "Hello, Kairote!\n" : "Not Found\n";
@@ -121,7 +121,7 @@ public static class HttpServer {
 
     // The request path is borrowed from this call's request buffer. A handler
     // must copy the path before keeping it after the call returns.
-    private static bool HandleClient(int64 client, fn(string)->HttpResponse handler) {
+    private static bool handle_client(int64 client, fn(string)->HttpResponse handler) {
         unsafe(using krt.mem;) {
             byte* request = stackalloc byte[4096];
             int64 length = 0;
@@ -142,34 +142,34 @@ public static class HttpServer {
                     scan++;
                 }
             }
-            if (!complete) { return Respond(client, 431); }
+            if (!complete) { return respond(client, 431); }
 
             int64 line_end = 0;
             while (line_end + 1 < length &&
                    !(request[line_end] == 13 && request[line_end + 1] == 10)) {
                 line_end++;
             }
-            if (line_end < 14) { return Respond(client, 400); }
+            if (line_end < 14) { return respond(client, 400); }
             if (request[0] != 71 || request[1] != 69 || request[2] != 84 || request[3] != 32) {
-                return Respond(client, 405);
+                return respond(client, 405);
             }
             int64 path_end = 4;
             while (path_end < line_end && request[path_end] != 32) { path_end++; }
-            if (path_end == 4 || line_end - path_end - 1 != 8) { return Respond(client, 400); }
+            if (path_end == 4 || line_end - path_end - 1 != 8) { return respond(client, 400); }
             int64 version = path_end + 1;
             if (request[version] != 72 || request[version + 1] != 84 ||
                 request[version + 2] != 84 || request[version + 3] != 80 ||
                 request[version + 4] != 47 || request[version + 5] != 49 ||
                 request[version + 6] != 46 ||
                 (request[version + 7] != 48 && request[version + 7] != 49)) {
-                return Respond(client, 400);
+                return respond(client, 400);
             }
             request[path_end] = 0;
             try {
                 HttpResponse response = handler((string)(request + 4));
-                return SendResponse(client, response);
+                return send_response(client, response);
             } catch {
-                return Respond(client, 500);
+                return respond(client, 500);
             }
         }
     }
@@ -177,14 +177,14 @@ public static class HttpServer {
     // A zero port asks the kernel for an available port. A zero connection limit
     // keeps listening; a positive limit exits normally after that many accepts.
     public static int32 Run(int32 port, int32 connection_limit) {
-        return Run(port, connection_limit, &DefaultHandler);
+        return Run(port, connection_limit, &default_handler);
     }
 
     // Run borrows the handler. The caller retains ownership of a closure and
     // deletes it after Run returns. Each valid GET calls the handler once.
     public static int32 Run(int32 port, int32 connection_limit,
                             fn(string)->HttpResponse handler) {
-        if (port < 0 || port > 65535 || connection_limit < 0) { return 1; }
+        if (port < 0 || port > 65535 || connection_limit < 0 || handler == null) { return 1; }
         unsafe(using krt.mem;) {
             SockAddrIn address;
             SocketTimeout timeout;
@@ -244,7 +244,7 @@ public static class HttpServer {
                 }
                 bool configured = Sys.Syscall(SYS_setsockopt, client, 1, 20, (int64)&timeout, sizeof(SocketTimeout), 0) == 0 &&
                                   Sys.Syscall(SYS_setsockopt, client, 1, 21, (int64)&timeout, sizeof(SocketTimeout), 0) == 0;
-                if (configured) { HandleClient(client, handler); }
+                if (configured) { handle_client(client, handler); }
                 int64 closed = Sys.Syscall(3, client, 0, 0, 0, 0, 0);
                 handled++;
                 if (!configured || closed != 0) {
