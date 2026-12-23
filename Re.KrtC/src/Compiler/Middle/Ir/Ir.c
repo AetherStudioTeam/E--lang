@@ -2039,6 +2039,34 @@ bool KrtIrExprIsArrayValue(KrtIRBuilder* builder, ASTNode* expr) {
     }
 }
 
+int KrtIrSizeFromToken(KrtTokenType t) {
+    if (KrtTokenIntegerBits(t)) {
+        return KrtTokenIntegerSize(t);
+    }
+    switch (t) {
+    case TOKEN_INT8:
+    case TOKEN_UINT8:
+    case TOKEN_CHAR:
+    case TOKEN_BOOL:
+        return 1;
+    case TOKEN_INT16:
+    case TOKEN_UINT16:
+        return 2;
+    case TOKEN_INT32:
+    case TOKEN_UINT32:
+    case TOKEN_FLOAT32:
+        return 4;
+    case TOKEN_VOID:
+    case TOKEN_EOF:
+    case TOKEN_UNKNOWN:
+    case TOKEN_FN:
+        /* Not data; callers must treat 0 as "no stride". */
+        return 0;
+    default:
+        return 8;
+    }
+}
+
 KrtTokenType KrtIrArrayExprElementType(KrtIRBuilder* builder, ASTNode* expr) {
     if (!expr) {
         return TOKEN_EOF;
@@ -2114,18 +2142,42 @@ KrtTokenType KrtIrArrayElementType(KrtIRBuilder* builder, ASTNode* expr) {
     return TOKEN_EOF;
 }
 
+bool KrtIrExprIsString(KrtIRBuilder* builder, ASTNode* expr);
+
+KrtTokenType KrtIrResultStorageType(const KrtFunctionType* fn) {
+    if (!fn) {
+        return TOKEN_EOF;
+    }
+    return fn->result.is_array ? TOKEN_EOF : KrtSourceStorage(fn->result);
+}
+
+KrtTokenType KrtIrFunctionDeclReturnType(const ASTNode* stmt) {
+    if (!stmt) {
+        return TOKEN_EOF;
+    }
+    if (stmt->function_type) {
+        return KrtIrResultStorageType(stmt->function_type);
+    }
+    return stmt->type == AST_STATIC_FUNCTION_DECLARATION ? stmt->data.static_function_decl.return_type
+                                                         : stmt->data.function_decl.return_type;
+}
+
+bool KrtIrCastMaterializesArray(KrtIRBuilder* builder, ASTNode* expr) {
+    if (!KrtAstIsArrayView(expr) || expr->data.cast_expr.target_type != TOKEN_UINT8) {
+        return false;
+    }
+    ASTNode* value = expr->data.cast_expr.expression;
+    return value && (KrtIrExprIsString(builder, value) ||
+                     (!KrtSourceIsPointer(value->resolved_type) &&
+                      (value->resolved_type.token == TOKEN_STRING || value->resolved_type.token == TOKEN_TYPE_STRING)));
+}
+
 int KrtIrArrayExprIsManaged(KrtIRBuilder* builder, ASTNode* expr) {
     if (!expr) {
         return 1;
     }
-    if (KrtAstIsArrayView(expr) && expr->data.cast_expr.target_type == TOKEN_UINT8) {
-        ASTNode* value = expr->data.cast_expr.expression;
-        if (value &&
-            (KrtIrExprIsString(builder, value) ||
-             (!KrtSourceIsPointer(value->resolved_type) &&
-              (value->resolved_type.token == TOKEN_STRING || value->resolved_type.token == TOKEN_TYPE_STRING)))) {
-            return 1;
-        }
+    if (KrtIrCastMaterializesArray(builder, expr)) {
+        return 1;
     }
     if (KrtAstIsArrayView(expr)) {
         return 0;
@@ -2198,6 +2250,41 @@ bool KrtIrExprIsString(KrtIRBuilder* builder, ASTNode* expr) {
         return !KrtSourceIsPointer(expr->resolved_type) && krt_ir_is_string_token(expr->resolved_type.token);
     }
     return false;
+}
+
+KrtIRValue KrtIrSynthStrlen(KrtIRBuilder* builder, KrtIRValue s) {
+    char nname[64], llabel[64], blabel[64], elabel[64], nlabel[64];
+    int id = builder->label_counter++;
+    snprintf(nname, sizeof(nname), "__slen_%d", id);
+    snprintf(llabel, sizeof(llabel), "strlen_check_%d", id);
+    snprintf(blabel, sizeof(blabel), "strlen_body_%d", id);
+    snprintf(elabel, sizeof(elabel), "strlen_end_%d", id);
+    snprintf(nlabel, sizeof(nlabel), "strlen_nonnull_%d", id);
+    s = KrtIrCast(builder, s, TOKEN_UINT64);
+
+    KrtIrAlloc(builder, nname);
+    KrtIrStore(builder, nname, KrtIrImm(builder, 0));
+
+    KrtIRBasicBlock* check = KrtIrBlockCreate(builder, llabel);
+    KrtIRBasicBlock* body = KrtIrBlockCreate(builder, blabel);
+    KrtIRBasicBlock* end = KrtIrBlockCreate(builder, elabel);
+    KrtIRBasicBlock* nonnull = KrtIrBlockCreate(builder, nlabel);
+    KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_NE, s, KrtIrImm(builder, 0)), nonnull, end);
+    KrtIrBlockSetCurrent(builder, nonnull);
+    KrtIrJump(builder, check);
+
+    KrtIrBlockSetCurrent(builder, check);
+    KrtIRValue i = KrtIrLoad(builder, nname);
+    KrtIRValue addr = KrtIrAdd(builder, s, i);
+    KrtIRValue c = KrtIrLoadPtrSized(builder, addr, 0, 1);
+    KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_NE, c, KrtIrImm(builder, 0)), body, end);
+
+    KrtIrBlockSetCurrent(builder, body);
+    KrtIrStore(builder, nname, KrtIrAdd(builder, i, KrtIrImm(builder, 1)));
+    KrtIrJump(builder, check);
+
+    KrtIrBlockSetCurrent(builder, end);
+    return KrtIrLoad(builder, nname);
 }
 
 KrtIRBasicBlock* KrtIrAllocGuardStart(KrtIRBuilder* builder, KrtIRValue value, const char* tag) {
