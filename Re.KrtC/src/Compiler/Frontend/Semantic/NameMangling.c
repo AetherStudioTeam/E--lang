@@ -127,16 +127,26 @@ char* name_mangle_constructor(const char* class_name, int parameter_count) {
 
     size_t class_len = strlen(class_name);
     char count_str[16];
-    snprintf(count_str, sizeof(count_str), "%d", parameter_count);
+    int written_count = snprintf(count_str, sizeof(count_str), "%d", parameter_count);
+    if (written_count < 0 || (size_t)written_count >= sizeof(count_str)) {
+        return NULL;
+    }
     size_t count_len = strlen(count_str);
-    size_t total_len = class_len + strlen("__constructor_") + count_len + 1;
+    size_t total_len = class_len + strlen("__0constructor_") + count_len + 1;
+    if (total_len < class_len || total_len < count_len || total_len > SIZE_MAX - 1) {
+        return NULL;
+    }
 
     char* mangled = (char*)KRT_MALLOC(total_len);
     if (!mangled) {
         return NULL;
     }
 
-    snprintf(mangled, total_len, "%s__0constructor_%s", class_name, count_str);
+    int written = snprintf(mangled, total_len, "%s__0constructor_%s", class_name, count_str);
+    if (written < 0 || (size_t)written >= total_len) {
+        KRT_FREE(mangled);
+        return NULL;
+    }
     return mangled;
 }
 
@@ -397,9 +407,139 @@ void name_demangle_free(char** names, int count) {
     KRT_FREE(names);
 }
 
+/* Map a source-level type name to its canonical token for catch clauses and diagnostics. */
+KrtTokenType KrtTokenFromTypeName(const char* name) {
+    static const struct {
+        const char* name;
+        KrtTokenType token;
+    } names[] = {
+        {"int", TOKEN_INT32},       {"int32", TOKEN_INT32},   {"long", TOKEN_INT64},      {"int64", TOKEN_INT64},
+        {"uint32", TOKEN_UINT32},   {"uint64", TOKEN_UINT64}, {"byte", TOKEN_UINT8},      {"uint8", TOKEN_UINT8},
+        {"int8", TOKEN_INT8},       {"int16", TOKEN_INT16},   {"uint16", TOKEN_UINT16},   {"int128", TOKEN_INT128},
+        {"uint128", TOKEN_UINT128}, {"float", TOKEN_FLOAT32}, {"float32", TOKEN_FLOAT32}, {"double", TOKEN_FLOAT64},
+        {"float64", TOKEN_FLOAT64}, {"bool", TOKEN_BOOL},     {"char", TOKEN_CHAR},       {"string", TOKEN_TYPE_STRING},
+        {"object", TOKEN_OBJECT},
+    };
+    if (!name || !name[0]) {
+        return TOKEN_EOF;
+    }
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (!strcmp(name, names[i].name)) {
+            return names[i].token;
+        }
+    }
+    return TOKEN_EOF;
+}
+
 int name_mangling_init(void) {
     return 1;
 }
 
 void name_mangling_cleanup(void) {
+}
+
+bool KrtAstBreaksCurrentLoop(const ASTNode* stmt) {
+    if (!stmt) {
+        return false;
+    }
+    switch (stmt->type) {
+    case AST_BREAK_STATEMENT:
+        return true;
+    case AST_BLOCK:
+        for (int i = 0; i < stmt->data.block.statement_count; i++) {
+            if (KrtAstBreaksCurrentLoop(stmt->data.block.statements[i])) {
+                return true;
+            }
+        }
+        return false;
+    case AST_IF_STATEMENT:
+        return KrtAstBreaksCurrentLoop(stmt->data.if_stmt.then_branch) ||
+               KrtAstBreaksCurrentLoop(stmt->data.if_stmt.else_branch);
+    case AST_UNSAFE_CALL:
+        return KrtAstBreaksCurrentLoop(stmt->data.unsafe_call.expression);
+    case AST_POINT_BLOCK:
+        return KrtAstBreaksCurrentLoop(stmt->data.point_block.body);
+    case AST_FIXED_STATEMENT:
+        return KrtAstBreaksCurrentLoop(stmt->data.fixed_statement.body);
+    case AST_LOCK_STATEMENT:
+        return KrtAstBreaksCurrentLoop(stmt->data.lock_stmt.body);
+    case AST_USING_STATEMENT:
+        return KrtAstBreaksCurrentLoop(stmt->data.using_stmt.body);
+    case AST_TRY_STATEMENT:
+        for (int i = 0; i < stmt->data.try_stmt.catch_clause_count; i++) {
+            ASTNode* clause = stmt->data.try_stmt.catch_clauses[i];
+            if (clause && KrtAstBreaksCurrentLoop(clause->data.catch_clause.catch_block)) {
+                return true;
+            }
+        }
+        return KrtAstBreaksCurrentLoop(stmt->data.try_stmt.try_block) ||
+               (stmt->data.try_stmt.finally_clause &&
+                KrtAstBreaksCurrentLoop(stmt->data.try_stmt.finally_clause->data.finally_clause.finally_block));
+    default:
+        return false;
+    }
+}
+
+bool KrtAstStatementGuaranteesReturn(ASTNode* stmt) {
+    if (!stmt) {
+        return false;
+    }
+    if (stmt->type == AST_RETURN_STATEMENT) {
+        return true;
+    }
+    if (stmt->type == AST_WHILE_STATEMENT) {
+        ASTNode* condition = stmt->data.while_stmt.condition;
+        return condition && condition->type == AST_BOOLEAN && condition->data.boolean_value &&
+               !KrtAstBreaksCurrentLoop(stmt->data.while_stmt.body);
+    }
+    if (stmt->type == AST_UNSAFE_CALL) {
+        return KrtAstStatementGuaranteesReturn(stmt->data.unsafe_call.expression);
+    }
+    if (stmt->type == AST_POINT_BLOCK) {
+        return KrtAstStatementGuaranteesReturn(stmt->data.point_block.body);
+    }
+    if (stmt->type == AST_BLOCK) {
+        for (int i = 0; i < stmt->data.block.statement_count; ++i) {
+            if (KrtAstStatementGuaranteesReturn(stmt->data.block.statements[i])) {
+                return true;
+            }
+        }
+    }
+    if (stmt->type == AST_IF_STATEMENT && stmt->data.if_stmt.else_branch) {
+        return KrtAstStatementGuaranteesReturn(stmt->data.if_stmt.then_branch) &&
+               KrtAstStatementGuaranteesReturn(stmt->data.if_stmt.else_branch);
+    }
+    if (stmt->type == AST_SWITCH_STATEMENT) {
+        /* Every case, plus a default, must return. */
+        if (!stmt->data.switch_stmt.default_case) {
+            return false;
+        }
+        for (int i = 0; i < stmt->data.switch_stmt.case_count; i++) {
+            ASTNode* clause = stmt->data.switch_stmt.cases[i];
+            if (!clause) {
+                return false;
+            }
+            bool clause_returns = false;
+            for (int k = 0; k < clause->data.case_clause.statement_count; k++) {
+                if (KrtAstStatementGuaranteesReturn(clause->data.case_clause.statements[k])) {
+                    clause_returns = true;
+                    break;
+                }
+            }
+            if (!clause_returns) {
+                return false;
+            }
+        }
+        ASTNode* default_block = stmt->data.switch_stmt.default_case;
+        for (int k = 0; k < default_block->data.block.statement_count; k++) {
+            if (KrtAstStatementGuaranteesReturn(default_block->data.block.statements[k])) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (stmt->type == AST_TRY_STATEMENT) {
+        return KrtAstStatementGuaranteesReturn(stmt->data.try_stmt.try_block);
+    }
+    return false;
 }

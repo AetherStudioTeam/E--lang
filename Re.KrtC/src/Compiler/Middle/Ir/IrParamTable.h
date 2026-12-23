@@ -31,8 +31,11 @@ int KrtIrParamTableCount(KrtIRParamTable* table);
 void KrtIrParamTableForeach(KrtIRParamTable* table, void (*callback)(KrtIRParamNode* node, void* userdata),
                             void* userdata);
 
+/* Returns a heap-allocated copy owned by the caller; release it with KRT_FREE.
+ * node->name is borrowed from the function and must not be freed separately. */
 KrtIRParamNode* KrtIrFunctionFindParam(KrtIRFunction* func, const char* name);
 
+/* Returns the parameter index without taking ownership of any node. */
 int KrtIrFunctionGetParamIndex(KrtIRFunction* func, const char* name);
 
 #endif

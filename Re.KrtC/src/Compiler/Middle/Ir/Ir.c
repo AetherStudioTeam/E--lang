@@ -1,5 +1,7 @@
 #include "Ir.h"
 #include "Core/Core.h"
+#include "../../Frontend/Semantic/SymbolTable.h"
+#include "../../Frontend/Semantic/NameMangling.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -189,20 +191,26 @@ KrtIRBasicBlock* KrtIrBlockCreate(KrtIRBuilder* builder, const char* label) {
     }
 
     block->label = KRT_STRDUP(label);
+    if (!block->label) {
+        KRT_FREE(block);
+        return NULL;
+    }
     block->id = builder->block_id_counter++;
 
     block->inst_capacity = 32;
     block->insts = (KrtIRInst**)KRT_MALLOC(block->inst_capacity * sizeof(KrtIRInst*));
-    if (!block->insts) {
-        KRT_FREE(block->label);
-        KRT_FREE(block);
-        return NULL;
-    }
-
     block->pred_capacity = 4;
     block->preds = (KrtIRBasicBlock**)KRT_MALLOC(block->pred_capacity * sizeof(KrtIRBasicBlock*));
     block->succ_capacity = 4;
     block->succs = (KrtIRBasicBlock**)KRT_MALLOC(block->succ_capacity * sizeof(KrtIRBasicBlock*));
+    if (!block->insts || !block->preds || !block->succs) {
+        KRT_FREE(block->label);
+        KRT_FREE(block->insts);
+        KRT_FREE(block->preds);
+        KRT_FREE(block->succs);
+        KRT_FREE(block);
+        return NULL;
+    }
 
     if (builder->current_function) {
         KrtIRBasicBlock* prev = NULL;
@@ -256,8 +264,17 @@ void KrtIrBlockAddPred(KrtIRBuilder* builder, KrtIRBasicBlock* block, KrtIRBasic
         return;
     }
     if (block->pred_count >= block->pred_capacity) {
-        block->pred_capacity *= 2;
-        block->preds = (KrtIRBasicBlock**)KRT_REALLOC(block->preds, block->pred_capacity * sizeof(KrtIRBasicBlock*));
+        if (block->pred_capacity <= 0 || block->pred_capacity > INT_MAX / 2) {
+            KRT_COMPILE_ERROR("IR predecessor table capacity overflow");
+        }
+        int capacity = block->pred_capacity * 2;
+        KrtIRBasicBlock** preds =
+            (KrtIRBasicBlock**)KRT_REALLOC(block->preds, (size_t)capacity * sizeof(KrtIRBasicBlock*));
+        if (!preds) {
+            KRT_COMPILE_ERROR("Unable to grow IR predecessor table");
+        }
+        block->preds = preds;
+        block->pred_capacity = capacity;
     }
     block->preds[block->pred_count++] = pred;
 }
@@ -268,8 +285,17 @@ void KrtIrBlockAddSucc(KrtIRBuilder* builder, KrtIRBasicBlock* block, KrtIRBasic
         return;
     }
     if (block->succ_count >= block->succ_capacity) {
-        block->succ_capacity *= 2;
-        block->succs = (KrtIRBasicBlock**)KRT_REALLOC(block->succs, block->succ_capacity * sizeof(KrtIRBasicBlock*));
+        if (block->succ_capacity <= 0 || block->succ_capacity > INT_MAX / 2) {
+            KRT_COMPILE_ERROR("IR successor table capacity overflow");
+        }
+        int capacity = block->succ_capacity * 2;
+        KrtIRBasicBlock** succs =
+            (KrtIRBasicBlock**)KRT_REALLOC(block->succs, (size_t)capacity * sizeof(KrtIRBasicBlock*));
+        if (!succs) {
+            KRT_COMPILE_ERROR("Unable to grow IR successor table");
+        }
+        block->succs = succs;
+        block->succ_capacity = capacity;
     }
     block->succs[block->succ_count++] = succ;
 }
@@ -516,6 +542,9 @@ void KrtIrStore(KrtIRBuilder* builder, const char* name, KrtIRValue value) {
     if (inst) {
         inst->result.type = KRT_IR_VALUE_VAR;
         inst->result.data.name = KrtIrArenaStrdup(builder->arena, name);
+        if (!inst->result.data.name) {
+            KRT_COMPILE_ERROR("Unable to allocate IR store variable name");
+        }
         inst->result.value_type = ir_variable_type(builder, name);
         if (builder->current_function) {
             for (int i = 0; i < builder->current_function->param_count; i++) {
@@ -553,6 +582,9 @@ KrtIRValue KrtIrLoad(KrtIRBuilder* builder, const char* name) {
 
     result.type = KRT_IR_VALUE_VAR;
     result.data.name = KrtIrArenaStrdup(builder->arena, name);
+    if (!result.data.name) {
+        KRT_COMPILE_ERROR("Unable to allocate IR load variable name");
+    }
     result.value_type = ir_variable_type(builder, name);
     return result;
 }
@@ -563,6 +595,9 @@ void KrtIrAlloc(KrtIRBuilder* builder, const char* name) {
     }
 
     KrtIRVarTable* table = (KrtIRVarTable*)builder->extensions;
+    if (!table) {
+        KRT_COMPILE_ERROR("IR builder is missing its variable table");
+    }
     unsigned int idx = hash_var_name(name) % KRT_VAR_TABLE_SIZE;
     KrtIRVarEntry* entry = table->buckets[idx];
     while (entry) {
@@ -573,7 +608,13 @@ void KrtIrAlloc(KrtIRBuilder* builder, const char* name) {
     }
 
     entry = (KrtIRVarEntry*)KrtIrArenaAlloc(builder->arena, sizeof(KrtIRVarEntry));
+    if (!entry) {
+        KRT_COMPILE_ERROR("Unable to allocate IR variable entry");
+    }
     entry->name = KrtIrArenaStrdup(builder->arena, name);
+    if (!entry->name) {
+        KRT_COMPILE_ERROR("Unable to allocate IR variable entry name");
+    }
     entry->current_version = 0;
     entry->next = table->buckets[idx];
     table->buckets[idx] = entry;
@@ -942,6 +983,9 @@ KrtIRValue KrtIrCall(KrtIRBuilder* builder, const char* func_name, KrtIRValue* a
         KrtIRValue name_val = {0};
         name_val.type = KRT_IR_VALUE_FUNCTION;
         name_val.data.function_name = KrtIrArenaStrdup(builder->arena, func_name);
+        if (!name_val.data.function_name) {
+            KRT_COMPILE_ERROR("Unable to allocate IR call target name");
+        }
         ir_add_operand(inst, name_val);
 
         for (int i = 0; i < arg_count; i++) {
@@ -1076,14 +1120,25 @@ KrtIRValue KrtIrStringConst(KrtIRBuilder* builder, const char* str) {
     }
 
     if (builder->module->string_const_count >= builder->module->string_const_capacity) {
-        builder->module->string_const_capacity =
-            builder->module->string_const_capacity == 0 ? 16 : builder->module->string_const_capacity * 2;
-        builder->module->string_constants = (char**)KRT_REALLOC(builder->module->string_constants,
-                                                                builder->module->string_const_capacity * sizeof(char*));
+        int old_capacity = builder->module->string_const_capacity;
+        if (old_capacity < 0 || old_capacity > INT_MAX / 2) {
+            KRT_COMPILE_ERROR("IR string constant table capacity overflow");
+        }
+        int capacity = old_capacity == 0 ? 16 : old_capacity * 2;
+        char** constants = (char**)KRT_REALLOC(builder->module->string_constants, (size_t)capacity * sizeof(char*));
+        if (!constants) {
+            KRT_COMPILE_ERROR("Unable to grow IR string constant table");
+        }
+        builder->module->string_constants = constants;
+        builder->module->string_const_capacity = capacity;
     }
 
     int id = builder->module->string_const_count;
-    builder->module->string_constants[id] = KRT_STRDUP(str);
+    char* copy = KRT_STRDUP(str);
+    if (!copy) {
+        KRT_COMPILE_ERROR("Unable to duplicate IR string constant");
+    }
+    builder->module->string_constants[id] = copy;
     builder->module->string_const_count++;
 
     KrtIRValue result = {0};
@@ -1252,14 +1307,26 @@ KrtIRGlobal* KrtIrModuleAddGlobal(KrtIRBuilder* builder, const char* name, KrtTo
     }
 
     if (builder->module->global_count >= builder->module->global_capacity) {
-        builder->module->global_capacity =
-            builder->module->global_capacity == 0 ? 16 : builder->module->global_capacity * 2;
-        builder->module->globals =
-            (KrtIRGlobal*)KRT_REALLOC(builder->module->globals, builder->module->global_capacity * sizeof(KrtIRGlobal));
+        int old_capacity = builder->module->global_capacity;
+        if (old_capacity < 0 || old_capacity > INT_MAX / 2) {
+            KRT_COMPILE_ERROR("IR global table capacity overflow");
+        }
+        int capacity = old_capacity == 0 ? 16 : old_capacity * 2;
+        KrtIRGlobal* globals =
+            (KrtIRGlobal*)KRT_REALLOC(builder->module->globals, (size_t)capacity * sizeof(KrtIRGlobal));
+        if (!globals) {
+            KRT_COMPILE_ERROR("Unable to grow IR global table");
+        }
+        builder->module->globals = globals;
+        builder->module->global_capacity = capacity;
     }
 
+    char* name_copy = KRT_STRDUP(name);
+    if (!name_copy) {
+        KRT_COMPILE_ERROR("Unable to duplicate IR global name");
+    }
     int idx = builder->module->global_count++;
-    builder->module->globals[idx].name = KRT_STRDUP(name);
+    builder->module->globals[idx].name = name_copy;
     builder->module->globals[idx].type = type;
     builder->module->globals[idx].has_initializer = 0;
     builder->module->globals[idx].init_number = 0.0;
@@ -1271,15 +1338,29 @@ KrtIRGlobal* KrtIrModuleAddGlobal(KrtIRBuilder* builder, const char* name, KrtTo
 
 static struct KrtIrVarType* ir_add_binding(KrtIRBuilder* builder, const char* name, int token, int is_array) {
     if (builder->var_type_count >= builder->var_type_capacity) {
-        builder->var_type_capacity = builder->var_type_capacity ? builder->var_type_capacity * 2 : 16;
-        builder->var_types = (struct KrtIrVarType*)KRT_REALLOC(builder->var_types, builder->var_type_capacity *
-                                                                                       sizeof(struct KrtIrVarType));
+        int old_capacity = builder->var_type_capacity;
+        if (old_capacity < 0 || old_capacity > INT_MAX / 2) {
+            KRT_COMPILE_ERROR("IR variable type table capacity overflow");
+        }
+        int capacity = old_capacity ? old_capacity * 2 : 16;
+        struct KrtIrVarType* types =
+            (struct KrtIrVarType*)KRT_REALLOC(builder->var_types, (size_t)capacity * sizeof(struct KrtIrVarType));
+        if (!types) {
+            KRT_COMPILE_ERROR("Unable to grow IR variable type table");
+        }
+        builder->var_types = types;
+        builder->var_type_capacity = capacity;
     }
-    struct KrtIrVarType* v = &builder->var_types[builder->var_type_count++];
+    struct KrtIrVarType* v = &builder->var_types[builder->var_type_count];
     v->name = KrtIrArenaStrdup(builder->arena, name);
+    if (!v->name) {
+        KRT_COMPILE_ERROR("Unable to allocate IR variable binding name");
+    }
     v->token = token;
     v->is_array = is_array;
     v->unmanaged = 0;
+    v->ir_name = v->name;
+    builder->var_type_count++;
     return v;
 }
 
@@ -1323,8 +1404,19 @@ void KrtIrVarTypePush(KrtIRBuilder* builder, const char* name, int token, int is
             }
             history->name = key;
             /* Native backends resolve a bare global name to module storage.
-             * The first local shadowing it already needs a distinct slot. */
-            history->current_version = KrtIrModuleFindGlobal(builder->module, name) ? 1 : 0;
+             * The first local shadowing a global or another visible binding
+             * already needs a distinct slot. */
+            int has_prior_binding = KrtIrModuleFindGlobal(builder->module, name) ? 1 : 0;
+            if (!has_prior_binding) {
+                for (int i = 0; i < builder->var_type_count - 1; i++) {
+                    if (strcmp(builder->var_types[i].name, name) == 0 ||
+                        (builder->var_types[i].ir_name && strcmp(builder->var_types[i].ir_name, name) == 0)) {
+                        has_prior_binding = 1;
+                        break;
+                    }
+                }
+            }
+            history->current_version = has_prior_binding;
             history->next = table->buckets[bucket];
             table->buckets[bucket] = history;
         }
@@ -1339,33 +1431,71 @@ void KrtIrVarTypePush(KrtIRBuilder* builder, const char* name, int token, int is
     if (collisions == 0) {
         v->ir_name = v->name;
     } else {
-        size_t ln = strlen(name) + 12;
+        size_t ln = strlen(name) + 24;
         char* buf = (char*)KRT_MALLOC(ln);
-        if (buf) {
-            snprintf(buf, ln, "%s#%d", name, collisions + 1);
-            v->ir_name = KrtIrArenaStrdup(builder->arena, buf);
+        if (!buf) {
+            KRT_COMPILE_ERROR("Unable to allocate IR variable slot name");
+        }
+        int written = snprintf(buf, ln, "%s#%d", name, collisions + 1);
+        if (written < 0 || (size_t)written >= ln) {
             KRT_FREE(buf);
-        } else {
-            v->ir_name = v->name;
+            KRT_COMPILE_ERROR("Unable to format IR variable slot name");
+        }
+        v->ir_name = KrtIrArenaStrdup(builder->arena, buf);
+        KRT_FREE(buf);
+        if (!v->ir_name) {
+            KRT_COMPILE_ERROR("Unable to duplicate IR variable slot name");
         }
     }
+}
+
+void KrtIrVarTypePushParameter(KrtIRBuilder* builder, const char* name, int token, int is_array) {
+    if (!builder || !name) {
+        return;
+    }
+    struct KrtIrVarType* v = ir_add_binding(builder, name, token, is_array);
+    /* Parameters are ABI bindings: keep the bare name so argument lookup
+     * matches, while reserving the name in the declaration history so a
+     * nested local shadow receives its own slot. */
+    v->ir_name = v->name;
+    if (!builder->current_function || !builder->extensions) {
+        return;
+    }
+    size_t key_length = strlen(builder->current_function->name) + strlen(name) + 8;
+    char* key = (char*)KrtIrArenaAlloc(builder->arena, key_length);
+    if (!key) {
+        KRT_COMPILE_ERROR("Unable to allocate IR declaration name");
+    }
+    snprintf(key, key_length, "@decl:%s:%s", builder->current_function->name, name);
+    KrtIRVarTable* table = (KrtIRVarTable*)builder->extensions;
+    unsigned int bucket = hash_var_name(key) % KRT_VAR_TABLE_SIZE;
+    KrtIRVarEntry* history = table->buckets[bucket];
+    while (history && strcmp(history->name, key)) {
+        history = history->next;
+    }
+    if (!history) {
+        history = (KrtIRVarEntry*)KrtIrArenaAlloc(builder->arena, sizeof(KrtIRVarEntry));
+        if (!history) {
+            KRT_COMPILE_ERROR("Unable to allocate IR declaration history");
+        }
+        history->name = key;
+        history->current_version = 1;
+        history->next = table->buckets[bucket];
+        table->buckets[bucket] = history;
+        return;
+    }
+    if (history->current_version < 1) {
+        history->current_version = 1;
+    }
+    history->current_version++;
 }
 
 const char* KrtIrVarTypeResolveIRName(KrtIRBuilder* builder, const char* name) {
     if (!builder || !name) {
         return name;
     }
-    /* Parameters are ABI bindings, not locals.  Their names may appear in the
-     * local declaration history while lowering a function, but that history
-     * must never redirect a parameter reference to a synthetic local slot. */
-    if (builder->current_function) {
-        for (int i = 0; i < builder->current_function->param_count; i++) {
-            if (builder->current_function->params[i].name &&
-                strcmp(builder->current_function->params[i].name, name) == 0) {
-                return name;
-            }
-        }
-    }
+    /* The most recent local binding shadows parameters and globals, including
+     * an outer local that is itself shadowed by a nested block. */
     for (int i = builder->var_type_count - 1; i >= 0; i--) {
         if (strcmp(builder->var_types[i].name, name) == 0) {
             return builder->var_types[i].ir_name ? builder->var_types[i].ir_name : name;
@@ -1469,11 +1599,28 @@ void KrtIrPushLoopContext(KrtIRBuilder* builder, KrtIRBasicBlock* continue_block
     }
 
     if (builder->loop_stack_size >= builder->loop_stack_capacity) {
-        builder->loop_stack_capacity = builder->loop_stack_capacity == 0 ? 8 : builder->loop_stack_capacity * 2;
-        builder->loop_continue_blocks = (KrtIRBasicBlock**)KRT_REALLOC(
-            builder->loop_continue_blocks, builder->loop_stack_capacity * sizeof(KrtIRBasicBlock*));
-        builder->loop_break_blocks = (KrtIRBasicBlock**)KRT_REALLOC(
-            builder->loop_break_blocks, builder->loop_stack_capacity * sizeof(KrtIRBasicBlock*));
+        int old_capacity = builder->loop_stack_capacity;
+        if (old_capacity < 0 || old_capacity > INT_MAX / 2) {
+            KRT_COMPILE_ERROR("IR loop context capacity overflow");
+        }
+        int capacity = old_capacity == 0 ? 8 : old_capacity * 2;
+        KrtIRBasicBlock** continues = (KrtIRBasicBlock**)KRT_MALLOC((size_t)capacity * sizeof(KrtIRBasicBlock*));
+        KrtIRBasicBlock** breaks = (KrtIRBasicBlock**)KRT_MALLOC((size_t)capacity * sizeof(KrtIRBasicBlock*));
+        if (!continues || !breaks) {
+            KRT_FREE(continues);
+            KRT_FREE(breaks);
+            KRT_COMPILE_ERROR("Unable to grow IR loop context stack");
+        }
+        if (builder->loop_stack_size > 0) {
+            memcpy(continues, builder->loop_continue_blocks,
+                   (size_t)builder->loop_stack_size * sizeof(KrtIRBasicBlock*));
+            memcpy(breaks, builder->loop_break_blocks, (size_t)builder->loop_stack_size * sizeof(KrtIRBasicBlock*));
+        }
+        KRT_FREE(builder->loop_continue_blocks);
+        KRT_FREE(builder->loop_break_blocks);
+        builder->loop_continue_blocks = continues;
+        builder->loop_break_blocks = breaks;
+        builder->loop_stack_capacity = capacity;
     }
 
     builder->loop_continue_blocks[builder->loop_stack_size] = continue_block;
@@ -1526,6 +1673,12 @@ KrtIRBuilder* KrtIrBuilderCreate(void) {
     builder->block_id_counter = 0;
 
     builder->extensions = var_table_create(builder->arena);
+    if (!builder->extensions) {
+        KrtIrModuleDestroy(builder->module);
+        KrtIrArenaDestroy(builder->arena);
+        KRT_FREE(builder);
+        return NULL;
+    }
 
     return builder;
 }
@@ -1844,4 +1997,383 @@ void KrtIrPrint(KrtIRModule* module, FILE* output) {
         }
         func = func->next;
     }
+}
+
+static bool krt_ir_is_string_token(KrtTokenType token) {
+    return token == TOKEN_TYPE_STRING || token == TOKEN_STRING;
+}
+
+bool KrtIrExprIsArrayValue(KrtIRBuilder* builder, ASTNode* expr) {
+    if (!expr) {
+        return false;
+    }
+    switch (expr->type) {
+    case AST_NEW_ARRAY_EXPRESSION:
+    case AST_ARRAY_LITERAL:
+        return true;
+    case AST_CAST_EXPRESSION:
+        return KrtAstIsArrayView(expr);
+    case AST_MEMBER_ACCESS:
+        return expr->data.member_access.resolved_is_array;
+    case AST_TERNARY_OPERATION:
+        return KrtIrExprIsArrayValue(builder, expr->data.ternary_op.true_value) ||
+               KrtIrExprIsArrayValue(builder, expr->data.ternary_op.false_value);
+    case AST_IDENTIFIER:
+        if (builder) {
+            int token = 0, is_array = 0;
+            if (KrtIrVarTypeFind(builder, expr->data.identifier_name, &token, &is_array)) {
+                return is_array != 0;
+            }
+            if (builder->semantic_analyzer) {
+                KrtTokenType variable_type = TOKEN_EOF;
+                bool variable_is_array = false;
+                if (symbol_table_query_var_type((SymbolTable*)builder->semantic_analyzer, expr->data.identifier_name,
+                                                &variable_type, &variable_is_array)) {
+                    return variable_is_array;
+                }
+            }
+        }
+        return false;
+    default:
+        return false;
+    }
+}
+
+KrtTokenType KrtIrArrayExprElementType(KrtIRBuilder* builder, ASTNode* expr) {
+    if (!expr) {
+        return TOKEN_EOF;
+    }
+    if (expr->resolved_type.is_array && !KrtSourceIsPointer(expr->resolved_type)) {
+        return expr->resolved_type.token;
+    }
+    if (expr->type == AST_NEW_ARRAY_EXPRESSION) {
+        return expr->data.new_array_expr.type_token;
+    }
+    if (KrtAstIsArrayView(expr)) {
+        return expr->data.cast_expr.target_type;
+    }
+    if (expr->type == AST_ARRAY_LITERAL && expr->data.array_literal.element_count > 0 &&
+        expr->data.array_literal.elements && expr->data.array_literal.elements[0]) {
+        if (expr->resolved_type.pointer_depth) {
+            return TOKEN_UINT64;
+        }
+        if (expr->resolved_type.token && !KrtSourceIsPointer(expr->resolved_type)) {
+            return expr->resolved_type.token;
+        }
+        return KrtSourceStorage(expr->data.array_literal.elements[0]->resolved_type);
+    }
+    if (expr->type == AST_MEMBER_ACCESS && expr->data.member_access.resolved_is_array) {
+        return KrtSourceStorage(expr->resolved_type);
+    }
+    if (expr->type == AST_IDENTIFIER && builder) {
+        int token = 0, is_array = 0;
+        if (KrtIrVarTypeFind(builder, expr->data.identifier_name, &token, &is_array)) {
+            return is_array ? (KrtTokenType)token : TOKEN_EOF;
+        }
+        if (builder->semantic_analyzer) {
+            KrtTokenType variable_type = TOKEN_EOF;
+            bool variable_is_array = false;
+            if (symbol_table_query_var_type((SymbolTable*)builder->semantic_analyzer, expr->data.identifier_name,
+                                            &variable_type, &variable_is_array) &&
+                variable_is_array) {
+                return variable_type;
+            }
+        }
+    }
+    if (expr->type == AST_TERNARY_OPERATION) {
+        ASTNode* left_expr = expr->data.ternary_op.true_value;
+        ASTNode* right_expr = expr->data.ternary_op.false_value;
+        KrtTokenType left = KrtIrArrayExprElementType(builder, left_expr);
+        KrtTokenType right = KrtIrArrayExprElementType(builder, right_expr);
+        if (left == right || (right_expr && right_expr->type == AST_NULL)) {
+            return left;
+        }
+        if (left_expr && left_expr->type == AST_NULL) {
+            return right;
+        }
+    }
+    return TOKEN_EOF;
+}
+
+KrtTokenType KrtIrArrayElementType(KrtIRBuilder* builder, ASTNode* expr) {
+    if (!expr) {
+        return TOKEN_EOF;
+    }
+    KrtTokenType element = KrtIrArrayExprElementType(builder, expr);
+    if (element != TOKEN_EOF) {
+        return element;
+    }
+    if (expr->resolved_type.pointer_depth) {
+        KrtSourceType pointed = expr->resolved_type;
+        pointed.pointer_depth--;
+        return KrtSourceStorage(pointed);
+    }
+    if (expr->resolved_type.token == TOKEN_TYPE_STRING) {
+        return TOKEN_CHAR;
+    }
+    return TOKEN_EOF;
+}
+
+int KrtIrArrayExprIsManaged(KrtIRBuilder* builder, ASTNode* expr) {
+    if (!expr) {
+        return 1;
+    }
+    if (KrtAstIsArrayView(expr) && expr->data.cast_expr.target_type == TOKEN_UINT8) {
+        ASTNode* value = expr->data.cast_expr.expression;
+        if (value &&
+            (KrtIrExprIsString(builder, value) ||
+             (!KrtSourceIsPointer(value->resolved_type) &&
+              (value->resolved_type.token == TOKEN_STRING || value->resolved_type.token == TOKEN_TYPE_STRING)))) {
+            return 1;
+        }
+    }
+    if (KrtAstIsArrayView(expr)) {
+        return 0;
+    }
+    if (expr->type == AST_IDENTIFIER) {
+        return !KrtIrVarTypeIsUnmanaged(builder, expr->data.identifier_name);
+    }
+    if (expr->type == AST_TERNARY_OPERATION) {
+        return KrtIrArrayExprIsManaged(builder, expr->data.ternary_op.true_value) &&
+               KrtIrArrayExprIsManaged(builder, expr->data.ternary_op.false_value);
+    }
+    return 1;
+}
+
+bool KrtIrExprIsString(KrtIRBuilder* builder, ASTNode* expr) {
+    if (!expr) {
+        return false;
+    }
+    if (expr->type == AST_STRING || expr->type == AST_INTERPOLATED_STRING) {
+        return true;
+    }
+    if (expr->type == AST_IDENTIFIER && builder) {
+        int tok = 0, is_arr = 0;
+        if (KrtIrVarTypeFind(builder, expr->data.identifier_name, &tok, &is_arr)) {
+            return (!is_arr) && krt_ir_is_string_token((KrtTokenType)tok);
+        }
+        if (builder->semantic_analyzer) {
+            KrtTokenType vt = 0;
+            bool is_array = false;
+            if (symbol_table_query_var_type((SymbolTable*)builder->semantic_analyzer, expr->data.identifier_name, &vt,
+                                            &is_array)) {
+                return (!is_array) && krt_ir_is_string_token(vt);
+            }
+        }
+        return !KrtSourceIsPointer(expr->resolved_type) && krt_ir_is_string_token(expr->resolved_type.token);
+    }
+    if (expr->type == AST_BINARY_OPERATION) {
+        if (expr->data.binary_op.operator == TOKEN_PLUS) {
+            return KrtIrExprIsString(builder, expr->data.binary_op.left) ||
+                   KrtIrExprIsString(builder, expr->data.binary_op.right);
+        }
+        if (expr->data.binary_op.operator == TOKEN_NULL_COALESCING) {
+            return KrtIrExprIsString(builder, expr->data.binary_op.left) ||
+                   KrtIrExprIsString(builder, expr->data.binary_op.right);
+        }
+        return false;
+    }
+    if (expr->type == AST_TERNARY_OPERATION) {
+        return KrtIrExprIsString(builder, expr->data.ternary_op.true_value) ||
+               KrtIrExprIsString(builder, expr->data.ternary_op.false_value);
+    }
+    if (expr->type == AST_CAST_EXPRESSION) {
+        if (KrtAstIsArrayView(expr)) {
+            return false;
+        }
+        return !KrtSourceIsPointer(expr->resolved_type) && krt_ir_is_string_token(expr->resolved_type.token);
+    }
+    if (expr->type == AST_MEMBER_ACCESS) {
+        return !expr->data.member_access.resolved_is_array && !KrtSourceIsPointer(expr->resolved_type) &&
+               krt_ir_is_string_token(expr->resolved_type.token);
+    }
+    if (expr->type == AST_CALL) {
+        return !KrtSourceIsPointer(expr->resolved_type) && !expr->resolved_type.is_array_parameter &&
+               krt_ir_is_string_token(expr->resolved_type.token);
+    }
+    if (expr->type == AST_ARRAY_ACCESS || expr->type == AST_POINTER_DEREFERENCE) {
+        return !KrtSourceIsPointer(expr->resolved_type) && krt_ir_is_string_token(expr->resolved_type.token);
+    }
+    if (expr->type == AST_NULL_COALESCING || expr->type == AST_NULL_CONDITIONAL || expr->type == AST_AS_EXPRESSION) {
+        return !KrtSourceIsPointer(expr->resolved_type) && krt_ir_is_string_token(expr->resolved_type.token);
+    }
+    return false;
+}
+
+KrtIRBasicBlock* KrtIrAllocGuardStart(KrtIRBuilder* builder, KrtIRValue value, const char* tag) {
+    char ok_label[64], end_label[64];
+    int id = builder->label_counter++;
+    snprintf(ok_label, sizeof(ok_label), "%s_ok_%d", tag, id);
+    snprintf(end_label, sizeof(end_label), "%s_end_%d", tag, id);
+    KrtIRBasicBlock* ok = KrtIrBlockCreate(builder, ok_label);
+    KrtIRBasicBlock* end = KrtIrBlockCreate(builder, end_label);
+    if (!ok || !end) {
+        KRT_COMPILE_ERROR("Unable to create allocation guard block");
+    }
+    KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_NE, value, KrtIrImm(builder, 0)), ok, end);
+    KrtIrBlockSetCurrent(builder, ok);
+    return end;
+}
+
+void KrtIrAllocGuardEnd(KrtIRBuilder* builder, KrtIRBasicBlock* end_block) {
+    KrtIRInst* last = KrtIrBlockGetLastInst(builder->current_block);
+    if (!last || (last->opcode != KRT_IR_RETURN && last->opcode != KRT_IR_JUMP && last->opcode != KRT_IR_BRANCH)) {
+        KrtIrJump(builder, end_block);
+    }
+    KrtIrBlockSetCurrent(builder, end_block);
+}
+
+KrtIRValue KrtIrCheckedArrayIndex(KrtIRBuilder* builder, KrtIRValue base, KrtIRValue index, ASTNode* array_expr,
+                                  ASTNode* index_expr) {
+    if (!array_expr || !KrtIrExprIsArrayValue(builder, array_expr) || !KrtIrArrayExprIsManaged(builder, array_expr)) {
+        return KrtIrCast(builder, index, TOKEN_UINT64);
+    }
+    if (KrtIrArrayExprElementType(builder, array_expr) == TOKEN_EOF) {
+        /* The element type is unknown, so the bounds check cannot be built. */
+        KrtError("array element type is unknown; bounds check skipped");
+        return KrtIrCast(builder, index, TOKEN_UINT64);
+    }
+
+    KrtTokenType index_type = KrtSourceStorage(index_expr->resolved_type);
+    bool is_unsigned = KrtTokenIsUnsigned(index_type) || index_type == TOKEN_CHAR || index_type == TOKEN_BOOL;
+    KrtTokenType compare_type = is_unsigned ? TOKEN_UINT128 : TOKEN_INT128;
+    KrtIRValue wide_index = KrtIrCast(builder, index, compare_type);
+
+    char fail_label[64], valid_label[64];
+    int id = builder->label_counter++;
+    snprintf(fail_label, sizeof(fail_label), "array_bounds_fail_%d", id);
+    snprintf(valid_label, sizeof(valid_label), "array_bounds_valid_%d", id);
+    KrtIRBasicBlock* fail = KrtIrBlockCreate(builder, fail_label);
+    KrtIRBasicBlock* valid = KrtIrBlockCreate(builder, valid_label);
+
+    KrtIRValue in_bounds;
+    if (!is_unsigned) {
+        KrtIRValue nonnegative = KrtIrCompare(builder, KRT_IR_GE, wide_index, KrtIrInteger(0, TOKEN_INT128));
+        KrtIRValue length = KrtIrCast(builder, KrtIrLoadPtr(builder, base, -16), compare_type);
+        KrtIRValue below_length = KrtIrCompare(builder, KRT_IR_LT, wide_index, length);
+        in_bounds = KrtIrAnd(builder, nonnegative, below_length);
+    } else {
+        KrtIRValue length = KrtIrCast(builder, KrtIrLoadPtr(builder, base, -16), compare_type);
+        in_bounds = KrtIrCompare(builder, KRT_IR_LT, wide_index, length);
+    }
+    KrtIrBranch(builder, in_bounds, valid, fail);
+
+    KrtIrBlockSetCurrent(builder, fail);
+    KrtIRValue exit_status[1] = {KrtIrImm(builder, 70)};
+    KrtIrSyscall(builder, KrtIrImm(builder, 60), exit_status, 1);
+    KrtIrJump(builder, fail);
+
+    KrtIrBlockSetCurrent(builder, valid);
+    return KrtIrCast(builder, wide_index, TOKEN_UINT64);
+}
+
+char* krt_ir_mangle_class_method_name(const char* class_name, const char* method_name, KrtTokenType* param_types,
+                                      int param_count) {
+    if (!class_name || !method_name) {
+        return NULL;
+    }
+    const char* ns_path[2] = {class_name, NULL};
+    return name_mangle_function(ns_path, method_name, param_types, param_count);
+}
+
+bool irgen_class_derives_from(const KrtIRBuilder* builder, int index, int root) {
+    for (; index >= 0; index = builder->layouts[index].base_index) {
+        if (index == root) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const ASTNode* irgen_find_method(const KrtIRClassLayout* layout, const char* owner, const char* method,
+                                 const char* resolved, int arity) {
+    const ASTNode* body = layout->declaration ? layout->declaration->data.class_decl.body : NULL;
+    if (!body || body->type != AST_BLOCK) {
+        return NULL;
+    }
+    for (int i = 0; i < body->data.block.statement_count; i++) {
+        const ASTNode* member = body->data.block.statements[i];
+        if (member && member->type == AST_ACCESS_MODIFIER) {
+            member = member->data.access_modifier.member;
+        }
+        if (!member || member->type != AST_FUNCTION_DECLARATION ||
+            member->data.function_decl.parameter_count != arity || strcmp(member->data.function_decl.name, method)) {
+            continue;
+        }
+        char* name = krt_ir_mangle_class_method_name(owner, method, member->data.function_decl.parameter_types, arity);
+        bool matches = name && !strcmp(name, resolved);
+        KRT_FREE(name);
+        if (matches) {
+            return member;
+        }
+    }
+    return NULL;
+}
+
+int irgen_builtin_tag(KrtTokenType token) {
+    if (token == TOKEN_STRING) {
+        token = TOKEN_TYPE_STRING;
+    }
+    return 1000000 + (int)token;
+}
+
+bool irgen_is_scalar(KrtSourceType type) {
+    return !KrtSourceIsPointer(type) &&
+           (KrtTokenIntegerBits(type.token) || type.token == TOKEN_BOOL || type.token == TOKEN_CHAR ||
+            type.token == TOKEN_FLOAT32 || type.token == TOKEN_FLOAT64);
+}
+
+KrtIRValue irgen_checked_cast(KrtIRBuilder* builder, KrtIRValue object, KrtSourceType target, bool test,
+                              const char* binding) {
+    char slot[64];
+    snprintf(slot, sizeof(slot), "__krt_match_%d", builder->label_counter++);
+    KrtIrAlloc(builder, slot);
+    KrtIrVarTypePush(builder, slot, test ? TOKEN_BOOL : KrtSourceStorage(target), 0);
+    KrtIrStore(builder, slot, KrtIrImm(builder, 0));
+
+    KrtIRBasicBlock* end = KrtIrBlockCreate(builder, "match_end");
+    KrtIRBasicBlock* hit = KrtIrBlockCreate(builder, "match_hit");
+    KrtIRValue present = KrtIrCompare(builder, KRT_IR_NE, object, KrtIrImm(builder, 0));
+    if (target.token == TOKEN_OBJECT || KrtSourceIsPointer(target)) {
+        KrtIrBranch(builder, present, hit, end);
+    } else {
+        KrtIRBasicBlock* check = KrtIrBlockCreate(builder, "match_tag");
+        KrtIrBranch(builder, present, check, end);
+        KrtIrBlockSetCurrent(builder, check);
+        KrtIRValue tag = KrtIrLoadPtr(builder, object, -16);
+        if (target.type_name) {
+            int root = KrtIrLayoutFindIndex(builder, target.type_name);
+            for (int i = 0; i < builder->layout_count; i++) {
+                if (!irgen_class_derives_from(builder, i, root)) {
+                    continue;
+                }
+                KrtIRBasicBlock* next = KrtIrBlockCreate(builder, "match_next");
+                KrtIRValue id = KrtIrInteger((KrtUInt128)i, TOKEN_INT64);
+                KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_EQ, tag, id), hit, next);
+                KrtIrBlockSetCurrent(builder, next);
+            }
+            KrtIrJump(builder, end);
+        } else {
+            KrtIRValue id = KrtIrInteger((KrtUInt128)irgen_builtin_tag(target.token), TOKEN_INT64);
+            KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_EQ, tag, id), hit, end);
+        }
+    }
+
+    KrtIrBlockSetCurrent(builder, hit);
+    KrtIRValue value = object;
+    bool string_target = target.token == TOKEN_TYPE_STRING || target.token == TOKEN_STRING;
+    if ((!test || binding) && (irgen_is_scalar(target) || string_target)) {
+        int size = KrtTokenIntegerBits(target.token) > 64 ? 16 : 8;
+        value = KrtIrTyped(builder, KrtIrLoadPtrSized(builder, object, 0, size),
+                           string_target ? TOKEN_UINT64 : target.token);
+    }
+    if (binding) {
+        KrtIrVarTypePush(builder, binding, KrtSourceStorage(target), 0);
+        KrtIrStore(builder, KrtIrVarTypeResolveIRName(builder, binding), value);
+    }
+    KrtIrStore(builder, slot, test ? KrtIrImm(builder, 1) : value);
+    KrtIrJump(builder, end);
+
+    KrtIrBlockSetCurrent(builder, end);
+    return KrtIrLoad(builder, slot);
 }
