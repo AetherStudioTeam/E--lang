@@ -98,7 +98,7 @@ bool KrtNativeBindScopedRuntime(KrtAstNode statement,KrtNativeBinding binding,bo
                 return KrtNativeScopedRuntimeError(binding,variable);
             }
             KrtAstNode source_element = (value.native_array || value.native_string || value.native_pointer_depth > 0) ? KrtNativeArrayElement(value) : value;
-            KrtAstNode source_pointer = KrtAstMake(KrtAstKind.Type,source_element.start,0); KrtNativeCopyType(source_pointer,source_element);
+            KrtAstNode source_pointer = KrtAstMake(KrtAstKind.Type,source_element.start,0); if (source_pointer == null) { return false; } KrtNativeCopyType(source_pointer,source_element);
             if (!KrtNativeApplyTypeLayer(source_pointer,false) || !KrtNativeTypeEqual(variable,source_pointer)) {
                 return KrtNativeScopedRuntimeError(binding,variable);
             }
@@ -119,10 +119,10 @@ bool KrtNativeBindScopedRuntime(KrtAstNode statement,KrtNativeBinding binding,bo
         pin.active_slot = binding.slots; binding.slots = binding.slots+1;
         pin.next = binding.generator.pins; binding.generator.pins = pin;
     }
-    KrtAstNode release = KrtAstMake(pinning ? KrtAstKind.Fixed : KrtAstKind.Lock,statement.start,0);
+    KrtAstNode release = KrtAstMake(pinning ? KrtAstKind.Fixed : KrtAstKind.Lock,statement.start,0); if (release == null) { return false; }
     release.op = 2; release.native_target = saved;
     KrtAstNode cleanup = KrtNativeIteratorBlock(release,statement);
-    KrtAstNode guarded = KrtAstMake(KrtAstKind.Try,statement.start,statement.length);
+    KrtAstNode guarded = KrtAstMake(KrtAstKind.Try,statement.start,statement.length); if (guarded == null) { return false; }
     guarded.left = statement.right; guarded.alternate = cleanup;
     guarded.local_slot = binding.slots; guarded.native_size = binding.slots+6; binding.slots = binding.slots+12;
     statement.alternate = guarded;

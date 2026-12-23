@@ -1,6 +1,6 @@
 // Foreign ABI and library authority belong to the declaration syntax.
 KrtAstNode KrtParserParseForeignSpec(KrtParser parser) {
-    KrtAstNode spec = KrtAstMake(KrtAstKind.Type,parser.token.start,0);
+    KrtAstNode spec = KrtAstMake(KrtAstKind.Type,parser.token.start,0); if (spec == null) { return null; }
     KrtLexerNext(parser.lexer,parser.token);
     if (parser.token.kind != KrtTokenKind.String) { return spec; }
     if (parser.token.length != 3 || !KrtNativeSpanWord(parser.lexer.source,parser.token.start+1,1,"C")) {

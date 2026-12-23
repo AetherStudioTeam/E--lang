@@ -28,9 +28,9 @@ bool KrtNativeBindResourceUsing(KrtAstNode statement,KrtNativeBinding binding) {
     bool valid = (statement.declarations == null || KrtNativeAddName(binding,variable,variable.local_slot,false)) &&
         KrtNativeBindBlock(statement.body,binding);
     binding.names = saved; binding.depth = binding.depth-1; if (!valid) { return false; }
-    KrtAstNode release = KrtAstMake(KrtAstKind.Expression,statement.start,0); release.left = dispose;
+    KrtAstNode release = KrtAstMake(KrtAstKind.Expression,statement.start,0); if (release == null) { return false; } release.left = dispose;
     KrtAstNode cleanup = KrtNativeIteratorPresent(variable,KrtNativeIteratorBlock(release,statement),statement);
-    KrtAstNode guarded = KrtAstMake(KrtAstKind.Try,statement.start,statement.length);
+    KrtAstNode guarded = KrtAstMake(KrtAstKind.Try,statement.start,statement.length); if (guarded == null) { return false; }
     guarded.left = statement.body; guarded.alternate = cleanup;
     guarded.local_slot = binding.slots; guarded.native_size = binding.slots+6; binding.slots = binding.slots+12;
     variable.next = guarded; statement.native_target = KrtNativeIteratorBlock(variable,statement); statement.native_target.child_count = 2;

@@ -80,7 +80,7 @@ bool KrtNativeConstantBinary(KrtAstNode node, KrtNativeConstantValue left,
     int32 width = KrtNativeFloatKind(left.type);
     if (KrtNativeFloatKind(right.type) > width) { width = KrtNativeFloatKind(right.type); }
     if (width != 0) {
-        KrtAstNode type = KrtAstMake(KrtAstKind.Type, node.start, 0);
+        KrtAstNode type = KrtAstMake(KrtAstKind.Type, node.start, 0); if (type == null) { return false; }
         type.native_float = width; type.native_width = width;
         bool valid = KrtNativeConstantConvert(left, type, left) && KrtNativeConstantConvert(right, type, right);
         if (valid) {

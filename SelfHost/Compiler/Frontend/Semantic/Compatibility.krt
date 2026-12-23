@@ -70,7 +70,7 @@ bool KrtNativeCheckStackCount(KrtNativeBinding binding, KrtAstNode count) {
 KrtAstNode KrtNativeLegacyOffset(KrtAstNode pointer, KrtAstNode offset) {
     if (!KrtDriverCompatReKrtC || !KrtNativeWideKind(offset) || !KrtNativePlainIntegerValue(offset) ||
         !KrtNativePointerValue(pointer) || pointer.native_pointer_depth <= 0) { return offset; }
-    KrtAstNode word = KrtAstMake(KrtAstKind.Cast,offset.start,offset.length);
+    KrtAstNode word = KrtAstMake(KrtAstKind.Cast,offset.start,offset.length); if (word == null) { return null; }
     word.left = offset; word.native_width = 8; word.native_bits = 64;
     word.native_base_width = 8; word.native_storage_size = 8; word.native_alignment = 8;
     word.native_bound = true; word.native_readonly = true;
@@ -87,7 +87,7 @@ bool KrtNativeCommitImplicitRefs(KrtAstNode call, KrtAstNode target, KrtNativeBi
         int32 index = argument.native_argument_index;
         if (target.parameter_refs[index] && !(argument.kind == KrtAstKind.Unary && argument.op == 200)) {
             if (!KrtNativeIsLvalue(argument)) { return KrtNativeBindingError(binding,argument); }
-            KrtAstNode wrapper = KrtAstMake(KrtAstKind.Unary,argument.start,argument.length);
+            KrtAstNode wrapper = KrtAstMake(KrtAstKind.Unary,argument.start,argument.length); if (wrapper == null) { return false; }
             wrapper.op = 200;
             wrapper.left = argument;
             wrapper.next = argument.next;

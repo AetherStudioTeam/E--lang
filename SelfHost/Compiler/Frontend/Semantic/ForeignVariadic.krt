@@ -1,5 +1,5 @@
 KrtAstNode KrtNativeForeignPromotion(KrtAstNode argument){
-    KrtAstNode expected=KrtAstMake(KrtAstKind.Type,argument.start,argument.length);KrtNativeCopyType(expected,argument);
+    KrtAstNode expected=KrtAstMake(KrtAstKind.Type,argument.start,argument.length); if (expected == null) { return null; }KrtNativeCopyType(expected,argument);
     if(argument.native_float==4){expected.native_float=8;expected.native_width=8;expected.native_base_width=8;expected.native_storage_size=8;expected.native_alignment=8;}
     else if(!KrtNativePointerValue(argument)&&!KrtNativeInlineValue(argument)&&argument.native_float==0&&argument.native_width<4){
         expected.native_type=null;expected.native_boolean=false;expected.native_character=false;expected.native_unsigned=false;
@@ -53,7 +53,7 @@ int32 KrtNativeBindForeignVariadic(KrtAstNode node,KrtNativeBinding binding,int6
     while(argument!=null){
         argument.native_argument_index=index;
         KrtAstNode expected=null;bool reference=false;
-        if(index<selected.parameter_count){expected=KrtAstMake(KrtAstKind.Type,argument.start,0);reference=selected.parameter_refs[index];
+        if(index<selected.parameter_count){expected=KrtAstMake(KrtAstKind.Type,argument.start,0); if (expected == null) { return -1; }reference=selected.parameter_refs[index];
             if(!KrtNativeSignatureType(expected,selected,index,binding.module,binding.source)||!KrtNativeBindContextExpression(argument,expected,binding)){KrtNativeBindingError(binding,argument);return -1;}
         }else{
             expected=KrtNativeForeignPromotion(argument);KrtForeignShape shape=KrtForeignShapeFromType(expected,0);

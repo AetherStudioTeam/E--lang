@@ -12,6 +12,7 @@ bool KrtNativeBoundMethodGroupProbe(KrtAstNode target,KrtNativeBinding binding) 
         !receiver.native_array&&receiver.native_pointer_depth==0&&
         KrtNativeFieldOwner(receiver.native_type,binding.source,target.name_start,target.name_length)==null;
     KrtNativeClosureProbeEnd(binding.module,transaction);
+    KrtNativeReleaseBindingProbe(probe);
     binding.module.native_error=saved_error;binding.error_start=saved_start;
     return valid;
 }
@@ -19,7 +20,7 @@ bool KrtNativeBoundMethodGroupProbe(KrtAstNode target,KrtNativeBinding binding) 
 KrtAstNode KrtNativeBoundMethodSignature(KrtAstNode candidate,KrtNativeBinding binding) {
     KrtAstNode full=KrtNativeFunctionAddressSignature(candidate,binding);
     if(full==null||full.parameter_count==0||full.declarations==null){return null;}
-    KrtAstNode signature=KrtAstMake(KrtAstKind.Function,candidate.start,0);
+    KrtAstNode signature=KrtAstMake(KrtAstKind.Function,candidate.start,0); if (signature == null) { return null; }
     signature.native_closure_shape=true;signature.native_type=full.native_type;
     signature.native_readonly=full.native_readonly;signature.parameter_count=full.parameter_count-1;
     signature.declarations=full.declarations.next;
@@ -28,12 +29,12 @@ KrtAstNode KrtNativeBoundMethodSignature(KrtAstNode candidate,KrtNativeBinding b
 
 KrtAstNode KrtNativeSpecializeBoundMethodGroup(KrtAstNode candidate,KrtAstNode target,KrtAstNode shape,KrtNativeBinding binding) {
     if(candidate.parameter_count!=shape.parameter_count+1){return null;}
-    KrtAstNode call=KrtAstMake(KrtAstKind.Call,target.start,target.length);
+    KrtAstNode call=KrtAstMake(KrtAstKind.Call,target.start,target.length); if (call == null) { return null; }
     call.left=target;call.parameter_count=shape.parameter_count;call.native_closure_expected_type=shape.native_type;
     KrtAstNode tail=null;KrtAstNode parameter=shape.declarations;int32 index=1;
     while(parameter!=null){
-        KrtAstNode actual=KrtAstMake(KrtAstKind.Type,target.start,0);KrtNativeCopyType(actual,parameter);
-        if(parameter.native_ref){KrtAstNode reference=KrtAstMake(KrtAstKind.Unary,target.start,0);reference.op=200;
+        KrtAstNode actual=KrtAstMake(KrtAstKind.Type,target.start,0); if (actual == null) { return null; }KrtNativeCopyType(actual,parameter);
+        if(parameter.native_ref){KrtAstNode reference=KrtAstMake(KrtAstKind.Unary,target.start,0); if (reference == null) { return null; }reference.op=200;
             reference.left=actual;KrtNativeCopyType(reference,actual);actual=reference;}
         actual.native_argument_index=index;
         if(tail==null){call.right=actual;}else{tail.next=actual;}tail=actual;index++;parameter=parameter.next;
@@ -103,22 +104,22 @@ bool KrtNativeBindSelectedMethodInvocation(KrtAstNode node,KrtNativeBinding bind
 }
 
 KrtAstNode KrtNativeBoundMethodLambda(KrtAstNode target,KrtAstNode snapshot,KrtAstNode selected,KrtAstNode shape) {
-    KrtAstNode lambda=KrtAstMake(KrtAstKind.Lambda,target.start,target.length);
+    KrtAstNode lambda=KrtAstMake(KrtAstKind.Lambda,target.start,target.length); if (lambda == null) { return null; }
     int32 count=shape.parameter_count;lambda.parameter_count=count;
     lambda.parameter_starts=new int64[count];lambda.parameter_lengths=new int64[count];
     lambda.parameter_type_starts=new int64[count];lambda.parameter_type_lengths=new int64[count];lambda.parameter_refs=new bool[count];
-    KrtAstNode receiver=KrtAstMake(KrtAstKind.Identifier,target.start,0);receiver.op=322;receiver.native_variable=snapshot;
-    KrtAstNode member=KrtAstMake(KrtAstKind.Member,target.start,target.length);member.left=receiver;
+    KrtAstNode receiver=KrtAstMake(KrtAstKind.Identifier,target.start,0); if (receiver == null) { return null; }receiver.op=322;receiver.native_variable=snapshot;
+    KrtAstNode member=KrtAstMake(KrtAstKind.Member,target.start,target.length); if (member == null) { return null; }member.left=receiver;
     member.name_start=target.kind==KrtAstKind.Member?target.name_start:target.start;
     member.name_length=target.kind==KrtAstKind.Member?target.name_length:target.length;
-    KrtAstNode call=KrtAstMake(KrtAstKind.Call,target.start,target.length);call.op=321;
+    KrtAstNode call=KrtAstMake(KrtAstKind.Call,target.start,target.length); if (call == null) { return null; }call.op=321;
     call.left=member;call.native_target=selected;call.parameter_count=count;lambda.left=call;
     KrtAstNode parameter=shape.declarations;KrtAstNode tail=null;int32 index=0;
     while(index<count){
         int64 start=selected.parameter_starts[index+1];int64 length=selected.parameter_lengths[index+1];
         lambda.parameter_starts[index]=start;lambda.parameter_lengths[index]=length;lambda.parameter_refs[index]=parameter.native_ref;
-        KrtAstNode actual=KrtAstMake(KrtAstKind.Identifier,start,length);
-        if(parameter.native_ref){KrtAstNode reference=KrtAstMake(KrtAstKind.Unary,start,length);reference.op=200;reference.left=actual;actual=reference;}
+        KrtAstNode actual=KrtAstMake(KrtAstKind.Identifier,start,length); if (actual == null) { return null; }
+        if(parameter.native_ref){KrtAstNode reference=KrtAstMake(KrtAstKind.Unary,start,length); if (reference == null) { return null; }reference.op=200;reference.left=actual;actual=reference;}
         if(tail==null){call.right=actual;}else{tail.next=actual;}tail=actual;
         parameter=parameter.next;index++;
     }

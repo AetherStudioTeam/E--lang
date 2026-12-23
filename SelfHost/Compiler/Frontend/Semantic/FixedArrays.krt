@@ -5,7 +5,7 @@ bool KrtNativeDescribeFixedArray(KrtAstNode node,int64 count) {
     KrtNativeDescribeAggregate(node);
     int32 stride=KrtNativeValueStorage(node);int32 alignment=KrtNativeValueAlignment(node);
     if(count<=0||count>16777216||stride<=0||count>16777216/stride||alignment<=0){return false;}
-    KrtAstNode element=KrtAstMake(KrtAstKind.Type,node.start,0);KrtNativeCopyType(element,node);
+    KrtAstNode element=KrtAstMake(KrtAstKind.Type,node.start,0); if (element == null) { return false; }KrtNativeCopyType(element,node);
     if(!KrtNativeApplyTypeLayer(node,true)){return false;}
     node.native_element_type=element;node.native_fixed_length=(int32)count;
     node.native_stride=stride;node.native_base_width=stride;

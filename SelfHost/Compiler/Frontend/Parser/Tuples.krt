@@ -14,7 +14,7 @@ bool KrtParserParseTupleType(KrtParser parser, KrtAstNode type) {
 }
 
 KrtAstNode KrtParserParseTuple(KrtParser parser, int64 start, KrtAstNode first) {
-    KrtAstNode tuple = KrtAstMake(KrtAstKind.Tuple,start,0);
+    KrtAstNode tuple = KrtAstMake(KrtAstKind.Tuple,start,0); if (tuple == null) { return null; }
     tuple.left = first; tuple.child_count = 1;
     KrtAstNode last = first;
     while (parser.token.kind == KrtTokenKind.Comma) {
