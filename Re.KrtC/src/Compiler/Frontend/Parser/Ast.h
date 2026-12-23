@@ -139,6 +139,8 @@ typedef struct {
     /* Parameter mode; expressions retain the referred-to type. */
     bool is_ref;
     bool is_array_parameter;
+    /* Array type marker for declarations and function results. */
+    bool is_array;
 } KrtSourceType;
 struct KrtFunctionType {
     KrtSourceType result;

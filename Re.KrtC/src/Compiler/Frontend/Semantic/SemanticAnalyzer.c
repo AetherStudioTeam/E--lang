@@ -791,6 +791,9 @@ static KrtTokenType semantic_array_element_type_depth(SemanticAnalyzer* analyzer
     if (depth > 64) {
         return TOKEN_EOF;
     }
+    if (!KrtSourceIsPointer(expr->resolved_type) && expr->resolved_type.is_array) {
+        return expr->resolved_type.token;
+    }
     if (expr->type == AST_IDENTIFIER) {
         SymbolEntry* symbol = symbol_table_lookup_scope_chain(analyzer->symbol_table, expr->data.identifier_name);
         return symbol && symbol->is_array ? symbol->value_type : TOKEN_EOF;
@@ -2650,7 +2653,8 @@ static bool semantic_analyze_stmt_return_statement(SemanticAnalyzer* analyzer, A
             return false;
         }
         return semantic_analyzer_analyze_expression(analyzer, value) &&
-               semantic_check_storage_value(analyzer, value, analyzer->current_return_type, false) &&
+               semantic_check_storage_value(analyzer, value, analyzer->current_return_type,
+                                            analyzer->current_return_type.is_array) &&
                pointer_assignable(analyzer, stmt, analyzer->current_return_type, value->resolved_type);
     }
     return returns_void || pointer_error(analyzer, stmt, "Non-void function must return a value");
@@ -4141,21 +4145,18 @@ SemanticAnalysisResult* semantic_analyzer_analyze(SemanticAnalyzer* analyzer, AS
 
         for (int i = 0; i < ast->data.block.statement_count; i++) {
             ASTNode* decl = ast->data.block.statements[i];
-            if (decl && decl->type == AST_STATIC_VARIABLE_DECLARATION) {
-                if (!semantic_analyzer_analyze_static_variable_decl(analyzer, decl)) {
-                    result->success = false;
-                }
+            if (decl && decl->type == AST_VARIABLE_DECLARATION) {
+                decl->type = AST_STATIC_VARIABLE_DECLARATION;
+                decl->data.static_variable_decl.is_const = 0;
             }
         }
 
         for (int i = 0; i < ast->data.block.statement_count; i++) {
             ASTNode* decl = ast->data.block.statements[i];
-            if (decl && decl->type == AST_VARIABLE_DECLARATION) {
-                semantic_analyzer_add_error_at(
-                    analyzer, decl,
-                    "Top-level variable '%s' must be declared 'static' (file-scope variables require 'static')",
-                    decl->data.variable_decl.name);
-                result->success = false;
+            if (decl && decl->type == AST_STATIC_VARIABLE_DECLARATION) {
+                if (!semantic_analyzer_analyze_static_variable_decl(analyzer, decl)) {
+                    result->success = false;
+                }
             }
         }
 

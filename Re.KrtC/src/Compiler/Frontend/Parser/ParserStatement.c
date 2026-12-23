@@ -135,7 +135,7 @@ static ASTNode* parser_parse_function_declaration(Parser* parser) {
         }
         KrtTokenType ptype = KrtSourceStorage(source_params[param_count]);
 
-        int is_array_param = 0;
+        int is_array_param = source_params[param_count].is_array ? 1 : 0;
         if (parser->current_token.type == TOKEN_LEFT_BRACKET) {
             parser_advance(parser);
             if (parser->current_token.type != TOKEN_RIGHT_BRACKET) {
@@ -406,7 +406,7 @@ static ASTNode* parser_parse_variable_declaration_with_type(Parser* parser) {
     char* type_name = source.type_name;
     int pointer_depth = source.pointer_depth;
 
-    bool is_array = false;
+    bool is_array = source.is_array;
     if (parser->current_token.type == TOKEN_LEFT_BRACKET) {
         parser_advance(parser);
         if (parser->current_token.type != TOKEN_RIGHT_BRACKET) {
@@ -1427,6 +1427,38 @@ ASTNode* parser_parse_try_statement(Parser* parser) {
     return node;
 }
 
+/* Distinguish a function returning T[] from a T[] variable declaration. */
+static ASTNode* parser_parse_array_type_declaration(Parser* parser) {
+    int index = 2;
+    Token close = lexer_peek_nth_token(parser->lexer, index);
+    while (close.type == TOKEN_RIGHT_BRACKET) {
+        Token open = lexer_peek_nth_token(parser->lexer, index + 1);
+        if (open.type != TOKEN_LEFT_BRACKET) {
+            token_free(&open);
+            break;
+        }
+        Token next_close = lexer_peek_nth_token(parser->lexer, index + 2);
+        bool empty_pair = next_close.type == TOKEN_RIGHT_BRACKET;
+        token_free(&next_close);
+        token_free(&open);
+        if (!empty_pair) {
+            break;
+        }
+        token_free(&close);
+        index += 2;
+        close = lexer_peek_nth_token(parser->lexer, index);
+    }
+    token_free(&close);
+    Token name = lexer_peek_nth_token(parser->lexer, index + 1);
+    bool named = name.type == TOKEN_IDENTIFIER || name.type == TOKEN_OBJECT;
+    token_free(&name);
+    Token after = lexer_peek_nth_token(parser->lexer, index + 2);
+    bool is_function = named && after.type == TOKEN_LEFT_PAREN;
+    token_free(&after);
+    return is_function ? parser_parse_function_declaration(parser)
+                       : parser_parse_variable_declaration_with_type(parser);
+}
+
 ASTNode* parser_parse_statement(Parser* parser) {
     Token token = parser->current_token;
 
@@ -1801,7 +1833,7 @@ ASTNode* parser_parse_statement(Parser* parser) {
             token_free(&next_token);
             token_free(&bracket_token);
             if (is_array_type_declaration) {
-                return parser_parse_variable_declaration_with_type(parser);
+                return parser_parse_array_type_declaration(parser);
             }
 
             ASTNode* expr = parser_parse_expression(parser);

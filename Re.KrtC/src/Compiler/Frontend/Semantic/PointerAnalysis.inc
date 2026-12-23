@@ -1,7 +1,7 @@
 static bool semantic_expression_impl(SemanticAnalyzer* analyzer, ASTNode* expr);
 
 static bool source_type_equal(KrtSourceType a, KrtSourceType b) {
-    if (a.is_ref != b.is_ref || a.is_array_parameter != b.is_array_parameter) {
+    if (a.is_ref != b.is_ref || a.is_array_parameter != b.is_array_parameter || a.is_array != b.is_array) {
         return false;
     }
     if (a.token == TOKEN_IDENTIFIER && b.token == TOKEN_IDENTIFIER && a.type_name && b.type_name &&
@@ -463,7 +463,8 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
         !expr->resolved_type.token) {
         KrtTokenType inferred = semantic_analyzer_infer_expression_type(analyzer, expr);
         if (inferred != TOKEN_UNKNOWN) {
-            expr->resolved_type = (KrtSourceType){.token = inferred};
+            bool is_array = expr->resolved_type.is_array;
+            expr->resolved_type = (KrtSourceType){.token = inferred, .is_array = is_array};
         }
     }
     switch (expr->type) {
@@ -626,14 +627,17 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
             if (array && array->is_array) {
                 expr->resolved_type = array->source_type;
                 expr->resolved_type.token = array->value_type;
+                expr->resolved_type.is_array = false;
             }
         }
         if (expr->data.array_access.array->type == AST_MEMBER_ACCESS &&
             expr->data.array_access.array->data.member_access.resolved_is_array) {
             expr->resolved_type = expr->data.array_access.array->resolved_type;
+            expr->resolved_type.is_array = false;
         }
         if (expr->data.array_access.array->type == AST_NEW_ARRAY_EXPRESSION) {
             expr->resolved_type = expr->data.array_access.array->resolved_type;
+            expr->resolved_type.is_array = false;
         }
         if (expr->data.array_access.array->resolved_type.token == TOKEN_TYPE_STRING &&
             semantic_array_element_type(analyzer, expr->data.array_access.array) == TOKEN_EOF &&
