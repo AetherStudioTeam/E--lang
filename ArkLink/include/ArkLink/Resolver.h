@@ -21,6 +21,7 @@ typedef struct ArkResolverSymbol {
     uint32_t size;
     int32_t import_id;
     int is_export;
+    int discarded;
     const char* import_module;
     uint32_t iat_entry_rva;
     uint8_t type;

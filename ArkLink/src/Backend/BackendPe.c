@@ -253,7 +253,7 @@ static void write_section_header(uint8_t* data, size_t index, const char* name, 
     memset(sec->Name, 0, 8);
     size_t name_len = strlen(name);
     if (name_len > 8) {
-        fprintf(stderr, "ArkLink: PE section name '%s' truncated to 8 characters\n", name);
+        fprintf(stderr, "[KRT_WARNING] PE section name '%s' truncated to 8 characters\n", name);
         name_len = 8;
     }
     memcpy(sec->Name, name, name_len);
@@ -423,7 +423,7 @@ static uint8_t* generate_import_table(ArkBackendInput* input, uint32_t idata_rva
     for (size_t i = 0; i < input->import_count; i++) {
         const char* mod = input->imports[i].module;
         if (!mod) {
-            fprintf(stderr, "ArkLink: import %zu has no module name\n", i);
+            fprintf(stderr, "[KrtError] import %zu has no module name\n", i);
             continue;
         }
         int found = 0;
@@ -439,7 +439,7 @@ static uint8_t* generate_import_table(ArkBackendInput* input, uint32_t idata_rva
     }
 
     if (module_count == 0) {
-        fprintf(stderr, "ArkLink: no usable import modules\n");
+        fprintf(stderr, "[KrtError] no usable import modules\n");
         free(modules);
         return NULL;
     }
@@ -535,7 +535,7 @@ static uint8_t* generate_import_table(ArkBackendInput* input, uint32_t idata_rva
 
             const char* sym_name = input->imports[import_idx].symbol;
             if (!sym_name) {
-                fprintf(stderr, "ArkLink: import %zu has no symbol name\n", import_idx);
+                fprintf(stderr, "[KrtError] import %zu has no symbol name\n", import_idx);
                 free(sym_indices);
                 goto fail;
             }
@@ -654,7 +654,7 @@ static uint8_t* generate_export_table(ArkBackendInput* input, uint32_t edata_rva
     }
     for (size_t i = 0; i < input->export_count; i++) {
         if (!input->exports[i].name) {
-            fprintf(stderr, "ArkLink: export %zu has no name\n", i);
+            fprintf(stderr, "[KrtError] export %zu has no name\n", i);
             *out_size = 0;
             return NULL;
         }
@@ -735,14 +735,14 @@ static uint8_t* generate_export_table(ArkBackendInput* input, uint32_t edata_rva
         memcpy(builder->data + name_offsets[i], exp->name, name_lens[i]);
 
         if (exp->ordinal < input->export_ordinal_base) {
-            fprintf(stderr, "ArkLink: export ordinal %u below base %u\n", exp->ordinal, input->export_ordinal_base);
+            fprintf(stderr, "[KrtError] export ordinal %u below base %u\n", exp->ordinal, input->export_ordinal_base);
             free(name_lens);
             free(name_offsets);
             goto fail;
         }
         uint64_t ordinal_idx = (uint64_t)exp->ordinal - input->export_ordinal_base;
         if (ordinal_idx >= count) {
-            fprintf(stderr, "ArkLink: export ordinal index %llu out of range\n", (unsigned long long)ordinal_idx);
+            fprintf(stderr, "[KrtError] export ordinal index %llu out of range\n", (unsigned long long)ordinal_idx);
             free(name_lens);
             free(name_offsets);
             goto fail;
@@ -761,7 +761,7 @@ static uint8_t* generate_export_table(ArkBackendInput* input, uint32_t edata_rva
         if (exp->section_index < input->section_count) {
             uint64_t address64 = (uint64_t)section_maps[exp->section_index].rva + exp->offset;
             if (address64 > UINT32_MAX) {
-                fprintf(stderr, "ArkLink: export address overflow\n");
+                fprintf(stderr, "[KrtError] export address overflow\n");
                 free(name_lens);
                 free(name_offsets);
                 goto fail;
@@ -769,7 +769,7 @@ static uint8_t* generate_export_table(ArkBackendInput* input, uint32_t edata_rva
             address = (uint32_t)address64;
         } else {
             if (exp->value > UINT32_MAX) {
-                fprintf(stderr, "ArkLink: export value %llu exceeds 32 bits\n", (unsigned long long)exp->value);
+                fprintf(stderr, "[KrtError] export value %llu exceeds 32 bits\n", (unsigned long long)exp->value);
                 free(name_lens);
                 free(name_offsets);
                 goto fail;
@@ -800,7 +800,7 @@ static uint8_t* generate_export_table(ArkBackendInput* input, uint32_t edata_rva
     edt->NameRVA = dll_name_rva;
     edt->OrdinalBase = input->export_ordinal_base;
     if (input->export_count > UINT32_MAX) {
-        fprintf(stderr, "ArkLink: export count exceeds 32 bits\n");
+        fprintf(stderr, "[KrtError] export count exceeds 32 bits\n");
         goto fail;
     }
     edt->AddressTableEntries = (uint32_t)input->export_count;
@@ -828,6 +828,10 @@ fail:
 
 ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, ArkBackendOutput* output) {
     if (!ctx || !input || !output) {
+        return ARK_LINK_ERR_INVALID_ARGUMENT;
+    }
+    if ((input->section_count > 0 && !input->sections) || (input->import_count > 0 && !input->imports) ||
+        (input->export_count > 0 && !input->exports) || (input->reloc_count > 0 && !input->relocs)) {
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
 
@@ -864,7 +868,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
     }
     layout->image_size=next_address-layout->image_base;
     if (layout->image_size > UINT32_MAX) {
-        fprintf(stderr, "ArkLink: PE image exceeds 4 GiB\n");
+        fprintf(stderr, "[KrtError] PE image exceeds 4 GiB\n");
         ark_layout_destroy(layout);
         return ARK_LINK_ERR_FORMAT;
     }
@@ -887,7 +891,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         const ArkSectionLayout* sec = ark_layout_get_section(layout, i);
         if (sec) {
             if (sec->virtual_size > UINT32_MAX || sec->virtual_address - layout->image_base > UINT32_MAX) {
-                fprintf(stderr, "ArkLink: section %zu address or size exceeds 32 bits\n", i);
+                fprintf(stderr, "[KrtError] section %zu address or size exceeds 32 bits\n", i);
                 free(temp_maps);
                 ark_layout_destroy(layout);
                 return ARK_LINK_ERR_FORMAT;
@@ -911,14 +915,14 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
 
     uint64_t idata_rva64 = layout->image_size;
     if (idata_rva64 > UINT32_MAX) {
-        fprintf(stderr, "ArkLink: import directory RVA exceeds 32 bits\n");
+        fprintf(stderr, "[KrtError] import directory RVA exceeds 32 bits\n");
         free(reloc_data);
         free(temp_maps);
         ark_layout_destroy(layout);
         return ARK_LINK_ERR_FORMAT;
     }
     uint32_t idata_rva = (uint32_t)idata_rva64;
-    if (input->imports && input->import_count > 0) {
+    if (input->import_count > 0) {
         import_data =
             generate_import_table(input, idata_rva, &import_data_size, &import_iat_rva, &import_iat_total_entries);
         if (!import_data) {
@@ -934,7 +938,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
 
     uint64_t edata_aligned = ark_backend_align_up(import_data_size, section_alignment);
     if (edata_aligned > UINT32_MAX || idata_rva64 > UINT32_MAX - edata_aligned) {
-        fprintf(stderr, "ArkLink: export directory RVA overflow\n");
+        fprintf(stderr, "[KrtError] export directory RVA overflow\n");
         free(reloc_data);
         free(import_data);
         free(temp_maps);
@@ -942,7 +946,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         return ARK_LINK_ERR_FORMAT;
     }
     uint32_t edata_rva = (uint32_t)(idata_rva64 + edata_aligned);
-    if (input->exports && input->export_count > 0) {
+    if (input->export_count > 0) {
         export_data = generate_export_table(input, edata_rva, &export_data_size, temp_maps);
         if (!export_data) {
             free(import_data);
@@ -981,7 +985,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         const ArkSectionLayout* sec = ark_layout_get_section(layout, i);
         if (sec && sec->segment_type != ARK_SEGMENT_BSS) {
             if (pe_add_aligned(&total_file_size, sec->file_size, file_alignment) != 0) {
-                fprintf(stderr, "ArkLink: PE file size overflow\n");
+                fprintf(stderr, "[KrtError] PE file size overflow\n");
                 free(temp_maps);
                 ark_layout_destroy(layout);
                 free(reloc_data);
@@ -992,7 +996,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         }
     }
     if (has_idata_section && pe_add_aligned(&total_file_size, import_data_size, file_alignment) != 0) {
-        fprintf(stderr, "ArkLink: PE file size overflow\n");
+        fprintf(stderr, "[KrtError] PE file size overflow\n");
         free(temp_maps);
         ark_layout_destroy(layout);
         free(reloc_data);
@@ -1001,7 +1005,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         return ARK_LINK_ERR_FORMAT;
     }
     if (has_edata_section && pe_add_aligned(&total_file_size, export_data_size, file_alignment) != 0) {
-        fprintf(stderr, "ArkLink: PE file size overflow\n");
+        fprintf(stderr, "[KrtError] PE file size overflow\n");
         free(temp_maps);
         ark_layout_destroy(layout);
         free(reloc_data);
@@ -1010,7 +1014,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         return ARK_LINK_ERR_FORMAT;
     }
     if (has_reloc_section && pe_add_aligned(&total_file_size, reloc_data_size, file_alignment) != 0) {
-        fprintf(stderr, "ArkLink: PE file size overflow\n");
+        fprintf(stderr, "[KrtError] PE file size overflow\n");
         free(temp_maps);
         ark_layout_destroy(layout);
         free(reloc_data);
@@ -1084,7 +1088,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
     if (input->output_type != ARK_OUTPUT_SHARED_LIB || input->entry_section != UINT32_MAX) {
         const ArkSectionLayout* entry = ark_layout_get_section(layout, input->entry_section);
         if (!entry || input->entry_section >= input->section_count) {
-            fprintf(stderr, "ArkLink: entry section %u out of range\n", input->entry_section);
+            fprintf(stderr, "[KrtError] entry section %u out of range\n", input->entry_section);
             goto pe_link_fail_output;
         }
         uint64_t rva = entry->virtual_address - layout->image_base + input->entry_offset;
@@ -1096,7 +1100,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
     if (has_reloc_section) {
         uint64_t reloc_aligned = ark_backend_align_up(export_data_size, section_alignment);
         if (reloc_aligned > UINT32_MAX || (uint64_t)edata_rva > UINT32_MAX - reloc_aligned) {
-            fprintf(stderr, "ArkLink: relocation directory RVA overflow\n");
+            fprintf(stderr, "[KrtError] relocation directory RVA overflow\n");
             free(output->data);
             free(output->section_maps);
             memset(output, 0, sizeof(*output));
@@ -1140,21 +1144,21 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
 
     if (has_idata_section) {
         if (pe_align_u32(import_data_size, file_alignment, &idata_raw_size) != 0) {
-            fprintf(stderr, "ArkLink: import section size overflow\n");
+            fprintf(stderr, "[KrtError] import section size overflow\n");
             goto pe_link_fail_output;
         }
     }
 
     if (has_edata_section) {
         if (pe_align_u32(export_data_size, file_alignment, &edata_raw_size) != 0) {
-            fprintf(stderr, "ArkLink: export section size overflow\n");
+            fprintf(stderr, "[KrtError] export section size overflow\n");
             goto pe_link_fail_output;
         }
     }
 
     if (has_reloc_section) {
         if (pe_align_u32(reloc_data_size, file_alignment, &reloc_raw_size) != 0) {
-            fprintf(stderr, "ArkLink: relocation section size overflow\n");
+            fprintf(stderr, "[KrtError] relocation section size overflow\n");
             goto pe_link_fail_output;
         }
     }
@@ -1168,7 +1172,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
     PE_COFF_HEADER* coff = (PE_COFF_HEADER*)(output->data + pe_offset + 4);
     coff->Machine = PE_MACHINE_AMD64;
     if (total_sections > UINT16_MAX) {
-        fprintf(stderr, "ArkLink: PE section count %zu exceeds 16 bits\n", total_sections);
+        fprintf(stderr, "[KrtError] PE section count %zu exceeds 16 bits\n", total_sections);
         goto pe_link_fail_output;
     }
     coff->NumberOfSections = (uint16_t)total_sections;
@@ -1184,7 +1188,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
 
     size_t opt_offset = pe_offset + 4 + sizeof(PE_COFF_HEADER);
     if (opt_offset + sizeof(PE_OPTIONAL_HEADER_64) > total_file_size) {
-        fprintf(stderr, "ArkLink: PE optional header exceeds image\n");
+        fprintf(stderr, "[KrtError] PE optional header exceeds image\n");
         goto pe_link_fail_output;
     }
     uint8_t* opt_ptr = output->data + opt_offset;
@@ -1198,7 +1202,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         if (input->sections[i].kind == ARK_SECTION_CODE) {
             uint64_t aligned_size = ark_backend_align_up(input->sections[i].size, file_alignment);
             if (aligned_size > UINT32_MAX || size_of_code > UINT32_MAX - aligned_size) {
-                fprintf(stderr, "ArkLink: SizeOfCode overflow\n");
+                fprintf(stderr, "[KrtError] SizeOfCode overflow\n");
                 goto pe_link_fail_output;
             }
             size_of_code += aligned_size;
@@ -1211,7 +1215,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         if (input->sections[i].kind != ARK_SECTION_CODE && input->sections[i].kind != ARK_SECTION_BSS) {
             uint64_t aligned_size = ark_backend_align_up(input->sections[i].size, file_alignment);
             if (aligned_size > UINT32_MAX || size_of_initialized_data > UINT32_MAX - aligned_size) {
-                fprintf(stderr, "ArkLink: SizeOfInitializedData overflow\n");
+                fprintf(stderr, "[KrtError] SizeOfInitializedData overflow\n");
                 goto pe_link_fail_output;
             }
             size_of_initialized_data += aligned_size;
@@ -1271,7 +1275,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
          * terminator per module; the data directory describes that array. */
         uint64_t iat_size = import_iat_total_entries * sizeof(PE_IMPORT_LOOKUP_ENTRY);
         if (iat_size > UINT32_MAX) {
-            fprintf(stderr, "ArkLink: IAT directory size exceeds 32 bits\n");
+            fprintf(stderr, "[KrtError] IAT directory size exceeds 32 bits\n");
             goto pe_link_fail_output;
         }
         opt->DataDirectory[PE_DD_IAT].VirtualAddress = import_iat_rva;
@@ -1289,14 +1293,14 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         ArkSectionBuffer* sec = &input->sections[i];
 
         if (sec->size > UINT32_MAX) {
-            fprintf(stderr, "ArkLink: section %zu size exceeds 32 bits\n", i);
+            fprintf(stderr, "[KrtError] section %zu size exceeds 32 bits\n", i);
             goto pe_link_fail_output;
         }
         uint32_t virtual_size = (uint32_t)sec->size;
         uint32_t virtual_address = temp_maps[i].rva;
         uint64_t raw_aligned = sec->kind == ARK_SECTION_BSS ? 0 : ark_backend_align_up(sec->size, file_alignment);
         if (raw_aligned == UINT64_MAX || raw_aligned > UINT32_MAX) {
-            fprintf(stderr, "ArkLink: section %zu raw size overflow\n", i);
+            fprintf(stderr, "[KrtError] section %zu raw size overflow\n", i);
             goto pe_link_fail_output;
         }
         uint32_t raw_size = (uint32_t)raw_aligned;
@@ -1335,19 +1339,19 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         output->section_maps[i].flags = sec->flags;
 
         if (raw_size && !sec->data) {
-            fprintf(stderr, "ArkLink: section %zu has no data\n", i);
+            fprintf(stderr, "[KrtError] section %zu has no data\n", i);
             goto pe_link_fail_output;
         }
         if (raw_size) {
             if ((uint64_t)raw_offset + sec->size > output->size) {
-                fprintf(stderr, "ArkLink: section %zu data exceeds image\n", i);
+                fprintf(stderr, "[KrtError] section %zu data exceeds image\n", i);
                 goto pe_link_fail_output;
             }
             memcpy(output->data + raw_offset, sec->data, sec->size);
         }
 
         if ((uint64_t)current_file_offset + raw_size > output->size) {
-            fprintf(stderr, "ArkLink: section %zu file offset exceeds image\n", i);
+            fprintf(stderr, "[KrtError] section %zu file offset exceeds image\n", i);
             goto pe_link_fail_output;
         }
         current_file_offset += raw_size;
@@ -1367,7 +1371,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
 
         if (import_data) {
             if ((uint64_t)idata_file_offset + import_data_size > output->size) {
-                fprintf(stderr, "ArkLink: import data exceeds image\n");
+                fprintf(stderr, "[KrtError] import data exceeds image\n");
                 goto pe_link_fail_output;
             }
             memcpy(output->data + idata_file_offset, import_data, import_data_size);
@@ -1390,7 +1394,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
 
         if (export_data) {
             if ((uint64_t)edata_file_offset + export_data_size > output->size) {
-                fprintf(stderr, "ArkLink: export data exceeds image\n");
+                fprintf(stderr, "[KrtError] export data exceeds image\n");
                 goto pe_link_fail_output;
             }
             memcpy(output->data + edata_file_offset, export_data, export_data_size);
@@ -1414,7 +1418,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
 
         if (reloc_data) {
             if ((uint64_t)reloc_file_offset + reloc_data_size > output->size) {
-                fprintf(stderr, "ArkLink: relocation data exceeds image\n");
+                fprintf(stderr, "[KrtError] relocation data exceeds image\n");
                 goto pe_link_fail_output;
             }
             memcpy(output->data + reloc_file_offset, reloc_data, reloc_data_size);
@@ -1445,7 +1449,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         }
     }
 
-    if (input->relocs && input->reloc_count > 0) {
+    if (input->reloc_count > 0) {
         for (size_t i = 0; i < input->reloc_count; i++) {
             ArkResolverReloc* reloc = &input->relocs[i];
             if (!reloc->symbol) {
@@ -1453,7 +1457,7 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
             }
 
             if (reloc->section_index >= output->section_count) {
-                fprintf(stderr, "ArkLink: relocation %zu section index %u out of range\n", i, reloc->section_index);
+                fprintf(stderr, "[KrtError] relocation %zu section index %u out of range\n", i, reloc->section_index);
                 goto pe_link_fail_output;
             }
 
@@ -1471,16 +1475,21 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
                     }
                 }
                 if (!found) {
-                    fprintf(stderr, "ArkLink: relocation %zu import symbol not found: %s\n", i,
+                    fprintf(stderr, "[KrtError] relocation %zu import symbol not found: %s\n", i,
                             reloc->symbol->name ? reloc->symbol->name : "(null)");
                     goto pe_link_fail_output;
                 }
+                /* PE data imports use __imp_ semantics: the relocation field
+                 * points at the IAT slot and the loader stores the imported
+                 * data address in that slot. */
                 symbol_addr = output->image_base + (input->imports[import_idx].is_function ?
                     thunk_rva + import_idx * 16 : input->imports[import_idx].iat_rva);
+            } else if (reloc->symbol->defined && reloc->symbol->section_index >= output->section_count) {
+                symbol_addr = reloc->symbol->value;
             } else {
 
                 if (reloc->symbol->section_index >= output->section_count) {
-                    fprintf(stderr, "ArkLink: relocation %zu symbol section index %u out of range\n", i,
+                    fprintf(stderr, "[KrtError] relocation %zu symbol section index %u out of range\n", i,
                             reloc->symbol->section_index);
                     goto pe_link_fail_output;
                 }

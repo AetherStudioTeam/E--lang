@@ -61,11 +61,16 @@ static ArkLinkResult register_symbol(ArkResolverPlan* plan, NameIndexMap* by_nam
     sym.name = desc->name;
     sym.binding = desc->binding;
     sym.visibility = desc->visibility;
-    sym.defined = desc->section_index != 0;
-    sym.section_index = sym.defined ? section_base + desc->section_index - 1 : 0;
+    sym.defined = desc->section_index != 0 || desc->is_absolute;
+    if (desc->is_absolute) {
+        sym.section_index = UINT32_MAX;
+    } else {
+        sym.section_index = desc->section_index != 0 ? section_base + desc->section_index - 1 : 0;
+    }
     sym.value = desc->value;
     sym.size = desc->size;
     sym.type = desc->type;
+    sym.discarded = desc->discarded;
     sym.import_module = desc->import_module;
     sym.common_alignment = desc->common_alignment;
     sym.native_object = native_object;
@@ -130,6 +135,7 @@ static ArkLinkResult build_interface(ArkResolverPlan* plan) {
 
 static ArkLinkResult choose_entry(ArkResolverPlan* plan, const NameIndexMap* by_name) {
     static const char* const names[] = {"_start", "main", "_ZN4mainEv", "_KrtMainEntry"};
+    int found = 0;
     for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
         uint32_t index;
         const ArkResolverSymbol* entry = NULL;
@@ -149,8 +155,13 @@ static ArkLinkResult choose_entry(ArkResolverPlan* plan, const NameIndexMap* by_
             if (entry->value > UINT32_MAX) return ARK_LINK_ERR_FORMAT;
             plan->backend_input->entry_section = entry->section_index;
             plan->backend_input->entry_offset = (uint32_t)entry->value;
+            found = 1;
             break;
         }
+    }
+    if (!found) {
+        plan->backend_input->entry_section = UINT32_MAX;
+        plan->backend_input->entry_offset = 0;
     }
     return ARK_LINK_OK;
 }
@@ -195,7 +206,13 @@ ArkLinkResult ark_resolver_resolve(ArkLinkContext* ctx, ArkLinkUnit* const* unit
     for (size_t i = 0; i < unit_count; ++i) {
         const ArkLinkUnit* unit = units[i];
         if (!unit) continue;
-        if (!input->arch && unit->arch) input->arch = unit->arch;
+        if (unit->arch) {
+            if (input->arch && input->arch != unit->arch) {
+                result = ARK_LINK_ERR_FORMAT;
+                goto done;
+            }
+            input->arch = unit->arch;
+        }
         for (size_t j = 0; j < unit->symbol_count; ++j) {
             const ArkSymbolDesc* desc = &unit->symbols[j];
             if (desc->section_index > unit->section_count) {
@@ -259,6 +276,11 @@ ArkLinkResult ark_resolver_resolve(ArkLinkContext* ctx, ArkLinkUnit* const* unit
                 }
                 uint32_t target = symbol_indices[ordinal + from->sym_idx];
                 const ArkResolverSymbol* sym = &out_plan->symbols[target];
+                if (sym->discarded) {
+                    fprintf(stderr, "[KrtError] symbol '%s' is defined in an unloaded section\n", sym->name);
+                    result = ARK_LINK_ERR_FORMAT;
+                    goto done;
+                }
                 if (!sym->defined && !is_import(sym)) {
                     fprintf(stderr, "Undefined symbol: %s\n", sym->name);
                     result = ARK_LINK_ERR_UNRESOLVED_SYMBOL;

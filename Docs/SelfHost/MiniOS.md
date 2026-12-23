@@ -46,7 +46,7 @@ export SELFHOST_COMPILER="$V/target/host-native" ARKLINK="$V/host-build/ArkLink/
 python3 Test/SelfHost/build_minios_target.py \
   --seed "$KRTC" --linker "$ARKLINK" --source-root "$SNAP" \
   --guest-source-root /home/krt --work "$V/target"
-MINIOS_SDK_BUILD="$V/sdk" bash ArkLink/build_minios.sh "$V/guest/ArkLink"
+MINIOS_SDK_BUILD="$V/sdk" bash ArkLink/BuildMinios.sh "$V/guest/ArkLink"
 make -C "$MINIOS" -j2 BUILD="$V/kernel" CXX='g++ -DMINIOS_KHEAP_MIB=128' "$V/kernel/minios.elf"
 python3 -m unittest -v Test.SelfHost.test_minios_target Test.SelfHost.test_minios_stage0
 ```

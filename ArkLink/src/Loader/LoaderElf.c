@@ -308,6 +308,7 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
         return ARK_LINK_ERR_MEMORY;
     }
     new_unit->native_object = 1;
+    new_unit->arch = 0x8664u;
 
     for (int i = 0; i < ehdr->e_shnum; i++) {
         Elf64_Shdr_Loader* sh = &ctx->shdrs[i];
@@ -365,7 +366,7 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
                 continue;
             }
             if (sh->sh_entsize != 0 && sh->sh_entsize != sizeof(Elf64_Sym_Loader)) {
-                fprintf(stderr, "ArkLink: symtab sh_entsize %llu != %zu\n", (unsigned long long)sh->sh_entsize,
+                fprintf(stderr, "[KRT_WARNING] symtab sh_entsize %llu != %zu\n", (unsigned long long)sh->sh_entsize,
                         sizeof(Elf64_Sym_Loader));
                 continue;
             }
@@ -433,14 +434,18 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
 
             if (shndx == SHN_UNDEF) {
                 desc.section_index = 0;
-            } else if (shndx < (uint16_t)ehdr->e_shnum) {
+            } else if (shndx == SHN_ABS) {
+                desc.is_absolute = 1;
+                desc.section_index = 0;
+            } else if (shndx != SHN_COMMON && shndx < (uint16_t)ehdr->e_shnum) {
                 uint32_t local = ctx->elf_sec_to_local[shndx];
                 if (local != (uint32_t)-1) {
-                    desc.section_index = local + 1;
+                    desc.section_index = (uint16_t)(local + 1);
                 } else {
                     desc.section_index = 0;
+                    desc.discarded = 1;
                 }
-            } else if (shndx != SHN_ABS && shndx != SHN_COMMON) {
+            } else if (shndx != SHN_COMMON) {
                 elf_context_destroy(ctx);
                 ark_link_unit_destroy(new_unit);
                 return ARK_LINK_ERR_FORMAT;
@@ -457,7 +462,7 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
                 break;
             default:
                 if (bind != STB_GLOBAL) {
-                    fprintf(stderr, "ArkLink: symbol '%s' has unsupported binding %u, treating as GLOBAL\n",
+                    fprintf(stderr, "[KRT_WARNING] symbol '%s' has unsupported binding %u, treating as GLOBAL\n",
                             desc.name ? desc.name : "(anon)", (unsigned)bind);
                 }
                 desc.binding = ARK_BIND_GLOBAL;
@@ -483,7 +488,7 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
             continue;
         }
         if (sh->sh_entsize != 0 && sh->sh_entsize != sizeof(Elf64_Rela_Loader)) {
-            fprintf(stderr, "ArkLink: relocation section sh_entsize %llu != %zu\n", (unsigned long long)sh->sh_entsize,
+            fprintf(stderr, "[KRT_WARNING] relocation section sh_entsize %llu != %zu\n", (unsigned long long)sh->sh_entsize,
                     sizeof(Elf64_Rela_Loader));
             continue;
         }
@@ -512,7 +517,7 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
             }
             elf_sym_idx--;
             if (elf_sym_idx >= new_unit->symbol_count) {
-                fprintf(stderr, "ArkLink: relocation symbol index %u out of range (%zu symbols)\n", elf_sym_idx,
+                fprintf(stderr, "[KrtError] relocation symbol index %u out of range (%zu symbols)\n", elf_sym_idx,
                         new_unit->symbol_count);
                 elf_context_destroy(ctx);
                 ark_link_unit_destroy(new_unit);
@@ -544,7 +549,7 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
                 ark_type = ARK_RELOC_GOTPC32;
                 break;
             default:
-                fprintf(stderr, "ArkLink: unsupported ELF relocation type %u\n", r_type);
+                fprintf(stderr, "[KrtError] unsupported ELF relocation type %u\n", r_type);
                 elf_context_destroy(ctx);
                 ark_link_unit_destroy(new_unit);
                 return ARK_LINK_ERR_UNSUPPORTED;
