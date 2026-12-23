@@ -38,8 +38,8 @@ def main():
         p.error("bootstrap requires --source or --source-root, and --stage2-kro")
     if args.source and args.source_root:
         p.error("choose source or source-root, not both")
-    if args.guest_source_root and not args.source_root:
-        p.error("--guest-source-root requires --source-root")
+    if args.guest_source_root and not (args.source_root or args.source):
+        p.error("--guest-source-root requires --source-root or --source")
     work = args.work
     work.mkdir(parents=True, exist_ok=False)
     report = {"status": "running", "mode": args.mode, "commands": [], "inputs": {}}
@@ -69,7 +69,8 @@ def main():
                     raise RuntimeError("No original SelfHost sources under source-root")
             else:
                 bootstrap_inputs = [("Compiler-verified-input.krt", args.source.resolve())]
-            guest_paths = [guest_source_path(args.guest_source_root / name if args.guest_source_root else path)
+            guest_root = args.guest_source_root or (None if args.source_root else Path("/home/krt"))
+            guest_paths = [guest_source_path(guest_root / name if guest_root else path)
                            for name, path in bootstrap_inputs]
             report["guest_sources"] = [str(path) for path in guest_paths]
             header = work / "bootstrap-inputs.h"

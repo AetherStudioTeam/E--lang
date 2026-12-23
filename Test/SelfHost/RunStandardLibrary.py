@@ -87,6 +87,8 @@ def main():
         tracked.append(Path(os.environ['KRT_STDLIB_LINKER']).resolve())
     before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in tracked}
     suite = unittest.defaultTestLoader.discover(str(ROOT / 'Test/StandardLibrary'), pattern=args.pattern)
+    if suite.countTestCases() == 0:
+        parser.error(f'no tests discovered under Test/StandardLibrary matching {args.pattern}')
     with (args.work / 'tests.log').open('w') as stream:
         result = unittest.TextTestRunner(stream=stream, verbosity=2, failfast=args.failfast,
                                         resultclass=RecordedResult).run(suite)
@@ -100,7 +102,7 @@ def main():
         'linker': os.environ.get('KRT_STDLIB_LINKER'),
         'library_sources': {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                             for path in sorted((ROOT / 'libs').rglob('*.krt'))},
-        'passed': result.wasSuccessful(), 'cases': result.records,
+        'passed': result.wasSuccessful() and result.testsRun > 0, 'cases': result.records,
     }
     report['inputs_before'] = before
     report['inputs_after'] = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in tracked}

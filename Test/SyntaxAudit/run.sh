@@ -55,7 +55,7 @@ for f in "$DIR"/$PATTERN; do
 
     if [[ $CE -ne 0 ]]; then
         CFAIL=$((CFAIL+1))
-        ERRMSG=$(grep -oP '(?<=error: ).*' "$LOG" | head -2 | tr '\n' ';' | cut -c1-80)
+        ERRMSG=$(grep -oP '(?<=\[KrtError\] ).*|(?<=\[KRT_COMPILE_ERROR\] ).*|(?<=error: ).*' "$LOG" | head -2 | tr '\n' ';' | cut -c1-80)
         echo "| $name | ${DESC:-} | ❌ | - | COMPILE_FAIL | \`${ERRMSG:-exit=$CE}\` |" >> "$RESULT_MD"
         echo "[CF] $name"
         continue

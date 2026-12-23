@@ -26,7 +26,13 @@ def main():
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
+    affinity_supported = hasattr(os, "sched_getaffinity") and hasattr(os, "sched_setaffinity")
     if args.cpu is not None:
+        if not affinity_supported:
+            parser.error("--cpu requires Linux CPU affinity support")
+        available = os.sched_getaffinity(0)
+        if args.cpu not in available:
+            parser.error(f"--cpu {args.cpu} is not in the available CPU set {sorted(available)}")
         os.sched_setaffinity(0, {args.cpu})
     compilers = {name: Path(path).resolve() for name, path in args.baseline}
     if "current" in compilers:
@@ -36,7 +42,7 @@ def main():
         "date_utc": datetime.now(timezone.utc).isoformat(),
         "platform": platform.platform(),
         "rounds": args.rounds,
-        "cpu_affinity": sorted(os.sched_getaffinity(0)),
+        "cpu_affinity": sorted(os.sched_getaffinity(0)) if affinity_supported else [],
         "run_policy": "serial, rotating version order, no warmup, no discarded samples",
         "timing": "workload CLOCK_MONOTONIC wall time; additionally record whole-process CPU time",
         "compiler_sha256": {name: hashlib.sha256(path.read_bytes()).hexdigest()

@@ -61,11 +61,11 @@ Re.KrtC/build/KrtC -O3 build project.krt
 | 整数 | 19 项；544 次编译，其中 59 次预期拒绝 |
 | 性能、优化级别和代码生成 | 43 项；包含所有级别、C 组件和反汇编检查 |
 | 语言专项 | 25 项；65 次编译，其中 29 次预期拒绝 |
-| 基础语法 | 75/75 |
+| 基础语法 | 78/78 |
 | 质量 | 4 个 ASan/UBSan C 组件与 3 项原生检查 |
 | 构建与审计 | Zig、CMake Release、完整 ASan/UBSan 构建通过；GCC/Clang 各 65 个翻译单元，0 警告、0 错误、0 格式问题 |
 
-上述五组语言/代码生成回归分别使用默认 O2、O3，以及完整 ASan/UBSan 编译器的 O2、O3 运行，均通过。原始报告保存在 Validation（`Validation/Native.json`）（sanitizer（`Validation/Sanitizer.json`）、质量（`Validation/Quality.json`）、审计（`Validation/Audit.json`））。补充的标准库实际内存复制/填充用例在原生和 ASan/UBSan 编译器的 O0/O2/O3 均通过，记录在 `Validation/Library.json`。生成的 Krt 程序本身没有插桩；指针信号测试在隔离子进程中运行。环境使用 `detect_leaks=0`，不声称通过 LSan；C 内存与 IR 回归另有跟踪分配平衡断言。
+上述五组语言/代码生成回归分别使用默认 O2、O3，以及完整 ASan/UBSan 编译器的 O2、O3 运行，均通过。原始报告保存在 Validation（`Validation/Native.json`）（sanitizer（`Validation/Sanitizer.json`）、质量（`Validation/Quality.json`）、审计（`Validation/Audit.json`））。`Validation/*Syntax.md` 由 `Validate.py` 在隔离临时目录运行 `run.sh` 成功后生成，文件头记录研究、配置、优化级别、生成时间与编译器 SHA-256；原始 JSON、日志与生成产物仅保留在本地。补充的标准库实际内存复制/填充用例在原生和 ASan/UBSan 编译器的 O0/O2/O3 均通过，记录在 `Validation/Library.json`。生成的 Krt 程序本身没有插桩；指针信号测试在隔离子进程中运行。环境使用 `detect_leaks=0`，不声称通过 LSan；C 内存与 IR 回归另有跟踪分配平衡断言。
 
 复现时先构建和验证，再单独计时：
 

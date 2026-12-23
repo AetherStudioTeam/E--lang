@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -248,14 +249,18 @@ int32 main() {{
     def test_ir_dominance_redefinition_and_loop_fallbacks(self):
         with tempfile.TemporaryDirectory(prefix="kairote-register-ir-") as directory:
             binary = Path(directory) / "RegisterChecks"
-            subprocess.run([
-                os.environ.get("CC", "cc"), "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-                "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
-                "-ffunction-sections", "-fdata-sections", "-I" + str(ROOT / "Re.KrtC/src"),
-                str(Path(__file__).with_name("test_register_allocation.c")),
-                str(ROOT / "Re.KrtC/src/Compiler/Frontend/Lexer/Tokenizer.c"),
-                "-Wl,--gc-sections", "-lm", "-o", str(binary)],
-                check=True, capture_output=True, text=True, timeout=60)
+            try:
+                subprocess.run([
+                    os.environ.get("CC", "cc"), "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                    "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                    "-ffunction-sections", "-fdata-sections", "-I" + str(ROOT / "Re.KrtC/src"),
+                    str(Path(__file__).with_name("test_register_allocation.c")),
+                    str(ROOT / "Re.KrtC/src/Compiler/Frontend/Lexer/Tokenizer.c"),
+                    "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections",
+                    "-lm", "-o", str(binary)],
+                    check=True, capture_output=True, text=True, timeout=60)
+            except subprocess.CalledProcessError as error:
+                self.fail(error.stderr)
             checked = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10,
                                      env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",
                                               UBSAN_OPTIONS="halt_on_error=1"))

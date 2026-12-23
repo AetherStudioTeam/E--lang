@@ -33,12 +33,12 @@ class PreludeEdgeCases(unittest.TestCase):
 
     def test_outint_handles_int32_min_and_boundaries(self):
         harness = "function main() {\n" + "\n".join(f"OutInt({value}); OutNL();" for value in VALUES) + "\n}\n"
-        self.assertEqual(self.run_prelude("prelude.krt", harness), "\n".join(map(str, VALUES)) + "\n")
+        self.assertEqual(self.run_prelude("Prelude.krt", harness), "\n".join(map(str, VALUES)) + "\n")
 
     def test_printnum_handles_int32_min_and_boundaries(self):
         harness = "function main() {\n" + "\n".join(
             f'PrintNum({value}); P("\\n", 1);' for value in VALUES) + "\n}\n"
-        self.assertEqual(self.run_prelude("prelude2.krt", harness), "\n".join(map(str, VALUES)) + "\n")
+        self.assertEqual(self.run_prelude("Prelude2.krt", harness), "\n".join(map(str, VALUES)) + "\n")
 
 
 if __name__ == "__main__":

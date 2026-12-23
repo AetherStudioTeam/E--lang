@@ -54,12 +54,12 @@ Fib 的一条递归分支已改成循环；按该递推式计算，Fib40 的函�
 | 整数（`Validation/Integers.json`） | 19 项；544 次编译，485 次成功、59 次预期拒绝；485 次程序正常执行 |
 | 语言（`Validation/Language.json`） | 25 项；65 次编译，36 次成功、29 次预期拒绝 |
 | 性能与代码生成（`Validation/Performance.json`） | 32 项；177 次 Krt 编译成功，含 C 组件和反汇编检查 |
-| [基础语法](Validation/Syntax.md) | 75/75；无编译失败、错误输出或崩溃 |
+| [基础语法](Validation/Syntax.md) | 78/78；无编译失败、错误输出或崩溃 |
 | 质量（`Validation/Quality.json`） | 4 个 C 组件检查及 3 项原生检查通过 |
 | GCC / Clang 审计（`Validation/Audit.json`） | 各 65 个翻译单元，0 警告、0 错误、0 格式问题 |
 | 构建 | Zig、CMake Release、全量 ASan/UBSan 构建通过 |
 
-另外用全量 ASan/UBSan 编译器和链接器重跑 指针（`Validation/SanitizerPointers.json`）、整数（`Validation/SanitizerIntegers.json`）、语言（`Validation/SanitizerLanguage.json`） 与 性能回归（`Validation/SanitizerPerformance.json`），全部通过。生成的 Krt 程序本身没有插桩；预期信号用例在隔离子进程中运行并关闭 core dump。本环境使用 `detect_leaks=0`，不据此宣称通过了 LSan；C 内存回归另有受跟踪分配平衡断言。
+另外用全量 ASan/UBSan 编译器和链接器重跑 指针（`Validation/SanitizerPointers.json`）、整数（`Validation/SanitizerIntegers.json`）、语言（`Validation/SanitizerLanguage.json`） 与 性能回归（`Validation/SanitizerPerformance.json`），全部通过。生成的 Krt 程序本身没有插桩；预期信号用例在隔离子进程中运行并关闭 core dump。本环境使用 `detect_leaks=0`，不据此宣称通过了 LSan；C 内存回归另有受跟踪分配平衡断言。`Validation/Syntax.md` 为重新生成的 SyntaxAudit 报告，文件头记录研究、配置、生成时间与编译器 SHA-256；原始 JSON 与日志仅保留在本地。
 
 复现时先构建并跑完回归，再单独计时。基线默认读取本地 `Re.KrtC/build/GeneralBaseline/KrtC`，其他环境可用 `--baseline` 指定同版本编译器。基准逐次检查结果；旧版错误会如实保留且不产生均值，当前编译器或 GCC 结果错误会导致命令失败。
 

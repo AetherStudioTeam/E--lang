@@ -1,5 +1,0 @@
-function main() {
-    Console.Write(Sys::InternalInt32ToString(42));
-    Console.Write("|");
-    Console.WriteLine(Sys::InternalInt32ToString(7));
-}

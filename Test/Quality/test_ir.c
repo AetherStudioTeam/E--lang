@@ -267,7 +267,7 @@ int main(void) {
                 assert(inst->opcode != KRT_IR_CALL);
                 assert(KrtIrBlockGetInst(block, count - 1) == inst);
             }
-            assert(count == block->inst_count && block->last_inst == block->insts[count - 1]);
+            assert(count == block->inst_count && block->last_inst == (count ? block->insts[count - 1] : NULL));
         }
         KrtIrBuilderDestroy(builder);
         assert(KrtMemoryGetBlockCount() == baseline);

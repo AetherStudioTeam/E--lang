@@ -208,9 +208,15 @@ def check_rules(path, source, baseline, strict_lengths=False):
             guard = re.search(r"^[ \t]*#\s*if\s+!\s*defined\s*\(?\s*(\w+)\s*\)?\s*\n\s*#\s*define\s+\1\b", clean, re.M)
         if not guard:
             findings.append(f"{relative}: missing matching include guard")
-        old_public = {item.name for item in declarations(baseline) if public_declaration(item, True)}
+    header = path.suffix == ".h"
+    c_like = path.suffix in {".c", ".h"} or (path.suffix == ".inc" and not path.name.endswith(".krt.inc"))
+    production = relative.startswith(("ArkLink/src/", "ArkLink/include/", "Re.KrtC/src/", "Re.KrtC/Shared/", "Re.KrtC/StubInclude/"))
+    if c_like and production:
+        old_public = {item.name for item in declarations(baseline) if public_declaration(item, header)}
         for declaration in current:
-            if not public_declaration(declaration, True) or declaration.name in old_public:
+            if not public_declaration(declaration, header) or declaration.name in old_public:
+                continue
+            if declaration.name in {"main", "wmain"}:
                 continue
             name = declaration.name
             valid_name = re.fullmatch(r"Krt[A-Z][A-Za-z0-9]*", name)
@@ -220,7 +226,7 @@ def check_rules(path, source, baseline, strict_lengths=False):
                 naming_rule = "the existing ark_/arklink_ prefix and snake_case"
             if not valid_name:
                 findings.append(f"{relative}:{declaration.line}: new API {name} must use {naming_rule}")
-            if not documented(source, declaration):
+            if header and not documented(source, declaration):
                 findings.append(f"{relative}:{declaration.line}: new API {name} needs a preceding documentation comment")
     return findings, notices
 
@@ -243,6 +249,18 @@ def baseline_name(name, original):
         return name
     key = name.replace("_", "").casefold()
     candidates = [old for old in original if old.replace("_", "").casefold() == key]
+    if len(candidates) == 1:
+        return candidates[0]
+    if candidates:
+        return None
+    parts = name.split("/")
+    if len(parts) < 2:
+        return None
+    parent = parts[-2].casefold()
+    basename = parts[-1].replace("_", "").casefold()
+    candidates = [old for old in original
+                  if old.rsplit("/", 1)[-1].replace("_", "").casefold() == basename
+                  and parent in [part.casefold() for part in old.split("/")[:-1]]]
     return candidates[0] if len(candidates) == 1 else None
 
 

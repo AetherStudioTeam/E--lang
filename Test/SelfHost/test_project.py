@@ -51,6 +51,7 @@ class ProjectConfigurationTests(unittest.TestCase):
                               capture_output=True, timeout=30, env=dict(os.environ, PATH=''))
 
     def test_configure_variables_conditions_and_globs(self):
+        platform = 'windows' if sys.platform == 'win32' else 'linux'
         path = self.config('''
             string base = "bin/";
             function Configure(Project settings) {
@@ -65,17 +66,26 @@ class ProjectConfigurationTests(unittest.TestCase):
         ''')
         with mock.patch.dict(os.environ, {'KRT_TEST_NAME': 'release app'}):
             result = self.load(path, 'release')
-        self.assertEqual(result.output, self.work / 'bin/release/release app')
+        expected = self.work / ('bin/release/release app' if platform == 'linux' else 'debug-program')
+        self.assertEqual(result.output, expected)
         self.assertEqual(result.sources, [self.work / 'src/main.krt'])
         self.assertEqual(result.includes, [self.work / 'modules', self.work / 'libs'])
-        self.assertEqual(self.load(path, 'debug').output, self.work / f'bin/{sys.platform}/debug-program')
+        self.assertEqual(self.load(path, 'debug').output, self.work / f'bin/{platform}/debug-program')
+
+    def test_platform_variables_match_compiler_target(self):
+        platform = 'windows' if sys.platform == 'win32' else 'linux'
+        path = self.config('function Configure(Project p){ p.Sources("src/*.krt"); p.Name(platform); p.Output(os); }')
+        result = self.load(path, 'release')
+        self.assertEqual(result.name, platform)
+        self.assertEqual(result.output, self.work / f'bin/{platform}/{platform}')
 
     def test_json_and_legacy_formats(self):
+        platform = 'windows' if sys.platform == 'win32' else 'linux'
         path = self.config(json.dumps({'name': 'json app', 'sources': ['src/*.krt'],
                                        'output': 'bin/my program', 'optimization': 0}), 'project.json')
         self.assertEqual(self.load(path, 'debug').output, self.work / 'bin/my program')
         path = self.config('# comment\nproject: "legacy app"\ntype: console\nsources: src/*.krt\noutput: "my output"\n')
-        self.assertEqual(self.load(path, 'release').output, self.work / f'bin/{sys.platform}/my output')
+        self.assertEqual(self.load(path, 'release').output, self.work / f'bin/{platform}/my output')
 
     def test_json_unicode_is_decoded_without_configuration_expansion(self):
         path = self.config('{"name":"\\u5f00\\u7f57","sources":["src/*.krt"],'
@@ -99,8 +109,9 @@ class ProjectConfigurationTests(unittest.TestCase):
                          [self.work / 'src/a/helper.krt', self.work / 'src/main.krt'])
 
     def test_receiverless_rekrtc_configure_compatibility(self):
+        platform = 'windows' if sys.platform == 'win32' else 'linux'
         path = self.config('function Configure(){ Name("App"); Output("Program"); Sources("src/*.krt"); }')
-        self.assertEqual(self.load(path, 'release').output, self.work / f'bin/{sys.platform}/Program')
+        self.assertEqual(self.load(path, 'release').output, self.work / f'bin/{platform}/Program')
 
     def test_inactive_condition_can_use_its_local_configuration_variables(self):
         path = self.config('''function Configure(Project p) {
