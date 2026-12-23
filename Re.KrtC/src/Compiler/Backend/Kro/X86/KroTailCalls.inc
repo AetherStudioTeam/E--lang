@@ -29,8 +29,8 @@ static KrtIRInst* skip_tail_copies(KROCodegenContext* ctx, KrtIRInst* inst, KrtI
 }
 
 static bool match_tail_return(KROCodegenContext* ctx, KrtIRInst* call, KrtIRInst** combine, KrtIRInst** ret) {
-    KrtIRFunction* func = ctx->current_function;
-    if (func->param_count > 0 && !func->params) {
+    KrtIRFunction* func = ctx ? ctx->current_function : NULL;
+    if (!func || !func->name || (func->param_count > 0 && !func->params) || !call) {
         return false;
     }
     if (call->opcode != KRT_IR_CALL || call->operand_count != func->param_count + 1 ||

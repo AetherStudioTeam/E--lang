@@ -80,6 +80,7 @@ typedef struct {
     KrtIRBasicBlock* current_block;
     KrtIRInst* current_phi_inst;
     int phi_operand_index;
+    bool failed;
 } KROCodegenContext;
 
 /** @brief Emit a KRO object and report generation or write failures. */
