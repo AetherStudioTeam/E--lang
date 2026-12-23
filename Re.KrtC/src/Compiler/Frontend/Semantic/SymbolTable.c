@@ -533,10 +533,7 @@ SymbolEntry* symbol_table_lookup_in_namespace(SymbolTable* table, const char* na
     }
 
     if (namespace_entry->nested_table) {
-        SymbolEntry* found = symbol_table_lookup(namespace_entry->nested_table, symbol_name);
-        if (found) {
-            return found;
-        }
+        return symbol_table_lookup(namespace_entry->nested_table, symbol_name);
     }
-    return symbol_table_lookup(table, symbol_name);
+    return NULL;
 }
