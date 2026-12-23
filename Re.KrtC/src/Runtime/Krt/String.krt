@@ -218,9 +218,10 @@ public static class StringOps
         if (start < 0) start = 0;
         if (start >= len) return "";
         if (length < 0) length = 0;
-        if (start + length > len) length = len - start;
+        if (length > len - start) length = len - start;
 
-        int64 buf = (int64)Memory.Allocate((int64)(length + 1));
+        int64 buf = (int64)Memory.Allocate((int64)length + 1);
+        if (buf <= 0) return null;
         Memory.Copy((void*)buf, (void*)(Sys.InternalStringPtr(s) + (int64)start), length);
 
         char[] arr = (char[])buf;
