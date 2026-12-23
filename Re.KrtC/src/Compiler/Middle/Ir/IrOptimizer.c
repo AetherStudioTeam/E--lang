@@ -742,12 +742,6 @@ bool ir_optimize_control_flow(KrtIRModule* module, IROptimizer* stats) {
     return changed;
 }
 
-bool ir_optimize_loop_invariant_code_motion(KrtIRModule* module, IROptimizer* stats) {
-    (void)module;
-    (void)stats;
-    return false;
-}
-
 #include "IrInline.inc"
 #include "IrPureCse.inc"
 #include "IrRecursiveInline.inc"
@@ -760,12 +754,6 @@ bool ir_optimize_function_inlining(KrtIRModule* module, IROptimizer* stats) {
     changed |= eliminate_unused_integers(module);
     changed |= ir_optimize_dead_code_elimination(module, stats);
     return changed;
-}
-
-bool ir_optimize_escape_analysis(KrtIRModule* module, IROptimizer* stats) {
-    (void)module;
-    (void)stats;
-    return false;
 }
 
 void ir_optimize_module(IROptimizer* optimizer, KrtIRModule* module, OptimizationFlags flags) {
@@ -845,4 +833,20 @@ int ir_optimizer_get_constant_fold_count(IROptimizer* optimizer) {
 
 int ir_optimizer_get_strength_reduce_count(IROptimizer* optimizer) {
     return optimizer ? optimizer->strength_reduce_count : 0;
+}
+
+int ir_optimizer_get_dead_code_count(IROptimizer* optimizer) {
+    return optimizer ? optimizer->dead_code_count : 0;
+}
+
+int ir_optimizer_get_cse_count(IROptimizer* optimizer) {
+    return optimizer ? optimizer->cse_count : 0;
+}
+
+int ir_optimizer_get_function_inline_count(IROptimizer* optimizer) {
+    return optimizer ? optimizer->function_inline_count : 0;
+}
+
+int ir_optimizer_get_control_flow_count(IROptimizer* optimizer) {
+    return optimizer ? optimizer->control_flow_count : 0;
 }

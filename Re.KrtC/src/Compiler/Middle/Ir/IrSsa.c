@@ -17,7 +17,10 @@ static unsigned int hash_string(const char* str) {
 }
 
 KrtIRVarTable* KrtIrVarTableCreate(KrtIRMemoryArena* arena, int bucket_count) {
-    if (!arena) {
+    if (!arena || bucket_count <= 0) {
+        return NULL;
+    }
+    if ((size_t)bucket_count > ((size_t)-1) / sizeof(KrtIRVarVersion*)) {
         return NULL;
     }
 
@@ -43,7 +46,7 @@ void KrtIrVarTableDestroy(KrtIRVarTable* table) {
 }
 
 static KrtIRVarVersion* var_table_find(KrtIRVarTable* table, const char* name) {
-    if (!table || !name) {
+    if (!table || !name || !table->buckets || table->bucket_count <= 0) {
         return NULL;
     }
 
@@ -62,7 +65,7 @@ static KrtIRVarVersion* var_table_find(KrtIRVarTable* table, const char* name) {
 }
 
 static void var_table_add(KrtIRVarTable* table, KrtIRVarVersion* var) {
-    if (!table || !var || !var->name) {
+    if (!table || !var || !var->name || !table->buckets || table->bucket_count <= 0) {
         return;
     }
 
@@ -114,14 +117,33 @@ char* KrtIrVarVersionedName(KrtIRMemoryArena* arena, const char* name, int versi
         return NULL;
     }
 
-    char buffer[256];
-    snprintf(buffer, sizeof(buffer), "%s_%d", name, version);
-    return KrtIrArenaStrdup(arena, buffer);
+    char version_buffer[32];
+    int version_length = snprintf(version_buffer, sizeof(version_buffer), "%d", version);
+    if (version_length < 0 || (size_t)version_length >= sizeof(version_buffer)) {
+        return NULL;
+    }
+    size_t name_length = strlen(name);
+    if (name_length > ((size_t)-1) - (size_t)version_length - 2) {
+        return NULL;
+    }
+    size_t total_length = name_length + 1 + (size_t)version_length + 1;
+    char* buffer = (char*)KrtIrArenaAlloc(arena, total_length);
+    if (!buffer) {
+        return NULL;
+    }
+    int written = snprintf(buffer, total_length, "%s_%d", name, version);
+    if (written < 0 || (size_t)written >= total_length) {
+        return NULL;
+    }
+    return buffer;
 }
 
 KrtIRPhi* KrtIrPhiCreate(KrtIRMemoryArena* arena, const char* var_name, KrtIRType* type, int pred_count,
                          KrtIRBasicBlock* parent) {
-    if (!arena || !var_name) {
+    if (!arena || !var_name || pred_count < 0) {
+        return NULL;
+    }
+    if ((size_t)pred_count > ((size_t)-1) / sizeof(KrtIRValue)) {
         return NULL;
     }
 
@@ -132,20 +154,23 @@ KrtIRPhi* KrtIrPhiCreate(KrtIRMemoryArena* arena, const char* var_name, KrtIRTyp
 
     memset(phi, 0, sizeof(KrtIRPhi));
     phi->var_name = KrtIrArenaStrdup(arena, var_name);
+    if (!phi->var_name) {
+        return NULL;
+    }
     phi->type = type;
     phi->pred_count = pred_count;
     phi->parent_block = parent;
 
     if (pred_count > 0) {
-        phi->blocks = (KrtIRBasicBlock**)KrtIrArenaAlloc(arena, pred_count * sizeof(KrtIRBasicBlock*));
-        phi->values = (KrtIRValue*)KrtIrArenaAlloc(arena, pred_count * sizeof(KrtIRValue));
-
-        if (phi->blocks) {
-            memset(phi->blocks, 0, pred_count * sizeof(KrtIRBasicBlock*));
+        phi->blocks = (KrtIRBasicBlock**)KrtIrArenaAlloc(arena, (size_t)pred_count * sizeof(KrtIRBasicBlock*));
+        phi->values = (KrtIRValue*)KrtIrArenaAlloc(arena, (size_t)pred_count * sizeof(KrtIRValue));
+        if (!phi->blocks || !phi->values) {
+            phi->blocks = NULL;
+            phi->values = NULL;
+            return NULL;
         }
-        if (phi->values) {
-            memset(phi->values, 0, pred_count * sizeof(KrtIRValue));
-        }
+        memset(phi->blocks, 0, (size_t)pred_count * sizeof(KrtIRBasicBlock*));
+        memset(phi->values, 0, (size_t)pred_count * sizeof(KrtIRValue));
     } else {
         phi->blocks = NULL;
         phi->values = NULL;
@@ -155,7 +180,7 @@ KrtIRPhi* KrtIrPhiCreate(KrtIRMemoryArena* arena, const char* var_name, KrtIRTyp
 }
 
 void KrtIrPhiAddOperand(KrtIRPhi* phi, KrtIRBasicBlock* block, KrtIRValue value, int index) {
-    if (!phi || index < 0 || index >= phi->pred_count) {
+    if (!phi || !phi->blocks || !phi->values || index < 0 || index >= phi->pred_count) {
         return;
     }
 
@@ -175,7 +200,7 @@ KrtIRPhi* KrtIrPhiFind(KrtIRBasicBlock* block, const char* var_name) {
 
     KrtIRPhi* phi = phi_list->head;
     while (phi) {
-        if (strcmp(phi->var_name, var_name) == 0) {
+        if (phi->var_name && strcmp(phi->var_name, var_name) == 0) {
             return phi;
         }
         phi = phi->next;
@@ -191,6 +216,9 @@ void KrtIrBlockAddPhi(KrtIRBasicBlock* block, KrtIRPhi* phi) {
     KrtIRBlockPhiList* phi_list = block->phi_list;
     if (!phi_list) {
         phi_list = (KrtIRBlockPhiList*)KRT_CALLOC(1, sizeof(KrtIRBlockPhiList));
+        if (!phi_list) {
+            return;
+        }
         block->phi_list = phi_list;
     }
 
@@ -223,6 +251,10 @@ KrtIRSSABuilder* KrtIrSsaBuilderCreate(KrtIRBuilder* builder) {
     ssa->builder = builder;
     ssa->arena = builder->arena;
     ssa->var_table = KrtIrVarTableCreate(ssa->arena, KRT_SSA_HASH_BUCKETS);
+    if (!ssa->var_table) {
+        KRT_FREE(ssa);
+        return NULL;
+    }
 
     return ssa;
 }
@@ -1157,6 +1189,27 @@ void KrtIrSsaConstruct(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func) {
     rename_block_iterative(ssa_builder, func->entry_block, dom_info, blocks, actual_count);
 }
 
+static int ssa_version_suffix_base_length(const char* name) {
+    if (!name) {
+        return -1;
+    }
+    const char* underscore = strrchr(name, '_');
+    if (!underscore || underscore == name) {
+        return -1;
+    }
+    const char* p = underscore + 1;
+    if (*p == '\0') {
+        return -1;
+    }
+    while (*p) {
+        if (*p < '0' || *p > '9') {
+            return -1;
+        }
+        p++;
+    }
+    return (int)(underscore - name);
+}
+
 void KrtIrSsaReplaceVarUses(KrtIRFunction* func, KrtIRMemoryArena* arena) {
     if (!func || !arena) {
         return;
@@ -1173,33 +1226,13 @@ void KrtIrSsaReplaceVarUses(KrtIRFunction* func, KrtIRMemoryArena* arena) {
             for (int j = 0; j < inst->operand_count; j++) {
                 if (inst->operands[j].type == KRT_IR_VALUE_VAR && inst->operands[j].data.name) {
                     const char* name = inst->operands[j].data.name;
-                    const char* underscore = strchr(name, '_');
-
-                    if (underscore && underscore != name) {
-                        int base_len = (int)(underscore - name);
-                        if (base_len > 0) {
-                            const char* p = underscore + 1;
-                            int is_version = 1;
-                            while (*p) {
-                                if (*p < '0' || *p > '9') {
-                                    is_version = 0;
-                                    break;
-                                }
-                                p++;
-                            }
-
-                            if (is_version) {
-                                KrtIRValue new_val = {0};
-                                new_val.type = KRT_IR_VALUE_VAR;
-
-                                char* base_name = (char*)KrtIrArenaAlloc(arena, base_len + 1);
-                                if (base_name) {
-                                    strncpy(base_name, name, base_len);
-                                    base_name[base_len] = '\0';
-                                    new_val.data.name = base_name;
-                                    inst->operands[j] = new_val;
-                                }
-                            }
+                    int base_len = ssa_version_suffix_base_length(name);
+                    if (base_len > 0) {
+                        char* base_name = (char*)KrtIrArenaAlloc(arena, (size_t)base_len + 1);
+                        if (base_name) {
+                            memcpy(base_name, name, (size_t)base_len);
+                            base_name[base_len] = '\0';
+                            inst->operands[j].data.name = base_name;
                         }
                     }
                 }
@@ -1207,29 +1240,13 @@ void KrtIrSsaReplaceVarUses(KrtIRFunction* func, KrtIRMemoryArena* arena) {
 
             if (inst->result.type == KRT_IR_VALUE_VAR && inst->result.data.name) {
                 const char* name = inst->result.data.name;
-                const char* underscore = strchr(name, '_');
-
-                if (underscore && underscore != name) {
-                    int base_len = (int)(underscore - name);
-                    if (base_len > 0) {
-                        const char* p = underscore + 1;
-                        int is_version = 1;
-                        while (*p) {
-                            if (*p < '0' || *p > '9') {
-                                is_version = 0;
-                                break;
-                            }
-                            p++;
-                        }
-
-                        if (is_version) {
-                            char* base_name = (char*)KrtIrArenaAlloc(arena, base_len + 1);
-                            if (base_name) {
-                                strncpy(base_name, name, base_len);
-                                base_name[base_len] = '\0';
-                                inst->result.data.name = base_name;
-                            }
-                        }
+                int base_len = ssa_version_suffix_base_length(name);
+                if (base_len > 0) {
+                    char* base_name = (char*)KrtIrArenaAlloc(arena, (size_t)base_len + 1);
+                    if (base_name) {
+                        memcpy(base_name, name, (size_t)base_len);
+                        base_name[base_len] = '\0';
+                        inst->result.data.name = base_name;
                     }
                 }
             }
@@ -1245,22 +1262,53 @@ void KrtIrSsaRemoveStoreInsts(KrtIRFunction* func) {
 
     KrtIRBasicBlock* block = func->entry_block;
     while (block) {
-        int write_idx = 0;
-        for (int i = 0; i < block->inst_count; i++) {
-            KrtIRInst* inst = block->insts[i];
-            if (inst && inst->opcode != KRT_IR_STORE) {
-                if (write_idx != i) {
-                    block->insts[write_idx] = inst;
-                }
-                write_idx++;
+        int keep_count = 0;
+        for (KrtIRInst* inst = block->first_inst; inst; inst = inst->next) {
+            if (inst->opcode != KRT_IR_STORE) {
+                keep_count++;
             }
         }
+        if (keep_count > block->inst_capacity) {
+            if ((size_t)keep_count > ((size_t)-1) / sizeof(KrtIRInst*)) {
+                block = block->next;
+                continue;
+            }
+            KrtIRInst** grown = (KrtIRInst**)KRT_REALLOC(block->insts, (size_t)keep_count * sizeof(KrtIRInst*));
+            if (!grown) {
+                block = block->next;
+                continue;
+            }
+            block->insts = grown;
+            block->inst_capacity = keep_count;
+        }
 
+        int write_idx = 0;
+        KrtIRInst* prev = NULL;
+        KrtIRInst* inst = block->first_inst;
+        block->first_inst = NULL;
+        block->last_inst = NULL;
+        while (inst) {
+            KrtIRInst* next = inst->next;
+            if (inst->opcode == KRT_IR_STORE) {
+                KRT_FREE(inst->operands);
+                KRT_FREE(inst);
+            } else {
+                inst->next = NULL;
+                if (prev) {
+                    prev->next = inst;
+                } else {
+                    block->first_inst = inst;
+                }
+                prev = inst;
+                block->last_inst = inst;
+                block->insts[write_idx++] = inst;
+            }
+            inst = next;
+        }
         for (int i = write_idx; i < block->inst_count; i++) {
             block->insts[i] = NULL;
         }
         block->inst_count = write_idx;
-
         block = block->next;
     }
 }
@@ -1286,7 +1334,7 @@ void KrtIrSsaLowerPhis(KrtIRFunction* func, KrtIRMemoryArena* arena) {
         if (phi_list) {
             KrtIRPhi* phi = phi_list->head;
             while (phi) {
-                if (!phi->inst) {
+                if (!phi->inst || !phi->blocks || !phi->values) {
                     phi = phi->next;
                     continue;
                 }
@@ -1383,7 +1431,7 @@ void KrtIrSsaLowerPhis(KrtIRFunction* func, KrtIRMemoryArena* arena) {
     }
 }
 
-bool KrtIrSsaVerify(KrtIRFunction* func) {
+bool KrtIrSsaHasNoStore(KrtIRFunction* func) {
     if (!func) {
         return false;
     }
@@ -1409,9 +1457,14 @@ bool KrtIrSsaVerify(KrtIRFunction* func) {
 static void ssa_eliminate_dead_code(KrtIRFunction* func) {
     KrtIRBasicBlock* block = func->entry_block;
     while (block) {
+        int old_count = block->inst_count;
         int new_count = 0;
-        for (int i = 0; i < block->inst_count; i++) {
+        KrtIRInst* prev = NULL;
+        block->first_inst = NULL;
+        block->last_inst = NULL;
+        for (int i = 0; i < old_count; i++) {
             KrtIRInst* inst = block->insts[i];
+            block->insts[i] = NULL;
             if (!inst) {
                 continue;
             }
@@ -1444,8 +1497,20 @@ static void ssa_eliminate_dead_code(KrtIRFunction* func) {
             if (is_used || inst->opcode == KRT_IR_RETURN || inst->opcode == KRT_IR_CALL ||
                 inst->opcode == KRT_IR_CALL_INDIRECT || inst->opcode == KRT_IR_SYSCALL ||
                 inst->opcode == KRT_IR_BRANCH || inst->opcode == KRT_IR_JUMP || inst->opcode == KRT_IR_STORE ||
-                inst->opcode == KRT_IR_STOREPTR || inst->opcode == KRT_IR_ALLOC || inst->opcode == KRT_IR_LOAD) {
+                inst->opcode == KRT_IR_STOREPTR || inst->opcode == KRT_IR_ALLOC || inst->opcode == KRT_IR_LOAD ||
+                inst->opcode == KRT_IR_DIV || inst->opcode == KRT_IR_MOD || inst->opcode == KRT_IR_STACKALLOC) {
+                inst->next = NULL;
+                if (prev) {
+                    prev->next = inst;
+                } else {
+                    block->first_inst = inst;
+                }
+                prev = inst;
+                block->last_inst = inst;
                 block->insts[new_count++] = inst;
+            } else {
+                KRT_FREE(inst->operands);
+                KRT_FREE(inst);
             }
         }
         block->inst_count = new_count;
