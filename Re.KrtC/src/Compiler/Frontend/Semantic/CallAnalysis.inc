@@ -18,37 +18,21 @@ static KrtTokenType semantic_mangled_parameter_type(const char* suffix, int leng
         }
         return KrtTokenIntegerType((int)bits, suffix[0] == 'u');
     }
-    switch (*suffix) {
-    case 'c':
-        return TOKEN_INT8;
-    case 's':
-        return TOKEN_INT16;
-    case 'i':
-        return TOKEN_INT32;
-    case 'l':
-        return TOKEN_INT64;
-    case 'C':
-        return TOKEN_UINT8;
-    case 'S':
-        return TOKEN_UINT16;
-    case 'I':
-        return TOKEN_UINT32;
-    case 'L':
-        return TOKEN_UINT64;
-    case 'f':
-        return TOKEN_FLOAT32;
-    case 'd':
-        return TOKEN_FLOAT64;
-    case 'b':
-        return TOKEN_BOOL;
-    case 'r': /* legacy code, kept so old objects still demangle */
-    case 't':
+    if (length == 1 && *suffix == 'r') {
         return TOKEN_STRING;
-    case 'v':
-        return TOKEN_VOID;
-    default:
-        return TOKEN_EOF;
     }
+    static const KrtTokenType scalar_types[] = {
+        TOKEN_INT8,   TOKEN_INT16,  TOKEN_INT32,  TOKEN_INT64,       TOKEN_UINT8,
+        TOKEN_UINT16, TOKEN_UINT32, TOKEN_UINT64, TOKEN_FLOAT32,     TOKEN_FLOAT64,
+        TOKEN_BOOL,   TOKEN_CHAR,   TOKEN_STRING, TOKEN_TYPE_STRING, TOKEN_VOID,
+    };
+    for (size_t i = 0; i < sizeof(scalar_types) / sizeof(scalar_types[0]); i++) {
+        const char* encoded = KrtMangleTypeName(scalar_types[i]);
+        if (encoded && encoded[0] == *suffix && encoded[1] == '\0') {
+            return scalar_types[i];
+        }
+    }
+    return TOKEN_EOF;
 }
 
 static bool semantic_parameter_score(SemanticAnalyzer* analyzer, const SymbolEntry* method, const char* suffix,
@@ -93,8 +77,10 @@ static bool semantic_parameter_score(SemanticAnalyzer* analyzer, const SymbolEnt
             if (source_string != target_string && !null_to_string) {
                 return false;
             }
-            if (semantic_array_element_type(analyzer, args[k]) != TOKEN_EOF && !KrtSourceIsPointer(parameter)) {
-                /* Changing an array element type would change the callee's indexing stride. */
+            if (semantic_array_element_type(analyzer, args[k]) != TOKEN_EOF && !KrtSourceIsPointer(parameter) &&
+                !(parameter.is_array_parameter && args[k]->type == AST_ARRAY_LITERAL)) {
+                /* Existing arrays share storage, so only a literal may convert its
+                 * element type; changing the stride would corrupt the callee. */
                 return false;
             }
             int source_bits = KrtTokenIntegerBits(source), target_bits = KrtTokenIntegerBits(target);
@@ -102,9 +88,12 @@ static bool semantic_parameter_score(SemanticAnalyzer* analyzer, const SymbolEnt
             if (source == TOKEN_CHAR || source == TOKEN_BOOL) {
                 source_bits = source == TOKEN_BOOL ? 1 : 8;
             }
+            if (target == TOKEN_CHAR || target == TOKEN_BOOL) {
+                target_bits = target == TOKEN_BOOL ? 1 : 8;
+            }
             if (source_bits && target_bits) {
                 bool source_unsigned = KrtTokenIsUnsigned(source) || source == TOKEN_CHAR || source == TOKEN_BOOL;
-                bool target_unsigned = KrtTokenIsUnsigned(target);
+                bool target_unsigned = KrtTokenIsUnsigned(target) || target == TOKEN_CHAR || target == TOKEN_BOOL;
                 if ((source_unsigned == target_unsigned && target_bits >= source_bits) ||
                     (source_unsigned && !target_unsigned && target_bits > source_bits)) {
                     conversion = 1;
@@ -281,6 +270,28 @@ static bool semantic_resolve_method_call(SemanticAnalyzer* analyzer, ASTNode* ca
     return false;
 }
 
+static bool semantic_is_syscall_builtin(SemanticAnalyzer* analyzer, ASTNode* call_expr) {
+    if (!call_expr || !call_expr->data.call.name || strcmp(call_expr->data.call.name, "syscall") != 0) {
+        return false;
+    }
+    ASTNode* object = call_expr->data.call.object;
+    if (!object) {
+        return true;
+    }
+    if (object->type != AST_IDENTIFIER || !object->data.identifier_name) {
+        return false;
+    }
+    const char* name = object->data.identifier_name;
+    if (strncmp(name, "global::", 8) == 0) {
+        name += 8;
+    }
+    if (strcmp(name, "Sys") != 0) {
+        return false;
+    }
+    SymbolEntry* binding = symbol_table_lookup_scope_chain(analyzer->symbol_table, name);
+    return !binding || binding->type == SYMBOL_CLASS || binding->type == SYMBOL_NAMESPACE;
+}
+
 bool semantic_analyzer_analyze_function_call(SemanticAnalyzer* analyzer, ASTNode* call_expr) {
     if (!analyzer || !call_expr || call_expr->type != AST_CALL || !call_expr->data.call.name) {
         return false;
@@ -296,7 +307,7 @@ bool semantic_analyzer_analyze_function_call(SemanticAnalyzer* analyzer, ASTNode
 
     char* func_name = NULL;
 
-    if (strncmp(call_expr->data.call.name, "global::", 8) == 0) {
+    if (!call_expr->data.call.object && strncmp(call_expr->data.call.name, "global::", 8) == 0) {
         call_expr->data.call.is_global_scope = 1;
         call_expr->data.call.name = call_expr->data.call.name + 8;
     }
@@ -332,7 +343,7 @@ bool semantic_analyzer_analyze_function_call(SemanticAnalyzer* analyzer, ASTNode
         }
     }
 
-    if (strcmp(call_expr->data.call.name, "syscall") == 0) {
+    if (semantic_is_syscall_builtin(analyzer, call_expr)) {
         for (int i = 0; i < call_expr->data.call.argument_count; i++) {
             if (!semantic_analyzer_analyze_expression(analyzer, call_expr->data.call.arguments[i])) {
                 return false;
@@ -374,106 +385,90 @@ bool semantic_analyzer_analyze_function_call(SemanticAnalyzer* analyzer, ASTNode
         if (strncmp(class_name, "global::", 8) == 0) {
             class_name += 8;
         }
+        bool value_binding = variable && (variable->type == SYMBOL_VARIABLE || variable->type == SYMBOL_FIELD ||
+                                          variable->type == SYMBOL_STATIC_FIELD);
+        if (value_binding) {
+            /* A local value has no class type of its own and shadows same-named classes. */
+            semantic_analyzer_add_error_at(analyzer, call_expr, "'%s' is not a class instance and has no method '%s'",
+                                           obj_name, method_name);
+            return false;
+        }
         SymbolEntry* class_symbol = semantic_analyzer_lookup_class(analyzer, class_name);
         if (!class_symbol) {
             semantic_try_lazy_import_class(analyzer, class_name);
             class_symbol = semantic_analyzer_lookup_class(analyzer, class_name);
         }
-        if (!class_symbol && !variable) {
-            /* Neither an object nor a class: report the real problem. */
+        if (!class_symbol) {
             semantic_analyzer_add_error_at(analyzer, call_expr, "Undefined variable: %s", obj_name);
             return false;
         }
-        if (class_symbol) {
+        for (int i = 0; i < call_expr->data.call.argument_count; i++) {
+            if (!semantic_analyzer_analyze_expression(analyzer, call_expr->data.call.arguments[i])) {
+                return false;
+            }
+        }
+
+        KrtTokenType* arg_types = NULL;
+        if (call_expr->data.call.argument_count > 0) {
+            arg_types = (KrtTokenType*)KRT_MALLOC(sizeof(KrtTokenType) * call_expr->data.call.argument_count);
+            if (!arg_types) {
+                semantic_analyzer_add_error(analyzer, "Memory allocation failed");
+                return false;
+            }
             for (int i = 0; i < call_expr->data.call.argument_count; i++) {
-                if (!semantic_analyzer_analyze_expression(analyzer, call_expr->data.call.arguments[i])) {
-                    return false;
-                }
+                arg_types[i] = semantic_analyzer_infer_expression_type(analyzer, call_expr->data.call.arguments[i]);
             }
+        }
 
-            KrtTokenType* arg_types = NULL;
-            if (call_expr->data.call.argument_count > 0) {
-                arg_types = (KrtTokenType*)KRT_MALLOC(sizeof(KrtTokenType) * call_expr->data.call.argument_count);
-                if (!arg_types) {
-                    semantic_analyzer_add_error(analyzer, "Memory allocation failed");
-                    return false;
-                }
-                for (int i = 0; i < call_expr->data.call.argument_count; i++) {
-                    arg_types[i] = semantic_analyzer_infer_expression_type(analyzer, call_expr->data.call.arguments[i]);
-                }
-            }
+        const char* ns_path[2] = {class_name, NULL};
+        char* mangled_name = name_mangle_function(ns_path, method_name, arg_types, call_expr->data.call.argument_count);
+        KRT_FREE(arg_types);
 
-            const char* ns_path[2] = {class_name, NULL};
-            char* mangled_name =
-                name_mangle_function(ns_path, method_name, arg_types, call_expr->data.call.argument_count);
-            KRT_FREE(arg_types);
-
-            SymbolEntry* method_symbol = NULL;
-            if (mangled_name && class_symbol->nested_table) {
-                method_symbol = semantic_lookup_exact_in_class(class_symbol->nested_table, mangled_name);
-                if (!method_symbol) {
-                    method_symbol = semantic_lookup_method_by_arity(analyzer, class_symbol->nested_table, class_name,
-                                                                    method_name, call_expr->data.call.argument_count,
-                                                                    call_expr->data.call.arguments);
-                }
-            }
+        SymbolEntry* method_symbol = NULL;
+        if (mangled_name && class_symbol->nested_table) {
+            method_symbol = semantic_lookup_exact_in_class(class_symbol->nested_table, mangled_name);
             if (!method_symbol) {
-                SymbolTable* gtable =
-                    analyzer->global_symbol_table ? analyzer->global_symbol_table : analyzer->symbol_table;
-                method_symbol = semantic_lookup_method_by_arity(analyzer, gtable, class_name, method_name,
-                                                                call_expr->data.call.argument_count,
+                method_symbol = semantic_lookup_method_by_arity(analyzer, class_symbol->nested_table, class_name,
+                                                                method_name, call_expr->data.call.argument_count,
                                                                 call_expr->data.call.arguments);
             }
-            if (!method_symbol) {
-                method_symbol = semantic_lookup_method_in_global_class(analyzer, class_name, method_name,
-                                                                       call_expr->data.call.argument_count,
-                                                                       call_expr->data.call.arguments);
-            }
-            if (method_symbol && method_symbol->type == SYMBOL_FUNCTION && method_symbol->access == TOKEN_PRIVATE) {
-                const char* from_class = semantic_analyzer_get_current_class_context(analyzer);
-                if (!from_class || strcmp(from_class, class_name) != 0) {
-                    semantic_analyzer_add_error_at(analyzer, call_expr, "Cannot access private method '%s' of %s",
-                                                   method_name, class_name);
-                    KRT_FREE(mangled_name);
-                    return false;
-                }
-            }
-            if (method_symbol && method_symbol->type == SYMBOL_FUNCTION && method_symbol->name &&
-                method_symbol->name[0] == '_' && method_symbol->name[1] == 'Z') {
-                if (mangled_name) {
-                    KRT_FREE(mangled_name);
-                }
-                mangled_name = KRT_STRDUP(method_symbol->name);
-
-                KRT_FREE(call_expr->data.call.resolved_class_name);
-                KRT_FREE(call_expr->data.call.resolved_mangled_name);
-                call_expr->data.call.resolved_class_name = KRT_STRDUP(class_name);
-                call_expr->data.call.resolved_mangled_name = mangled_name;
-                return true;
-            }
+        }
+        if (!method_symbol) {
+            SymbolTable* gtable =
+                analyzer->global_symbol_table ? analyzer->global_symbol_table : analyzer->symbol_table;
+            method_symbol =
+                semantic_lookup_method_by_arity(analyzer, gtable, class_name, method_name,
+                                                call_expr->data.call.argument_count, call_expr->data.call.arguments);
+        }
+        if (!method_symbol) {
+            method_symbol = semantic_lookup_method_in_global_class(
+                analyzer, class_name, method_name, call_expr->data.call.argument_count, call_expr->data.call.arguments);
+        }
+        if (method_symbol && method_symbol->type == SYMBOL_FUNCTION &&
+            !semantic_member_visible(analyzer, call_expr, class_symbol, method_symbol, method_name)) {
+            KRT_FREE(mangled_name);
+            return false;
+        }
+        if (method_symbol && method_symbol->type == SYMBOL_FUNCTION && method_symbol->name &&
+            method_symbol->name[0] == '_' && method_symbol->name[1] == 'Z') {
             if (mangled_name) {
                 KRT_FREE(mangled_name);
             }
-            semantic_analyzer_add_error_at(analyzer, call_expr, "Undefined method: %s.%s (names are case-sensitive)",
-                                           class_name, method_name);
-            return false;
+            mangled_name = KRT_STRDUP(method_symbol->name);
+
+            KRT_FREE(call_expr->data.call.resolved_class_name);
+            KRT_FREE(call_expr->data.call.resolved_mangled_name);
+            call_expr->data.call.resolved_class_name = KRT_STRDUP(class_name);
+            call_expr->data.call.resolved_mangled_name = mangled_name;
+            return true;
         }
-
-        if (strstr(method_name, "__") != NULL) {
-
-            func_name = KRT_STRDUP(method_name);
-        } else {
-
-            func_name = name_mangle_simple(class_name, method_name);
-            if (func_name) {
-                if (call_expr->data.call.resolved_class_name) {
-                    KRT_FREE(call_expr->data.call.resolved_class_name);
-                }
-                call_expr->data.call.resolved_class_name = KRT_STRDUP(class_name);
-            }
+        if (mangled_name) {
+            KRT_FREE(mangled_name);
         }
+        semantic_analyzer_add_error_at(analyzer, call_expr, "Undefined method: %s.%s (names are case-sensitive)",
+                                       class_name, method_name);
+        return false;
     } else {
-
         func_name = KRT_STRDUP(call_expr->data.call.name);
     }
 

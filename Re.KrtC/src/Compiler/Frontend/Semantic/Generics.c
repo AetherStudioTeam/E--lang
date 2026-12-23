@@ -125,11 +125,18 @@ bool generics_is_generic_type(GenericRegistry* registry, const char* type_name) 
 }
 
 bool generics_validate_instantiation(GenericType* generic_type, const char** type_args, int arg_count) {
-    (void)type_args;
-    if (!generic_type) {
+    if (!generic_type || arg_count < 0 || arg_count != generic_type->parameter_count) {
         return false;
     }
-    return arg_count == generic_type->parameter_count;
+    if (arg_count > 0 && !type_args) {
+        return false;
+    }
+    for (int i = 0; i < arg_count; i++) {
+        if (!type_args[i]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool generics_instantiate_type(GenericRegistry* registry, const char* type_name, const char** type_args, int arg_count,
@@ -149,11 +156,9 @@ bool generics_instantiate_type(GenericRegistry* registry, const char* type_name,
 
     size_t total_size = strlen(type_name) + 2;
     for (int i = 0; i < arg_count; i++) {
-        if (type_args[i]) {
-            total_size += strlen(type_args[i]);
-            if (i > 0) {
-                total_size += 1;
-            }
+        total_size += strlen(type_args[i]);
+        if (i > 0) {
+            total_size += 1;
         }
     }
     total_size += 1;
@@ -180,6 +185,8 @@ bool generics_instantiate_type(GenericRegistry* registry, const char* type_name,
         return true;
     }
 
+    /* Callers sharing a registry must serialize this lazy initialization
+     * externally; the registry mutex only guards the type list. */
     if (!generic_type->specialized_symbols) {
         generic_type->specialized_symbols = symbol_table_create();
         if (!generic_type->specialized_symbols) {
@@ -256,6 +263,9 @@ const char* generics_build_instantiated_name(const char* base_name, const char**
 
     size_t total_size = strlen(base_name) + 2;
     for (int i = 0; i < arg_count; i++) {
+        if (!type_args[i]) {
+            return NULL;
+        }
         total_size += strlen(type_args[i]) + 1;
     }
 

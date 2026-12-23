@@ -246,6 +246,9 @@ static void expansion_sync_types(ASTNode* node) {
         node->data.variable_decl.pointer_depth = node->declared_type.pointer_depth;
         node->data.variable_decl.template_instantiation_type = node->declared_type.type_name;
     }
+    if (node->type == AST_STATIC_VARIABLE_DECLARATION && node->declared_type.token) {
+        node->data.static_variable_decl.type = KrtSourceStorage(node->declared_type);
+    }
 }
 
 static bool expansion_substitute_node(ASTNode* node, void* data) {
@@ -255,6 +258,16 @@ static bool expansion_substitute_node(ASTNode* node, void* data) {
     expansion_substitute_type(mapping, &function);
     if (node->type == AST_NEW_EXPRESSION) {
         node->data.new_expr.class_name = expansion_substitute_name(mapping, node->data.new_expr.class_name);
+    }
+    if (node->type == AST_NEW_ARRAY_EXPRESSION) {
+        KrtSourceType element = {.token = node->data.new_array_expr.type_token,
+                                 .type_name = node->data.new_array_expr.element_type};
+        expansion_substitute_type(mapping, &element);
+        node->data.new_array_expr.type_token = KrtSourceStorage(element);
+        node->data.new_array_expr.element_type = element.type_name;
+    }
+    if (node->type == AST_AS_EXPRESSION) {
+        node->data.as_expr.type_name = expansion_substitute_name(mapping, node->data.as_expr.type_name);
     }
     expansion_sync_types(node);
     return true;
@@ -386,8 +399,130 @@ static char* expansion_expression_name(TypeExpansion* context, ASTNode* node) {
     return prefix ? expansion_join(context, prefix, node->data.member_access.member_name) : NULL;
 }
 
+typedef struct {
+    const char** names;
+    int count;
+    int capacity;
+} ExpansionLocals;
+
+typedef struct {
+    TypeExpansion* context;
+    const ExpansionLocals* locals;
+} ExpansionResolveContext;
+
+static void expansion_local_add(ExpansionLocals* locals, const char* name) {
+    if (!name || !*name) {
+        return;
+    }
+    for (int i = 0; i < locals->count; i++) {
+        if (!strcmp(locals->names[i], name)) {
+            return;
+        }
+    }
+    if (locals->count == locals->capacity) {
+        if (locals->capacity > INT_MAX / 2) {
+            KRT_COMPILE_ERROR("Too many local names while expanding source types");
+        }
+        int capacity = locals->capacity ? locals->capacity * 2 : 16;
+        const char** names = KRT_REALLOC(locals->names, (size_t)capacity * sizeof(*names));
+        if (!names) {
+            KRT_COMPILE_ERROR("Out of memory while collecting local names");
+        }
+        locals->names = names;
+        locals->capacity = capacity;
+    }
+    locals->names[locals->count++] = name;
+}
+
+static bool expansion_local_contains(const ExpansionLocals* locals, const char* name) {
+    if (!locals || !name) {
+        return false;
+    }
+    for (int i = 0; i < locals->count; i++) {
+        if (!strcmp(locals->names[i], name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool expansion_collect_local_node(ASTNode* node, void* data) {
+    ExpansionLocals* locals = data;
+    switch (node->type) {
+    case AST_FUNCTION_DECLARATION:
+    case AST_ASYNC_FUNCTION:
+        for (int i = 0; i < node->data.function_decl.parameter_count; i++) {
+            expansion_local_add(locals, node->data.function_decl.parameters[i]);
+        }
+        break;
+    case AST_STATIC_FUNCTION_DECLARATION:
+        for (int i = 0; i < node->data.static_function_decl.parameter_count; i++) {
+            expansion_local_add(locals, node->data.static_function_decl.parameters[i]);
+        }
+        break;
+    case AST_CONSTRUCTOR_DECLARATION:
+        for (int i = 0; i < node->data.constructor_decl.parameter_count; i++) {
+            expansion_local_add(locals, node->data.constructor_decl.parameters[i]);
+        }
+        break;
+    case AST_LAMBDA_EXPRESSION:
+        for (int i = 0; i < node->data.lambda_expr.parameter_count; i++) {
+            expansion_local_add(locals, node->data.lambda_expr.parameters[i]);
+        }
+        break;
+    case AST_PROPERTY_SETTER:
+        expansion_local_add(locals, node->data.property_setter.value_param_name);
+        break;
+    case AST_VARIABLE_DECLARATION:
+        expansion_local_add(locals, node->data.variable_decl.name);
+        break;
+    case AST_STATIC_VARIABLE_DECLARATION:
+        expansion_local_add(locals, node->data.static_variable_decl.name);
+        break;
+    case AST_FOREACH_STATEMENT:
+        expansion_local_add(locals, node->data.foreach_stmt.var_name);
+        break;
+    case AST_FIXED_STATEMENT:
+        expansion_local_add(locals, node->data.fixed_statement.variable_name);
+        break;
+    case AST_CATCH_CLAUSE:
+        expansion_local_add(locals, node->data.catch_clause.exception_var);
+        break;
+    case AST_PATTERN_VARIABLE:
+        expansion_local_add(locals, node->data.pattern_variable.name);
+        break;
+    case AST_IS_EXPRESSION:
+        expansion_local_add(locals, node->data.is_expr.binding_name);
+        break;
+    case AST_LINQ_FROM:
+        expansion_local_add(locals, node->data.linq_from.var_name);
+        break;
+    case AST_LINQ_JOIN:
+        expansion_local_add(locals, node->data.linq_join.join_var_name);
+        expansion_local_add(locals, node->data.linq_join.into_var_name);
+        break;
+    case AST_LINQ_LET:
+        expansion_local_add(locals, node->data.linq_let.var_name);
+        break;
+    case AST_LINQ_GROUP:
+        expansion_local_add(locals, node->data.linq_group.into_var_name);
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+
+static const char* expansion_root_identifier(ASTNode* node) {
+    while (node && node->type == AST_MEMBER_ACCESS) {
+        node = node->data.member_access.object;
+    }
+    return node && node->type == AST_IDENTIFIER ? node->data.identifier_name : NULL;
+}
+
 static bool expansion_resolve_node(ASTNode* node, void* data) {
-    TypeExpansion* context = data;
+    ExpansionResolveContext* resolve = data;
+    TypeExpansion* context = resolve->context;
     expansion_resolve_type(context, node, &node->declared_type);
     KrtSourceType function = {.function = node->function_type};
     expansion_resolve_type(context, node, &function);
@@ -395,45 +530,99 @@ static bool expansion_resolve_node(ASTNode* node, void* data) {
     if (node->type == AST_NEW_EXPRESSION) {
         node->data.new_expr.class_name = expansion_instantiate(context, node, node->data.new_expr.class_name);
     }
+    if (node->type == AST_NEW_ARRAY_EXPRESSION && node->data.new_array_expr.type_token == TOKEN_IDENTIFIER &&
+        node->data.new_array_expr.element_type) {
+        KrtSourceType element = {.token = TOKEN_IDENTIFIER, .type_name = node->data.new_array_expr.element_type};
+        expansion_resolve_type(context, node, &element);
+        node->data.new_array_expr.type_token = element.token;
+        node->data.new_array_expr.element_type = element.type_name;
+    }
+    if (node->type == AST_AS_EXPRESSION && node->data.as_expr.type_name) {
+        KrtSourceType target_type = {.token = TOKEN_IDENTIFIER, .type_name = node->data.as_expr.type_name};
+        expansion_resolve_type(context, node, &target_type);
+        node->data.as_expr.type_name = target_type.type_name;
+    }
     if (node->type == AST_CALL || node->type == AST_MEMBER_ACCESS) {
         ASTNode* object = node->type == AST_CALL ? node->data.call.object : node->data.member_access.object;
-        char* path = expansion_expression_name(context, object);
-        if (path) {
-            path = expansion_resolve(context, node->lexical_namespace, path);
-            ASTNode* declaration = expansion_find(context, path);
-            if (declaration && declaration->type == AST_CLASS_DECLARATION) {
-                if (declaration->is_enum && node->type == AST_MEMBER_ACCESS) {
-                    ASTNode* body = declaration->data.class_decl.body;
-                    for (int i = 0; i < body->data.block.statement_count; i++) {
-                        ASTNode* field = body->data.block.statements[i];
-                        if (!strcmp(field->data.static_variable_decl.name, node->data.member_access.member_name)) {
-                            ASTNode* value = field->data.static_variable_decl.value;
-                            node->type = AST_NUMBER;
-                            node->is_integer_literal = true;
-                            node->integer_value = value->integer_value;
-                            node->data.number_value = value->data.number_value;
-                            node->declared_type.token = TOKEN_INT32;
-                            return false;
+        const char* root = expansion_root_identifier(object);
+        bool shadowed = root && expansion_local_contains(resolve->locals, root);
+        if (!shadowed) {
+            char* path = expansion_expression_name(context, object);
+            if (path) {
+                path = expansion_resolve(context, node->lexical_namespace, path);
+                ASTNode* declaration = expansion_find(context, path);
+                if (declaration && declaration->type == AST_CLASS_DECLARATION) {
+                    if (declaration->is_enum && node->type == AST_MEMBER_ACCESS) {
+                        ASTNode* body = declaration->data.class_decl.body;
+                        for (int i = 0; i < body->data.block.statement_count; i++) {
+                            ASTNode* field = body->data.block.statements[i];
+                            if (!strcmp(field->data.static_variable_decl.name, node->data.member_access.member_name)) {
+                                ASTNode* value = field->data.static_variable_decl.value;
+                                node->type = AST_NUMBER;
+                                node->is_integer_literal = true;
+                                node->integer_value = value->integer_value;
+                                node->data.number_value = value->data.number_value;
+                                node->declared_type.token = TOKEN_INT32;
+                                return false;
+                            }
                         }
+                        semantic_analyzer_add_error_at(context->analyzer, node, "Unknown enum member: %s",
+                                                       node->data.member_access.member_name);
                     }
-                    semantic_analyzer_add_error_at(context->analyzer, node, "Unknown enum member: %s",
-                                                   node->data.member_access.member_name);
+                    object->type = AST_IDENTIFIER;
+                    object->data.identifier_name = path;
+                } else if (node->type == AST_CALL) {
+                    char* qualified = expansion_join(context, path, node->data.call.name);
+                    declaration = expansion_find(context, qualified);
+                    if (declaration && (declaration->type == AST_FUNCTION_DECLARATION ||
+                                        declaration->type == AST_STATIC_FUNCTION_DECLARATION)) {
+                        node->data.call.object = NULL;
+                        node->data.call.name = qualified;
+                    }
                 }
-                object->type = AST_IDENTIFIER;
-                object->data.identifier_name = path;
-            } else if (node->type == AST_CALL) {
-                char* qualified = expansion_join(context, path, node->data.call.name);
-                declaration = expansion_find(context, qualified);
-                if (declaration && declaration->type == AST_FUNCTION_DECLARATION) {
-                    node->data.call.object = NULL;
-                    node->data.call.name = qualified;
-                }
+            } else if (node->type == AST_CALL && !object &&
+                       !expansion_local_contains(resolve->locals, node->data.call.name)) {
+                node->data.call.name = expansion_resolve(context, node->lexical_namespace, node->data.call.name);
             }
-        } else if (node->type == AST_CALL && !object) {
-            node->data.call.name = expansion_resolve(context, node->lexical_namespace, node->data.call.name);
         }
     }
     return true;
+}
+
+static void expansion_expand_declaration(TypeExpansion* context, ASTNode* node) {
+    if (!node) {
+        return;
+    }
+    if (node->type == AST_CLASS_DECLARATION) {
+        ASTNode* body = node->data.class_decl.body;
+        if (body && body->type == AST_BLOCK) {
+            for (int i = 0; i < body->data.block.statement_count; i++) {
+                expansion_expand_declaration(context, body->data.block.statements[i]);
+            }
+        } else if (body) {
+            expansion_expand_declaration(context, body);
+        }
+        ExpansionLocals none = {0};
+        ExpansionResolveContext resolve = {context, &none};
+        KrtAstVisit(node->data.class_decl.base_class, expansion_resolve_node, &resolve);
+        for (int i = 0; i < node->data.class_decl.constraint_count; i++) {
+            KrtAstVisit(node->data.class_decl.constraints[i], expansion_resolve_node, &resolve);
+        }
+        return;
+    }
+    if (node->type == AST_ACCESS_MODIFIER) {
+        expansion_expand_declaration(context, node->data.access_modifier.member);
+        return;
+    }
+    if (node->type == AST_ATTRIBUTE_LIST) {
+        expansion_expand_declaration(context, node->data.attribute_list.target);
+        return;
+    }
+    ExpansionLocals locals = {0};
+    KrtAstVisit(node, expansion_collect_local_node, &locals);
+    ExpansionResolveContext resolve = {context, &locals};
+    KrtAstVisit(node, expansion_resolve_node, &resolve);
+    KRT_FREE(locals.names);
 }
 
 static bool semantic_expand_types(SemanticAnalyzer* analyzer, ASTNode* ast) {
@@ -446,7 +635,7 @@ static bool semantic_expand_types(SemanticAnalyzer* analyzer, ASTNode* ast) {
     }
     bool expansion_ok = true;
     for (int i = 0; i < context.count; i++) {
-        KrtAstVisit(context.nodes[i], expansion_resolve_node, &context);
+        expansion_expand_declaration(&context, context.nodes[i]);
         if (analyzer->error_count > 0) {
             expansion_ok = false;
         }
