@@ -15,6 +15,7 @@ IR_EMITTER = r'''
 #include "Compiler/Backend/Asm/X86/X86Codegen.h"
 #include "Compiler/Backend/Asm/X86/X86RegAlloc.h"
 #include "Compiler/Middle/Ir/Ir.h"
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -319,12 +320,62 @@ static int emit_regalloc_checks(void) {
     return 0;
 }
 
+static int emit_temp_capacity(void) {
+    KrtIRBuilder* builder = KrtIrBuilderCreate();
+    if (!builder) {
+        return 2;
+    }
+    const char* names[1] = {"a"};
+    const KrtTokenType types[1] = {TOKEN_INT64};
+    KrtIRFunction* func = begin_function(builder, "f_cap", 1, names, types, TOKEN_INT64);
+    KrtIRValue a = KrtIrArg(builder, 0);
+    KrtIRValue sum = KrtIrAdd(builder, a, KrtIrImm(builder, 1));
+    KrtIRInst* add = KrtIrBlockGetLastInst(builder->current_block);
+    if (add) {
+        add->result.data.index = X86_TEMP_INITIAL_CAPACITY - 1;
+    }
+    KrtIrReturn(builder, sum);
+    CodegenContext ctx;
+    codegen_context_init(&ctx, func, builder->module);
+    printf("capacity=%d\n", ctx.temp_locations.capacity);
+    printf("failed=%d\n", ctx.failed);
+    codegen_context_destroy(&ctx);
+    KrtIrBuilderDestroy(builder);
+    return 0;
+}
+
+static int emit_temp_limit(const char* path) {
+    KrtIRBuilder* builder = KrtIrBuilderCreate();
+    if (!builder) {
+        return 2;
+    }
+    begin_function(builder, "f_temp_limit", 0, NULL, NULL, TOKEN_INT64);
+    KrtIrAdd(builder, KrtIrImm(builder, 1), KrtIrImm(builder, 2));
+    KrtIRInst* add = KrtIrBlockGetLastInst(builder->current_block);
+    if (add) {
+        add->result.data.index = INT_MAX - 1;
+    }
+    KrtIrReturn(builder, KrtIrImm(builder, 0));
+    int status = generate_to(builder, path);
+    KrtIrBuilderDestroy(builder);
+    return status;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         return 64;
     }
     if (strcmp(argv[1], "regalloc") == 0) {
         return emit_regalloc_checks();
+    }
+    if (strcmp(argv[1], "temp_capacity") == 0) {
+        return emit_temp_capacity();
+    }
+    if (strcmp(argv[1], "temp_limit") == 0) {
+        if (argc < 3) {
+            return 64;
+        }
+        return emit_temp_limit(argv[2]);
     }
     if (argc < 3) {
         return 64;
@@ -474,6 +525,16 @@ class X86AsmW3Backend(unittest.TestCase):
         self.assertEqual(values.get("full_after_range"), "256")
         self.assertEqual(values.get("too_many"), "1")
         self.assertIn("supports at most 256 temporaries", result.stderr)
+
+    def test_temp_array_capacity_boundary_and_overflow(self):
+        result = self.run_emitter("temp_capacity")
+        values = dict(re.findall(r"^(\w+)=(\S+)$", result.stdout, re.M))
+        self.assertEqual(values.get("capacity"), str(256))
+        self.assertEqual(values.get("failed"), "0")
+        with tempfile.TemporaryDirectory(prefix="kairote-x86-w3-tempmax-") as directory:
+            asm_path = Path(directory) / "TempMax.asm"
+            limit = self.run_emitter("temp_limit", asm_path)
+        self.assertIn("X86 temp array capacity overflow", limit.stderr)
 
 
 if __name__ == "__main__":

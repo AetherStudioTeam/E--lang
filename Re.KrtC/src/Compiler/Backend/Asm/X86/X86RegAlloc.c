@@ -35,7 +35,7 @@ static int find_max_temp_index(KrtIRFunction* func) {
     return max_temp + 1;
 }
 
-void liveness_init_set(LiveSet* set) {
+static void liveness_init_set(LiveSet* set) {
     memset(set->bits, 0, sizeof(set->bits));
 }
 
@@ -67,7 +67,7 @@ void liveness_remove(LiveSet* set, int temp_idx) {
 }
 
 void liveness_union(LiveSet* result, LiveSet* a, LiveSet* b) {
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < X86_LIVESET_BYTES; i++) {
         result->bits[i] = a->bits[i] | b->bits[i];
     }
 }

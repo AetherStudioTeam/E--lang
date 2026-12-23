@@ -158,12 +158,16 @@ static void temp_array_init(TempLocationArray* arr, int initial_capacity) {
     arr->capacity = initial_capacity;
 }
 
-static void temp_array_ensure_capacity(TempLocationArray* arr, int needed) {
+static bool temp_array_ensure_capacity(TempLocationArray* arr, int needed) {
     if (!arr || needed <= 0) {
-        return;
+        return true;
     }
-    if (needed < arr->capacity) {
-        return;
+    if (needed <= arr->capacity) {
+        return true;
+    }
+    if (needed == INT_MAX) {
+        KrtError("X86 temp array capacity overflow");
+        return false;
     }
     int new_capacity = arr->capacity > 0 ? arr->capacity : X86_TEMP_INITIAL_CAPACITY;
     while (new_capacity <= needed) {
@@ -184,6 +188,7 @@ static void temp_array_ensure_capacity(TempLocationArray* arr, int needed) {
     arr->locations = new_locs;
     arr->usage = new_usage;
     arr->capacity = new_capacity;
+    return true;
 }
 
 static void temp_array_destroy(TempLocationArray* arr) {
@@ -341,7 +346,15 @@ static int calculate_stack_size(int frame_bytes) {
 static void plan_frame_layout(CodegenContext* ctx, KrtIRFunction* func) {
     int max_temp = find_max_temp_index(func);
     if (max_temp >= 0) {
-        temp_array_ensure_capacity(&ctx->temp_locations, max_temp + 1);
+        if (max_temp == INT_MAX) {
+            KrtError("X86 temp index exceeds supported range");
+            ctx->failed = 1;
+            return;
+        }
+        if (!temp_array_ensure_capacity(&ctx->temp_locations, max_temp + 1)) {
+            ctx->failed = 1;
+            return;
+        }
     }
     int callee_bytes = register_used_callee_saved_regs(ctx, max_temp);
     ctx->next_var_offset = callee_bytes;

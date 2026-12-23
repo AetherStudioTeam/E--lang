@@ -52,15 +52,12 @@ typedef struct {
     bool failed;
     KrtIRModule* module;
     KrtIRFunction* current_function;
-    KrtIRBasicBlock* current_block;
-    int optimization_level;
     int slot_count;
     int frame_slots;
     Arm64Local locals[ARM64_MAX_LOCALS];
     int local_count;
     int temp_slot_of[KRT_ARM64_MAX_TEMPS];
     bool temp_wide[KRT_ARM64_MAX_TEMPS];
-    int temp_count;
     uint32_t block_offset[ARM64_MAX_BLOCKS];
     Arm64Fixup fixups[ARM64_MAX_FIXUPS];
     int fixup_count;
@@ -398,7 +395,6 @@ static int temp_slot(Arm64Context* ctx, int index, bool wide) {
     if (ctx->temp_slot_of[index] < 0) {
         bool wide_slot = wide || ctx->temp_wide[index];
         ctx->temp_slot_of[index] = alloc_slot_for_bytes(ctx, wide_slot ? 16 : 8);
-        ctx->temp_count++;
     }
     return ctx->temp_slot_of[index];
 }
@@ -456,7 +452,6 @@ static void note_value_width(Arm64Context* ctx, KrtIRValue* value, bool force_wi
 static void plan_frame(Arm64Context* ctx, KrtIRFunction* func) {
     ctx->slot_count = 0;
     ctx->local_count = 0;
-    ctx->temp_count = 0;
     for (int i = 0; i < KRT_ARM64_MAX_TEMPS; i++) {
         ctx->temp_slot_of[i] = -1;
         ctx->temp_wide[i] = false;
@@ -1321,7 +1316,6 @@ static void emit_stackalloc(Arm64Context* ctx, KrtIRInst* inst) {
 
 static void emit_function_body(Arm64Context* ctx, KrtIRFunction* func) {
     for (KrtIRBasicBlock* block = func->entry_block; block; block = block->next) {
-        ctx->current_block = block;
         record_block_start(ctx, block);
         for (KrtIRInst* inst = block->first_inst; inst; inst = inst->next) {
             switch (inst->opcode) {
@@ -1697,9 +1691,6 @@ static void emit_function_body(Arm64Context* ctx, KrtIRFunction* func) {
     }
 }
 
-#define ARM64_JMP_BUF_REG_COUNT 12 /* x19..x30 */
-#define ARM64_JMP_BUF_FP_OFFSET 112
-
 static void emit_arm64_setjmp(Arm64Context* ctx) {
     /* x0 = buf; x30 = return address */
     emit_word(ctx, 0xA9005013u); /* stp x19, x20, [x0, #0] */
@@ -1749,7 +1740,6 @@ static void emit_function(Arm64Context* ctx, KrtIRFunction* func) {
     }
 
     ctx->current_function = func;
-    ctx->current_block = NULL;
     ctx->fixup_count = 0;
     plan_frame(ctx, func);
     if (ctx->failed) {
@@ -1783,7 +1773,6 @@ bool KrtArm64Generate(FILE* output_file, const char* output_filename, KrtIRModul
         return false;
     }
     ctx->module = module;
-    ctx->optimization_level = module->optimization_level;
     if (!output_filename) {
         output_filename = "output.kro";
     }
@@ -1821,11 +1810,14 @@ bool KrtArm64Generate(FILE* output_file, const char* output_filename, KrtIRModul
         uint32_t data_offset = kro_get_data_offset(ctx->writer);
         KrtUInt128 init_value = KrtIrGlobalInitialBits(global);
         kro_write_data(ctx->writer, &init_value, KrtTokenIntegerBits(global->type) > 64 ? 16 : 8);
-        kro_add_symbol(ctx->writer, global->name, KRO_SYM_OBJECT, KRO_BIND_GLOBAL, KRO_SEC_DATA, data_offset);
+        if (kro_add_symbol(ctx->writer, global->name, KRO_SYM_OBJECT, KRO_BIND_GLOBAL, KRO_SEC_DATA, data_offset) < 0) {
+            arm64_fail(ctx, "symbol table limit exceeded");
+            break;
+        }
     }
 
     /* Materialise string constants into .rodata and give each one a symbol. */
-    if (module->string_const_count > 0 && module->string_constants) {
+    if (!ctx->failed && module->string_const_count > 0 && module->string_constants) {
         ctx->string_const_sym_indices = (int32_t*)KRT_MALLOC(module->string_const_count * sizeof(int32_t));
         if (!ctx->string_const_sym_indices) {
             kro_writer_destroy(ctx->writer);
@@ -1843,18 +1835,27 @@ bool KrtArm64Generate(FILE* output_file, const char* output_filename, KrtIRModul
             kro_write_rodata(ctx->writer, text, (uint32_t)strlen(text) + 1);
             char name[96];
             string_const_symbol_name(ctx, i, name, sizeof(name));
-            ctx->string_const_sym_indices[i] =
-                kro_add_symbol(ctx->writer, name, KRO_SYM_OBJECT, KRO_BIND_LOCAL, KRO_SEC_RODATA, offset);
+            int sym = kro_add_symbol(ctx->writer, name, KRO_SYM_OBJECT, KRO_BIND_LOCAL, KRO_SEC_RODATA, offset);
+            if (sym < 0) {
+                arm64_fail(ctx, "symbol table limit exceeded");
+                break;
+            }
+            ctx->string_const_sym_indices[i] = sym;
         }
     }
 
-    for (KrtIRFunction* func = module->functions; func; func = func->next) {
-        if (!func->name) {
-            arm64_fail(ctx, "function is missing a name");
-            break;
+    if (!ctx->failed) {
+        for (KrtIRFunction* func = module->functions; func; func = func->next) {
+            if (!func->name) {
+                arm64_fail(ctx, "function is missing a name");
+                break;
+            }
+            if (kro_add_symbol(ctx->writer, func->name, KRO_SYM_FUNC, KRO_BIND_GLOBAL, KRO_SEC_TEXT,
+                               kro_get_code_offset(ctx->writer)) < 0) {
+                arm64_fail(ctx, "symbol table limit exceeded");
+                break;
+            }
         }
-        kro_add_symbol(ctx->writer, func->name, KRO_SYM_FUNC, KRO_BIND_GLOBAL, KRO_SEC_TEXT,
-                       kro_get_code_offset(ctx->writer));
     }
     if (ctx->failed) {
         KRT_FREE(ctx->string_const_sym_indices);
@@ -1874,11 +1875,13 @@ bool KrtArm64Generate(FILE* output_file, const char* output_filename, KrtIRModul
         if (sym >= 0) {
             kro_update_symbol_value(ctx->writer, sym, actual);
         }
-        if (ctx->func_count < ARM64_MAX_FUNCS) {
-            ctx->funcs[ctx->func_count].name = func->name;
-            ctx->funcs[ctx->func_count].offset = actual;
-            ctx->func_count++;
+        if (ctx->func_count >= ARM64_MAX_FUNCS) {
+            arm64_fail(ctx, "function table limit exceeded");
+            break;
         }
+        ctx->funcs[ctx->func_count].name = func->name;
+        ctx->funcs[ctx->func_count].offset = actual;
+        ctx->func_count++;
         emit_function(ctx, func);
         if (ctx->failed) {
             break;
@@ -1902,16 +1905,19 @@ bool KrtArm64Generate(FILE* output_file, const char* output_filename, KrtIRModul
             emit_word(ctx, ARM64_NOP);
         }
         uint32_t start_offset = kro_get_code_offset(ctx->writer);
-        kro_add_symbol(ctx->writer, "_start", KRO_SYM_FUNC, KRO_BIND_GLOBAL, KRO_SEC_TEXT, start_offset);
-        kro_set_entry_point(ctx->writer, start_offset);
-
-        emit_word(ctx, 0xF94003E0u); /* ldr x0, [sp]: argc */
-        emit_word(ctx, 0x910023E1u); /* add x1, sp, #8: argv */
-        uint32_t bl_pc = kro_get_code_offset(ctx->writer);
-        int64_t distance = (int64_t)ctx->entry_func_offset - (int64_t)bl_pc;
-        emit_word(ctx, 0x94000000u | ((uint32_t)((distance >> 2) & 0x03FFFFFFu)));
-        emit_load_imm(ctx, 8, 93, true);
-        emit_word(ctx, 0xD4000001u);
+        if (kro_add_symbol(ctx->writer, "_start", KRO_SYM_FUNC, KRO_BIND_GLOBAL, KRO_SEC_TEXT, start_offset) < 0) {
+            arm64_fail(ctx, "symbol table limit exceeded");
+        } else if (!kro_set_entry_point(ctx->writer, start_offset)) {
+            arm64_fail(ctx, "cannot set entry point");
+        } else {
+            emit_word(ctx, 0xF94003E0u); /* ldr x0, [sp]: argc */
+            emit_word(ctx, 0x910023E1u); /* add x1, sp, #8: argv */
+            uint32_t bl_pc = kro_get_code_offset(ctx->writer);
+            int64_t distance = (int64_t)ctx->entry_func_offset - (int64_t)bl_pc;
+            emit_word(ctx, 0x94000000u | ((uint32_t)((distance >> 2) & 0x03FFFFFFu)));
+            emit_load_imm(ctx, 8, 93, true);
+            emit_word(ctx, 0xD4000001u);
+        }
     }
 
     bool ok = !ctx->failed && kro_write_file(ctx->writer, output_filename);

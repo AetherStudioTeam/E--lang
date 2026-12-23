@@ -97,6 +97,10 @@ class KroCodegenGuards(unittest.TestCase):
         run = self.run_harness("tail_null_name")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
+    def test_null_string_const_uses_negative_symbol_index(self):
+        run = self.run_harness("null_string_const_index")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
