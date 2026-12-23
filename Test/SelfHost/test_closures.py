@@ -420,7 +420,7 @@ NEGATIVE_CASES = {
     'local-address-alias-escape': ('fn()->int32 Keep(){unsafe(using krt.mem;){int32 local=7;int32* first=&local;int32* second=first;return function()=>*second;}}int32 main(){return 0;}', 'second;}', 'E_CAPTURE_BORROW'),
     'stackalloc-escape': ('fn()->int32 Keep(){unsafe(using krt.mem;){int32* values=stackalloc int32[2];return function()=>values[0];}}int32 main(){return 0;}', 'values[0]', 'E_CAPTURE_BORROW'),
     'stackalloc-ternary-alias-escape': ('fn()->int32 Keep(){unsafe(using krt.mem;){int32* values=stackalloc int32[2];var alias=true?values:values;return function()=>alias[0];}}int32 main(){return 0;}', 'alias[0]', 'E_CAPTURE_BORROW'),
-    'borrow-assignment-after-capture': ('int32 main(){unsafe(using krt.mem;){int32[] values=new int32[1];int32* pointer=&values[0];var callback=function()=>*pointer;int32 local=7;pointer=&local;delete callback;delete values;return 0;}}', 'local;delete', 'E_CAPTURE_BORROW'),
+    'borrow-assignment-after-capture': ('int32 main(){unsafe(using krt.mem;){int32[] values=new int32[1];int32* pointer=&values[0];var callback=function()=>*pointer;int32 local=7;pointer=&local;delete callback;delete values;return 0;}}', '&local;delete', 'E_CAPTURE_BORROW'),
     'readonly-lambda-parameter-write': ('int32 main(){var callback=function(readonly int32 value)=>{value++;return value;};return 0;}', 'value++', 'E_LOWER'),
     'unreachable-incompatible-return': ('int32 main(){var callback=function()=>{return 5;return "wrong";};return 0;}', '"wrong"', 'E_LOWER'),
     'protected-access': ('class Owner{protected int32 value=7;}fn()->int32 Keep(Owner owner){return function()=>owner.value;}int32 main(){return 0;}', 'value;}', 'E_ACCESS'),
