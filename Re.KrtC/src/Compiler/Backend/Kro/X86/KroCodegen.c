@@ -323,11 +323,22 @@ static void emit_load_indirect(KROCodegenContext* ctx, int address_reg, int targ
 }
 
 static void emit_store_indirect(KROCodegenContext* ctx, int address_reg, int value_reg, int size) {
-    if (address_reg != KRT_REG_RAX) {
-        emit_move_reg_to_reg(ctx, address_reg, KRT_REG_RAX);
-    }
-    if (value_reg != KRT_REG_RDX) {
-        emit_move_reg_to_reg(ctx, value_reg, KRT_REG_RDX);
+    if (value_reg == KRT_REG_RAX && address_reg != KRT_REG_RAX) {
+        if (address_reg == KRT_REG_RDX) {
+            emit_move_reg_to_reg(ctx, address_reg, KRT_REG_R10);
+            emit_move_reg_to_reg(ctx, value_reg, KRT_REG_RDX);
+            emit_move_reg_to_reg(ctx, KRT_REG_R10, KRT_REG_RAX);
+        } else {
+            emit_move_reg_to_reg(ctx, value_reg, KRT_REG_RDX);
+            emit_move_reg_to_reg(ctx, address_reg, KRT_REG_RAX);
+        }
+    } else {
+        if (address_reg != KRT_REG_RAX) {
+            emit_move_reg_to_reg(ctx, address_reg, KRT_REG_RAX);
+        }
+        if (value_reg != KRT_REG_RDX) {
+            emit_move_reg_to_reg(ctx, value_reg, KRT_REG_RDX);
+        }
     }
     switch (size) {
     case 1:
@@ -684,8 +695,25 @@ static void emit_load_value_to_reg(KROCodegenContext* ctx, KrtIRValue* value, in
                     emit_extend_scalar(ctx, bits, KrtTokenIsUnsigned(value->value_type), target_reg, target_reg);
                 }
             }
-        } else if (arg_idx >= 0 && arg_idx < g_arg_reg_count) {
-            emit_move_reg_to_reg(ctx, g_arg_regs[arg_idx], target_reg);
+        } else if (arg_idx >= 0 && arg_idx < ctx->current_param_count && ctx->current_function &&
+                   ctx->current_function->params) {
+            int reg_index = 0;
+            for (int i = 0; i < arg_idx; i++) {
+                int words = !ctx->current_function->params[i].is_array &&
+                                    KrtTokenIntegerBits(ctx->current_function->params[i].type) > 64
+                                ? 2
+                                : 1;
+                reg_index += words;
+            }
+            if (reg_index < g_arg_reg_count) {
+                emit_move_reg_to_reg(ctx, g_arg_regs[reg_index], target_reg);
+            } else {
+                KrtError("KRO load ARG: argument %d is not passed in a register", arg_idx);
+                ctx->failed = true;
+            }
+        } else {
+            KrtError("KRO load ARG: argument index %d out of range", arg_idx);
+            ctx->failed = true;
         }
         break;
     }
@@ -775,6 +803,83 @@ static void emit_float_remainder(KROCodegenContext* ctx, KrtIRInst* inst) {
         emit_float32_conversion(ctx, KRT_REG_RAX, true);
         emit_float32_conversion(ctx, KRT_REG_RAX, false);
     }
+    emit_store_temp_result(ctx, inst, KRT_REG_RAX);
+}
+
+static void emit_address_of(KROCodegenContext* ctx, KrtIRInst* inst) {
+    if (inst->operand_count < 1) {
+        KrtError("KRO ADDRESS_OF: missing storage operand");
+        ctx->failed = true;
+        return;
+    }
+    KrtIRValue* storage = &inst->operands[0];
+    int offset = 0;
+    if (storage->type == KRT_IR_VALUE_ARG) {
+        if (storage->data.index < 0 || storage->data.index >= ctx->current_param_count ||
+            storage->data.index >= KRT_KRO_MAX_ARGS) {
+            KrtError("KRO ADDRESS_OF: argument index %d out of range", storage->data.index);
+            ctx->failed = true;
+            return;
+        }
+        offset = ctx->arg_stack_offsets[storage->data.index];
+        if (offset <= 0) {
+            KrtError("KRO ADDRESS_OF: argument %d has no stack storage", storage->data.index);
+            ctx->failed = true;
+            return;
+        }
+    } else if (storage->type == KRT_IR_VALUE_VAR) {
+        KROLocalVar* var = find_local_var(ctx, storage->data.name);
+        if (var) {
+            offset = var->stack_offset;
+            if (offset <= 0) {
+                KrtError("KRO ADDRESS_OF: local %s has no stack storage",
+                         storage->data.name ? storage->data.name : "?");
+                ctx->failed = true;
+                return;
+            }
+        } else {
+            int symbol = storage->data.name ? kro_find_symbol(ctx->writer, storage->data.name) : -1;
+            if (symbol < 0) {
+                KrtError("KRO ADDRESS_OF: unknown symbol %s", storage->data.name ? storage->data.name : "?");
+                ctx->failed = true;
+                return;
+            }
+            emit_load_string_addr_to_reg(ctx, symbol, KRT_REG_RAX);
+        }
+    } else {
+        KrtError("KRO ADDRESS_OF: unsupported storage operand type %d", (int)storage->type);
+        ctx->failed = true;
+        return;
+    }
+    if (offset) {
+        emit_bytes(ctx, (const uint8_t*)"\x48\x8D\x85", 3); /* lea rax,[rbp-offset] */
+        emit_u32(ctx, (uint32_t)-offset);
+    }
+    emit_store_temp_result(ctx, inst, KRT_REG_RAX);
+}
+
+static void emit_stackalloc(KROCodegenContext* ctx, KrtIRInst* inst) {
+    if (inst->operand_count < 2) {
+        KrtError("KRO STACKALLOC: missing operands");
+        ctx->failed = true;
+        return;
+    }
+    emit_load_value_to_reg(ctx, &inst->operands[0], KRT_REG_RAX);
+    if (KrtTokenIntegerBits(inst->operands[0].value_type) > 64) {
+        emit_load_high(ctx, &inst->operands[0], KRT_REG_RAX, KRT_REG_RDX);
+        emit_bytes(ctx, (const uint8_t*)"\x48\x85\xD2\x74\x02\x0F\x0B", 7);
+    }
+    emit_load_value_to_reg(ctx, &inst->operands[1], KRT_REG_RCX);
+    /* Checked byte size and alignment; reject negative/overflowing sizes. */
+    emit_bytes(ctx, (const uint8_t*)"\x48\xF7\xE1\x48\x85\xD2\x74\x02\x0F\x0B", 10);
+    emit_bytes(ctx, (const uint8_t*)"\x48\x83\xC0\x0F\x73\x02\x0F\x0B", 8);
+    emit_bytes(ctx, (const uint8_t*)"\x48\x85\xC0\x79\x02\x0F\x0B", 7);
+    emit_bytes(ctx, (const uint8_t*)"\x48\x83\xE0\xF0", 4);
+    /* Probe every stack page. All permanent frame slots stay relative to rbp. */
+    emit_bytes(ctx, (const uint8_t*)"\x48\x3D\x00\x10\x00\x00\x72\x13", 8);
+    emit_bytes(ctx, (const uint8_t*)"\x48\x81\xEC\x00\x10\x00\x00\xF6\x04\x24\x00", 11);
+    emit_bytes(ctx, (const uint8_t*)"\x48\x2D\x00\x10\x00\x00\xEB\xE5", 8);
+    emit_bytes(ctx, (const uint8_t*)"\x48\x29\xC4\x48\x89\xE0", 6);
     emit_store_temp_result(ctx, inst, KRT_REG_RAX);
 }
 
@@ -1182,47 +1287,12 @@ static void generate_instruction(KROCodegenContext* ctx, KrtIRInst* inst) {
         }
         break;
 
-    case KRT_IR_ADDRESS_OF: {
-        KrtIRValue* storage = &inst->operands[0];
-        int offset = 0;
-        if (storage->type == KRT_IR_VALUE_ARG) {
-            offset = ctx->arg_stack_offsets[storage->data.index];
-        } else if (storage->type == KRT_IR_VALUE_VAR) {
-            KROLocalVar* var = find_local_var(ctx, storage->data.name);
-            if (var) {
-                offset = var->stack_offset;
-            } else {
-                int symbol = kro_find_symbol(ctx->writer, storage->data.name);
-                emit_load_string_addr_to_reg(ctx, symbol, KRT_REG_RAX);
-            }
-        }
-        if (offset) {
-            emit_bytes(ctx, (const uint8_t*)"\x48\x8D\x85", 3); /* lea rax,[rbp-offset] */
-            emit_u32(ctx, (uint32_t)-offset);
-        }
-        emit_store_temp_result(ctx, inst, KRT_REG_RAX);
+    case KRT_IR_ADDRESS_OF:
+        emit_address_of(ctx, inst);
         break;
-    }
-    case KRT_IR_STACKALLOC: {
-        emit_load_value_to_reg(ctx, &inst->operands[0], KRT_REG_RAX);
-        if (KrtTokenIntegerBits(inst->operands[0].value_type) > 64) {
-            emit_load_high(ctx, &inst->operands[0], KRT_REG_RAX, KRT_REG_RDX);
-            emit_bytes(ctx, (const uint8_t*)"\x48\x85\xD2\x74\x02\x0F\x0B", 7);
-        }
-        emit_load_value_to_reg(ctx, &inst->operands[1], KRT_REG_RCX);
-        /* Checked byte size and alignment; reject negative/overflowing sizes. */
-        emit_bytes(ctx, (const uint8_t*)"\x48\xF7\xE1\x48\x85\xD2\x74\x02\x0F\x0B", 10);
-        emit_bytes(ctx, (const uint8_t*)"\x48\x83\xC0\x0F\x73\x02\x0F\x0B", 8);
-        emit_bytes(ctx, (const uint8_t*)"\x48\x85\xC0\x79\x02\x0F\x0B", 7);
-        emit_bytes(ctx, (const uint8_t*)"\x48\x83\xE0\xF0", 4);
-        /* Probe every stack page. All permanent frame slots stay relative to rbp. */
-        emit_bytes(ctx, (const uint8_t*)"\x48\x3D\x00\x10\x00\x00\x72\x13", 8);
-        emit_bytes(ctx, (const uint8_t*)"\x48\x81\xEC\x00\x10\x00\x00\xF6\x04\x24\x00", 11);
-        emit_bytes(ctx, (const uint8_t*)"\x48\x2D\x00\x10\x00\x00\xEB\xE5", 8);
-        emit_bytes(ctx, (const uint8_t*)"\x48\x29\xC4\x48\x89\xE0", 6);
-        emit_store_temp_result(ctx, inst, KRT_REG_RAX);
+    case KRT_IR_STACKALLOC:
+        emit_stackalloc(ctx, inst);
         break;
-    }
     case KRT_IR_ALLOC: {
         if (inst->operand_count < 1) {
             break;
@@ -1295,6 +1365,9 @@ static void generate_block(KROCodegenContext* ctx, KrtIRBasicBlock* block) {
 
     KrtIRInst* inst = block->first_inst;
     while (inst) {
+        if (ctx->failed) {
+            break;
+        }
         if (emit_tail_call(ctx, inst)) {
             break;
         }
@@ -1330,6 +1403,7 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
         KrtError("KRO generate_function: invalid function");
         return false;
     }
+    ctx->failed = false;
     /* Exception support: raw setjmp/longjmp stubs for the static, libc-free
      * target.  Buffer layout matches KRT_JMP_BUF_* in IrGen.c. */
     if (strcmp(func->name, "__krt_setjmp") == 0) {
@@ -1413,6 +1487,9 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
     ctx->epilogue_symbol = kro_add_symbol(ctx->writer, epilogue_name, KRO_SYM_NOTYPE, KRO_BIND_LOCAL, KRO_SEC_TEXT, 0);
 
     plan_function_storage(ctx, func);
+    if (ctx->failed) {
+        return false;
+    }
     int stack_size = calculate_function_stack_size(ctx);
 
     KrtIRBasicBlock* fast_leaf = emit_leaf_return_guard(ctx, func);
@@ -1469,6 +1546,9 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
             continue;
         }
         generate_block(ctx, block);
+        if (ctx->failed) {
+            return false;
+        }
         last_block = block;
     }
     KrtIRInst* last = last_block ? last_block->first_inst : NULL;
@@ -1491,7 +1571,7 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
     }
     kro_update_symbol_value(ctx->writer, ctx->epilogue_symbol, kro_get_code_offset(ctx->writer));
     emit_function_epilogue(ctx);
-    return true;
+    return !ctx->failed;
 }
 
 static bool generate_data_section(KROCodegenContext* ctx, KrtIRModule* module) {
