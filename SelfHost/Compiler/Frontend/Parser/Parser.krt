@@ -180,12 +180,158 @@ class KrtAstNode {
     public int32 native_closure_environment_slot;
     public int32 native_closure_descriptor_slot;
     public int32 native_closure_environment_temp_slot;
+    public KrtParserProbeTracker native_probe_owner;
     public bool native_destroy_mark;
     public bool owns_parameter_starts;
     public bool owns_parameter_lengths;
     public bool owns_parameter_type_starts;
     public bool owns_parameter_type_lengths;
     public bool owns_parameter_refs;
+}
+
+// Closure probes own every AST node allocated while they are active. The
+// allocation keeps the active tracker as its owner; rollback releases the
+// unescaped nodes without touching shared source.
+class KrtParserProbeList {
+    public KrtAstNode[] items;
+    public int32 count;
+    public int32 capacity;
+}
+
+class KrtParserProbeTracker {
+    public KrtParserProbeTracker previous;
+    public KrtParserProbeList roots;
+}
+
+static KrtParserProbeTracker KrtParserProbeActive = null;
+
+KrtParserProbeList KrtParserProbeListNew() {
+    KrtParserProbeList list = new KrtParserProbeList();
+    list.capacity = 32; list.items = new KrtAstNode[list.capacity];
+    return list;
+}
+
+void KrtParserProbeListPush(KrtParserProbeList list, KrtAstNode node) {
+    if (node == null) { return; }
+    if (list.count == list.capacity) {
+        if (list.capacity >= 16777216) { return; }
+        int32 capacity = list.capacity * 2; KrtAstNode[] grown = new KrtAstNode[capacity];
+        int32 index = 0; while (index < list.count) { grown[index] = list.items[index]; index = index + 1; }
+        delete list.items; list.items = grown; list.capacity = capacity;
+    }
+    list.items[list.count] = node; list.count = list.count + 1;
+}
+
+void KrtParserProbeBegin() {
+    KrtParserProbeTracker tracker = new KrtParserProbeTracker();
+    tracker.previous = KrtParserProbeActive; KrtParserProbeActive = tracker;
+}
+
+void KrtParserProbeRoot(KrtAstNode node) {
+    KrtParserProbeTracker tracker = KrtParserProbeActive;
+    if (tracker == null || node == null) { return; }
+    if (tracker.roots == null) { tracker.roots = KrtParserProbeListNew(); }
+    KrtParserProbeListPush(tracker.roots, node);
+}
+
+void KrtParserProbeCollect(KrtParserProbeList queue, KrtAstNode node, KrtParserProbeTracker tracker, bool keep) {
+    if (node == null || node.native_probe_owner != tracker || node.native_destroy_mark) { return; }
+    node.native_destroy_mark = true; if (keep) { node.native_probe_owner = null; }
+    KrtParserProbeListPush(queue, node);
+}
+
+void KrtParserProbeCollectChildren(KrtParserProbeList queue, KrtAstNode node, KrtParserProbeTracker tracker, bool keep) {
+    KrtParserProbeCollect(queue, node.left, tracker, keep);
+    KrtParserProbeCollect(queue, node.right, tracker, keep);
+    KrtParserProbeCollect(queue, node.next, tracker, keep);
+    KrtParserProbeCollect(queue, node.alternate, tracker, keep);
+    KrtParserProbeCollect(queue, node.body, tracker, keep);
+    KrtParserProbeCollect(queue, node.declarations, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_member_first, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_member_next, tracker, keep);
+    KrtParserProbeCollect(queue, node.syntax_type, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_tuple_types, tracker, keep);
+    KrtParserProbeCollect(queue, node.syntax_suffixes, tracker, keep);
+    KrtParserProbeCollect(queue, node.syntax_array_size, tracker, keep);
+    KrtParserProbeCollect(queue, node.syntax_ambiguous_expression, tracker, keep);
+    KrtParserProbeCollect(queue, node.syntax_parameter_types, tracker, keep);
+    KrtParserProbeCollect(queue, node.syntax_explicit_interface, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_explicit_interface, tracker, keep);
+    KrtParserProbeCollect(queue, node.syntax_permissions, tracker, keep);
+    KrtParserProbeCollect(queue, node.syntax_declarations, tracker, keep);
+    KrtParserProbeCollect(queue, node.syntax_declaration_head, tracker, keep);
+    KrtParserProbeCollect(queue, node.syntax_declaration_tail, tracker, keep);
+    KrtParserProbeCollect(queue, node.syntax_nested_types, tracker, keep);
+    KrtParserProbeCollect(queue, node.syntax_nested_next, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_type, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_element_type, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_object_type, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_function_pointer, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_scope, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_context, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_generic_parameters, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_constraints, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_type_arguments, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_generic_origin, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_instances, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_owner, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_target, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_external_next, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_base, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_class_bases, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_interfaces, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_base_call, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_constructor_origin, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_dispatch_slot, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_dispatch_slots, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_generic_dispatch, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_variable, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_lexical_block, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_lexical_function, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_closure_signature, tracker, keep);
+    KrtParserProbeCollect(queue, node.native_closure_expected_type, tracker, keep);
+}
+
+void KrtParserProbeFinish(KrtAstNode keep) {
+    KrtParserProbeTracker tracker = KrtParserProbeActive;
+    if (tracker == null) { return; }
+    if (keep != null) {
+        KrtParserProbeList kept = KrtParserProbeListNew();
+        KrtParserProbeCollect(kept, keep, tracker, true);
+        int32 kept_index = 0;
+        while (kept_index < kept.count) {
+            KrtAstNode node = kept.items[kept_index]; kept_index = kept_index + 1;
+            KrtParserProbeCollectChildren(kept, node, tracker, true);
+        }
+        kept_index = 0;
+        while (kept_index < kept.count) { kept.items[kept_index].native_destroy_mark = false; kept_index = kept_index + 1; }
+        delete kept.items; delete kept;
+    }
+    if (tracker.roots != null) {
+        KrtParserProbeList queue = KrtParserProbeListNew();
+        int32 root_index = 0;
+        while (root_index < tracker.roots.count) {
+            KrtParserProbeCollect(queue, tracker.roots.items[root_index], tracker, false); root_index = root_index + 1;
+        }
+        int32 index = 0;
+        while (index < queue.count) {
+            KrtAstNode node = queue.items[index]; index = index + 1;
+            KrtParserProbeCollectChildren(queue, node, tracker, false);
+        }
+        index = 0;
+        while (index < queue.count) {
+            KrtAstNode node = queue.items[index]; index = index + 1;
+            if (node.parameter_storage_owned || node.owns_parameter_starts) { delete node.parameter_starts; }
+            if (node.parameter_storage_owned || node.owns_parameter_lengths) { delete node.parameter_lengths; }
+            if (node.parameter_storage_owned || node.owns_parameter_type_starts) { delete node.parameter_type_starts; }
+            if (node.parameter_storage_owned || node.owns_parameter_type_lengths) { delete node.parameter_type_lengths; }
+            if (node.parameter_storage_owned || node.owns_parameter_refs) { delete node.parameter_refs; }
+            delete node;
+        }
+        delete queue.items; delete queue;
+        delete tracker.roots.items; delete tracker.roots;
+    }
+    KrtParserProbeActive = tracker.previous; delete tracker;
 }
 
 KrtAstNode KrtAstMakeBinary(int32 operation, KrtAstNode left, KrtAstNode right) {
@@ -223,6 +369,7 @@ KrtAstNode KrtAstMake(KrtAstKind kind, int64 start, int64 length) {
     node.native_closure_environment_slot = -1;
     node.native_closure_descriptor_slot = -1; node.native_closure_environment_temp_slot = -1;
     node.native_width = 8;
+    node.native_probe_owner = KrtParserProbeActive;
     return node;
 }
 
@@ -1178,7 +1325,7 @@ KrtAstNode KrtParserParseGlobalVariable(KrtParser parser) {
         KrtParser named_probe = KrtParserFork(probe);
         try {
             KrtLexerNext(named_probe.lexer, named_probe.token);
-            if (!KrtParserTokenText(named_probe, 61) && !KrtParserTokenText(named_probe, 59)) { return null; }
+            if (!KrtParserTokenText(named_probe, 61) && !KrtParserTokenText(named_probe, 59) && !KrtParserTokenText(named_probe, 91)) { return null; }
         } finally { KrtParserReleaseFork(named_probe); }
         KrtParserCommit(parser, probe);
     } finally { KrtParserReleaseFork(probe); }
@@ -1188,6 +1335,22 @@ KrtAstNode KrtParserParseGlobalVariable(KrtParser parser) {
     declaration.name_start = parser.token.start; declaration.name_length = parser.token.length;
     declaration.native_static = true; declaration.native_readonly = readonly_global;
     KrtLexerNext(parser.lexer, parser.token);
+    if (KrtParserTokenText(parser, 91)) {
+        KrtLexerNext(parser.lexer, parser.token);
+        if (KrtParserTokenText(parser, 93)) { type.syntax_array_rank = type.syntax_array_rank + 1; }
+        else {
+            declaration.syntax_array_size = KrtParserParseExpression(parser, 1);
+            if (declaration.syntax_array_size == null) {
+                KrtParserRecordExpected(parser, KrtTokenKind.RightBracket, "expected fixed array length and closing bracket");
+                return declaration;
+            }
+        }
+        if (!KrtParserTokenText(parser, 93)) {
+            KrtParserRecordExpected(parser, KrtTokenKind.RightBracket, "expected fixed array length and closing bracket");
+            return declaration;
+        }
+        KrtLexerNext(parser.lexer, parser.token);
+    }
     if (KrtParserTokenText(parser, 61)) { KrtLexerNext(parser.lexer, parser.token); declaration.left = KrtParserParseExpression(parser, 1); }
     if (!KrtParserTokenText(parser, 59)) { KrtParserRecordError(parser); return declaration; }
     KrtLexerNext(parser.lexer, parser.token); declaration.length = parser.token.start - start;
