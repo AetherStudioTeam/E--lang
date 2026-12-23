@@ -1,3 +1,4 @@
+// clang-format off
 int64 __KrtPlatformThreadId(){return syscall(186,0,0,0,0,0,0);}
 void __KrtPlatformExit(int32 status){syscall(60,status,0,0,0,0,0);}
 int64 __KrtPlatformMap(int64 size){if(size<=0){return 0;}int64 result=syscall(9,0,size,3,34,-1,0);return result<0?0:result;}
@@ -11,6 +12,7 @@ int64 __KrtPlatformWrite(int64 descriptor,int64 bytes,int64 length){
     return total;
 }
 int64 __KrtPlatformReadMemory(int64 address,int64 buffer,int64 size){return 0;}
+bool __KrtPlatformCurrentStackLimits(ref int64 lower,ref int64 upper){lower=0;upper=0;return false;}
 int32 __KrtPlatformTryUnmap(int64 address,int64 size){if(address==0){return 0;}return (int32)syscall(11,address,size,0,0,0,0);}
 
 // Only long-lived slabs can be backed by a private bootstrap file. Ordinary
@@ -47,3 +49,4 @@ int64 __KrtPlatformMapSlab(){
         return slab;
     }
 }
+// clang-format on

@@ -1,3 +1,4 @@
+// clang-format off
 namespace;
 static int64 __KrtGcRoots;
 static int64 __KrtGcRootCache;
@@ -111,6 +112,7 @@ int64 __KrtGcMappingEnd(int64 pointer){
 // different thread acquires the same numeric ID. Metadata never owns GC roots.
 int64 __KrtGcLifetimeOpen(int64 tid){
     if(__krt_target_windows()){return __KrtGcThreadOpenWindows(tid);}
+    if(__krt_target_minios()){return tid>0?tid:0;}
     unsafe(using krt.mem;){
         byte* path=stackalloc byte[64];byte* prefix=(byte*)(int64)"/proc/self/task/";
         int32 index=0;while(index<16){path[index]=prefix[index];index++;}
@@ -127,6 +129,7 @@ int64 __KrtGcLifetimeOpen(int64 tid){
 int32 __KrtGcLifetimeState(int64 identity){
     if(identity==0){return -1;}
     if(__krt_target_windows()){return __KrtGcThreadStateWindows(identity);}
+    if(__krt_target_minios()){return 1;}
     int64 flags=syscall(72,identity-1,3,0,0,0,0);if(flags<0){return -1;}
     if((flags&2097152)!=0){
         // Earlier protocol-6 producers held O_PATH directory descriptors.
@@ -146,7 +149,9 @@ int32 __KrtGcLifetimeState(int64 identity){
 }
 void __KrtGcLifetimeClose(int64 identity){
     if(identity==0){return;}
-    if(__krt_target_windows()){__KrtGcThreadCloseWindows(identity);}else{syscall(3,identity-1,0,0,0,0,0);}
+    if(__krt_target_windows()){__KrtGcThreadCloseWindows(identity);return;}
+    if(__krt_target_minios()){return;}
+    syscall(3,identity-1,0,0,0,0,0);
 }
 void __KrtGcReadersChange(int64 change){
     int64 address=(int64)&__KrtGcReaders;
@@ -437,6 +442,154 @@ bool __KrtGcMarkNativeStack(int64 address,int64 bytes,int64 buffer,int64 index,i
     }
     return true;
 }
+// qemu-user exposes an internal RCU helper thread in /proc/self/task. It never
+// executes guest code or guest signal handlers, so a single-threaded guest
+// must ignore it when falling back to a current-thread stack snapshot. Match
+// its host signal mask (SigBlk ffffffffc7ffbfa77) only on an emulated host.
+bool __KrtGcEmulationHelper(int64 tid){
+    if(tid<=0){return false;}
+    unsafe(using krt.mem;){
+        byte* path=stackalloc byte[64];byte* prefix=(byte*)(int64)"/proc/self/task/";
+        int32 index=0;while(index<16){path[index]=prefix[index];index++;}
+        byte* digits=stackalloc byte[24];int32 count=0;int64 number=tid;
+        while(number>0){digits[count]=(byte)(48+number%10);count++;number/=10;}
+        while(count>0){count--;path[index]=digits[count];index++;}
+        byte* suffix=(byte*)(int64)"/status";int32 part=0;while(part<7){path[index]=suffix[part];index++;part++;}
+        path[index]=0;
+        int64 file=syscall(2,(int64)path,0,0,0,0,0);
+        if(file<0){return false;}
+        int64 buffer=__KrtPlatformMap(4096);
+        if(buffer==0){syscall(3,file,0,0,0,0,0);return false;}
+        bool matched=false;
+        try{
+            int64 bytes=syscall(0,file,buffer,4095,0,0,0);
+            if(bytes>0){
+                byte* data=(byte*)buffer;int64 position=0;
+                while(position+7<bytes){
+                    if(data[position]==83&&data[position+1]==105&&data[position+2]==103&&data[position+3]==66&&data[position+4]==108&&data[position+5]==107&&data[position+6]==58){
+                        int64 cursor=position+7;
+                        while(cursor<bytes&&(data[cursor]==9||data[cursor]==32)){cursor++;}
+                        if(cursor+16<=bytes){
+                            int64 high=0;int64 low=0;int32 valid=0;int64 k=0;
+                            while(k<16){
+                                int64 digit=__KrtGcHex(data[cursor+k]);
+                                if(digit<0){valid=-1;break;}
+                                if(k<8){high=high*16+digit;}else{low=low*16+digit;}
+                                k++;
+                            }
+                            if(valid>=0&&high==4294967292&&low==2147220087){matched=true;}
+                        }
+                        break;
+                    }
+                    position++;
+                }
+            }
+        }finally{__KrtPlatformUnmap(buffer,4096);syscall(3,file,0,0,0,0,0);}
+        if(!matched){return false;}
+        return __KrtGcEmulatedHost();
+    }
+}
+// Emulated targets fake uname and /proc/self/maps but not /proc/cpuinfo;
+// native x86 kernels always publish vendor_id there.
+bool __KrtGcEmulatedHost(){
+    int64 cpuinfo=syscall(2,(int64)"/proc/cpuinfo",0,0,0,0,0);
+    if(cpuinfo<0){return false;}
+    int64 buffer=__KrtPlatformMap(4096);
+    if(buffer==0){syscall(3,cpuinfo,0,0,0,0,0);return false;}
+    bool known=false;bool x86=false;
+    try{
+        int64 bytes=syscall(0,cpuinfo,buffer,4095,0,0,0);
+        if(bytes>0){
+            known=true;
+            byte* data=(byte*)buffer;int64 position=0;
+            while(position+9<=bytes){
+                if(data[position]==118&&data[position+1]==101&&data[position+2]==110&&data[position+3]==100&&data[position+4]==111&&data[position+5]==114&&data[position+6]==95&&data[position+7]==105&&data[position+8]==100){x86=true;break;}
+                position++;
+            }
+        }
+    }finally{__KrtPlatformUnmap(buffer,4096);syscall(3,cpuinfo,0,0,0,0,0);}
+    return known&&!x86;
+}
+// qemu-user merges adjacent anonymous mappings into its [stack] line, so the
+// mapping end can include managed heap slabs. RLIMIT_STACK recovers the top of
+// the initial stack, which was reserved when the guest image started.
+int64 __KrtGcStackEnd(int64 pointer){
+    if(!__KrtGcEmulatedHost()){return __KrtGcMappingEnd(pointer);}
+    int64 file=syscall(2,(int64)"/proc/self/maps",0,0,0,0,0);
+    if(file<0){return 0;}
+    int64 buffer=__KrtPlatformMap(4096);
+    if(buffer==0){syscall(3,file,0,0,0,0,0);return 0;}
+    int64 lower=0;int64 upper=0;bool found=false;
+    try{unsafe(using krt.mem;){
+        int64 first=0;int64 last=0;int32 phase=0;
+        while(!found){
+            int64 count=syscall(0,file,buffer,4096,0,0,0);if(count<=0){break;}
+            int64 position=0;byte* data=(byte*)buffer;
+            while(position<count){
+                byte value=data[position];int64 digit=__KrtGcHex(value);
+                if(value==10){first=0;last=0;phase=0;}
+                else if(phase==0&&digit>=0){first=first*16+digit;}
+                else if(phase==0&&value==45){phase=1;}
+                else if(phase==1&&digit>=0){last=last*16+digit;}
+                else if(phase==1&&value==32){
+                    if(pointer>=first&&pointer<last){lower=first;upper=last;found=true;break;}
+                    phase=2;
+                }
+                else if(phase<2){phase=2;}
+                position++;
+            }
+        }
+    }}
+    finally{__KrtPlatformUnmap(buffer,4096);syscall(3,file,0,0,0,0,0);}
+    if(!found){return 0;}
+    unsafe(using krt.mem;){
+        int64* limits=stackalloc int64[2];limits[0]=0;limits[1]=0;
+        if(syscall(97,3,(int64)limits,0,0,0,0)==0){
+            int64 limit=limits[0];
+            if(limit>0&&limit<=9223372036854775807-lower){
+                int64 candidate=lower+limit;
+                if(candidate>lower&&candidate<upper){upper=candidate;}
+            }
+        }
+    }
+    return upper;
+}
+// A direct snapshot is valid only while no other guest thread is alive.
+bool __KrtGcSingleLiveThread(int64 owner){
+    int64 record=__KrtGcThreads;
+    unsafe(using krt.mem;){
+        while(record!=0){
+            int64* data=(int64*)record;
+            if(data[4]!=3&&data[1]!=owner){
+                if(__KrtGcLifetimeState(data[34])!=0&&!__KrtGcEmulationHelper(data[1])){return false;}
+            }
+            record=data[0];
+        }
+    }
+    return true;
+}
+bool __KrtGcSingleThreaded(){
+    if(__krt_target_windows()||__krt_target_minios()){return false;}
+    if(!__KrtGcEnumerateThreads()){return false;}
+    __KrtGcRetireThreads();
+    return __KrtGcSingleLiveThread(__KrtPlatformThreadId());
+}
+bool __KrtGcDirectStackEnd(int64 stack,ref int64 end){
+    if(__krt_target_minios()){
+        int64 lower=0;int64 upper=0;
+        if(!__KrtPlatformCurrentStackLimits(ref lower,ref upper)){return false;}
+        end=upper;
+    }else{
+        end=__KrtGcStackEnd(stack);
+    }
+    return stack>0&&end>stack;
+}
+void __KrtGcClearMarks(int64 index,int64 count){
+    unsafe(using krt.mem;){
+        int64 position=0;
+        while(position<count){int64 entry=((int64*)index)[position];((int64*)entry)[10]=0;position++;}
+    }
+}
 void __KrtGcMarkRanges(int64 roots,int64 index,int64 count,int64 work,ref int64 depth){
     unsafe(using krt.mem;){while(roots!=0){int64* range=(int64*)roots;__KrtGcMarkRange(range[0],range[1],index,count,work,ref depth);roots=range[2];}}
 }
@@ -478,8 +631,8 @@ int64 __KrtManagedCollect(){
     int64 stack=__krt_gc_caller_stack();int64 registers=__krt_gc_saved_registers();int64 register_bytes=__krt_gc_saved_register_bytes();
     __KrtManagedEnterRegistry();
     if(__KrtGcBusy!=0||__KrtGcDisabled!=0){__KrtManagedExitRegistry();return 0;}
-    __KrtGcBusy=1;int64 count=0;int64 reclaimed=0;int64 index=0;int64 work=0;int64 callbacks=0;int64 queued=0;int64 stack_buffer=0;
-    bool held=true;bool pause_started=false;bool parked=false;bool committed=false;bool ok=true;
+    __KrtGcBusy=1;int64 count=0;int64 reclaimed=0;int64 index=0;int64 work=0;int64 callbacks=0;int64 queued=0;int64 stack_buffer=0;int64 stack_end=0;
+    bool held=true;bool pause_started=false;bool parked=false;bool committed=false;bool ok=true;bool direct=false;
     try{
         if(__krt_is_native_runtime()){__KrtGcRetireThreads();}
         if(__KrtManagedTable==0){__KrtGcCollections++;__KrtGcNextBytes=67108864;return 0;}
@@ -498,6 +651,14 @@ int64 __KrtManagedCollect(){
                 if(__krt_is_native_runtime()){
                     pause_started=true;parked=__KrtGcPauseThreads(__KrtPlatformThreadId(),stack);ok=parked;
                     if(parked){int64 owner=__KrtGcThread(__KrtPlatformThreadId());if(owner==0){ok=false;}else{int64* roots=(int64*)owner;int64 slot=0;while(slot<23){roots[6+slot]=0;slot++;}slot=0;while(slot<register_bytes/8){roots[6+slot]=((int64*)registers)[slot];slot++;}}}
+                    else{
+                        if(pause_started){__KrtGcResumeThreads();pause_started=false;}
+                        if(!__krt_target_windows()&&__KrtGcSingleThreaded()){
+                            direct=true;ok=__KrtGcDirectStackEnd(stack,ref stack_end);
+                        }
+                    }
+                }else if(__krt_target_minios()){
+                    direct=true;ok=__KrtGcDirectStackEnd(stack,ref stack_end);
                 }
             }
             if(ok){
@@ -505,6 +666,20 @@ int64 __KrtManagedCollect(){
                 if(parked){
                     int64 thread=__KrtGcThreads;
                     while(thread!=0&&ok){int64* data=(int64*)thread;if(data[4]==2){ok=__KrtGcMarkNativeStack(data[5],data[3]-data[5],stack_buffer,index,count,work,ref depth);__KrtGcMarkRange(thread+48,184,index,count,work,ref depth);__KrtGcMarkRange(thread+256,16,index,count,work,ref depth);}thread=data[0];}
+                    if(!ok&&!__krt_target_windows()&&__KrtGcSingleLiveThread(__KrtPlatformThreadId())){
+                        __KrtGcResumeThreads();pause_started=false;parked=false;
+                        __KrtGcClearMarks(index,count);depth=0;
+                        __KrtGcMarkRanges(__KrtGcRoots,index,count,work,ref depth);
+                        direct=true;ok=__KrtGcDirectStackEnd(stack,ref stack_end);
+                    }
+                }
+                if(ok&&direct){
+                    __KrtGcMarkRange(stack,stack_end-stack,index,count,work,ref depth);
+                    __KrtGcMarkRange(registers,register_bytes,index,count,work,ref depth);
+                    int64 tid=__KrtPlatformThreadId();
+                    int64 record=__KrtGcThread(tid);
+                    if(record==0){record=__KrtGcAddThread(tid);}
+                    if(record!=0){__KrtGcMarkRange(record+256,16,index,count,work,ref depth);}
                 }
                 if(ok){
                     int64 position=0;
@@ -560,3 +735,4 @@ int64 __KrtManagedGcStat(int32 kind){
     __KrtManagedReleaseRegistryOwned(registry_token);return value;
 }
 void __KrtManagedGcEnable(bool enabled){int64 registry_token=__KrtManagedAcquireRegistryOwned();__KrtGcDisabled=enabled?0:1;__KrtManagedReleaseRegistryOwned(registry_token);}
+// clang-format on
