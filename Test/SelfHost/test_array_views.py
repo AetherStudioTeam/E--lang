@@ -49,6 +49,32 @@ int32 main(){
 }
 ''')
 
+    def test_string_view_reports_string_byte_length(self):
+        self.execute('''
+int32 main(){
+    string text="字面量";
+    byte[] a=(byte[])text;
+    if(a.Length!=9||((byte[])"字面量").Length!=9){return 1;}
+    string abc="abc";
+    byte[] b=(byte[])abc;
+    byte[] c=(byte[])"abcdefghijklmnopqrstuvwxyz";
+    if(b.Length!=3||c.Length!=26){return 2;}
+    if(b[0]!=97||b[1]!=98||b[2]!=99){return 3;}
+    string joined="a"+"bc";
+    byte[] d=(byte[])joined;
+    if(d.Length!=3||d[2]!=99){return 4;}
+    if((int64)b!=(int64)abc||(string)b!=abc){return 5;}
+    int32 sum=0;int32 count=0;
+    foreach(byte value in b){sum=sum+value;count++;}
+    if(count!=3||sum!=294){return 6;}
+    char[] chars=(char[])"abc";
+    int32 n=0;while(chars[n]!='\0'){n++;}
+    if(n!=3||chars.Length!=3||chars[3]!=0){return 7;}
+    delete a;delete b;delete c;delete d;delete chars;
+    return 0;
+}
+''')
+
     def test_managed_cast_round_trip_preserves_identity_and_length(self):
         self.execute('''
 int32 main(){

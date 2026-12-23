@@ -275,29 +275,43 @@ int64 __KrtManagedAllocate(int64 count,int64 stride){
     __KrtManagedReleaseRegistryOwned(registry_token);return node==0?0:pointer;
 }
 // A cast from an external address to T[] must not read the two words
-// preceding that address. Keep a small, GC-visible view instead. It has no
-// declared length, owns only the descriptor, and retains the caller's
-// address across copies, parameter passing, field stores and returns.
+// preceding that address. Keep a small, GC-visible view instead. Raw
+// address views have no declared length; a NUL-terminated string source
+// (negative stride) records its byte length. The view owns only the
+// descriptor and retains the caller's address across copies, parameters,
+// field stores and returns.
 int64 __KrtManagedArrayView(int64 address,int64 stride){
-    if(address<=0||stride<=0){return 0;}
+    if(address<=0||stride==0){return 0;}
+    bool text=stride<0;
+    if(text){stride=-stride;}
+    if(stride<=0){return 0;}
     int64 limit=(9223372036854775807-address+1)/stride;
-    int64 token=__KrtManagedAcquireRegistryOwned();
-    int64 entry=__KrtManagedFind(address);
+    int64 length=0;
     bool original=false;
-    unsafe(using krt.mem;){
-        if(entry!=0&&((int64*)entry)[2]!=0){
-            limit=((int64*)entry)[1]/stride;
-            original=((int64*)address)[-2]==limit;
+    if(text){
+        unsafe(using krt.mem;){
+            byte* bytes=(byte*)address;
+            while(bytes[length]!=0){length++;}
         }
+        length=length/stride;
+    }else{
+        int64 token=__KrtManagedAcquireRegistryOwned();
+        int64 entry=__KrtManagedFind(address);
+        unsafe(using krt.mem;){
+            if(entry!=0&&((int64*)entry)[2]!=0){
+                limit=((int64*)entry)[1]/stride;
+                original=((int64*)address)[-2]==limit;
+            }
+        }
+        __KrtManagedReleaseRegistryOwned(token);
+        if(original){return address;}
     }
-    __KrtManagedReleaseRegistryOwned(token);
-    if(original){return address;}
     int64 view=__KrtManagedAllocate(2,8);
     if(view==0){return 0;}
     unsafe(using krt.mem;){
         int64* words=(int64*)view;
         words[0]=address;words[1]=limit;
-        words[-2]=0;words[-1]=-1;
+        words[-2]=length;words[-1]=-1;
     }
     return view;
 }

@@ -52,27 +52,44 @@ bool KrtKroStackBytes(KrtKroObject output, ref int32 pc, int64 stride, int64 wid
 bool KrtKroIndexAddress(KrtKroObject output, ref int32 pc, int64 mode, int64 stride) {
     if (mode < 1 || mode > 2147483649 || stride <= 0 || stride > 2147483647) { return false; }
     if (mode >= 2) {
-        int32 ordinary = -1;
+        int32 ordinary = -1; int32 null_jump = -1; int32 marker_jump = -1; int32 view_jump = -1;
+        int32 short_jump = -1; int32 bounded_jump = -1;
         if (mode == 2) {
-            // test rax,rax / jz fail / cmp rbx,[rax-16] / jb valid
-            if (!KrtKroNativeCode(output,ref pc,0x1674c08548,5) ||
-                !KrtKroNativeCode(output,ref pc,0x72f0583b48,5)) { return false; }
+            // External views carry a -1 marker in the second header word and
+            // keep the caller address in the payload; their declared length is
+            // independent from the caller-supplied extent.
+            // test rax,rax / jz fail
+            if (!KrtKroNativeCode(output,ref pc,0x74c08548,4)) { return false; }
+            null_jump = pc; if (!KrtKroNativeByte(output,ref pc,0)) { return false; }
+            // cmp qword [rax-8],-1 / jne ordinary
+            if (!KrtKroNativeCode(output,ref pc,0xfff8788348,5) || !KrtKroNativeByte(output,ref pc,117)) { return false; }
+            marker_jump = pc; if (!KrtKroNativeByte(output,ref pc,0)) { return false; }
+            // cmp rbx,[rax+8] / mov rax,[rax] / jb valid / jmp fail
+            if (!KrtKroNativeCode(output,ref pc,0x008b4808583b48,7) || !KrtKroNativeByte(output,ref pc,114)) { return false; }
+            view_jump = pc; if (!KrtKroNativeByte(output,ref pc,0)) { return false; }
+            if (!KrtKroNativeByte(output,ref pc,235)) { return false; }
+            short_jump = pc; if (!KrtKroNativeByte(output,ref pc,0)) { return false; }
+            // ordinary: cmp rbx,[rax-16] / jb valid
             ordinary = pc;
-            // Only a zero-length external view has a -1 descriptor marker.
-            // cmp qword [rax-8],-1 / jne fail / cmp rbx,[rax+8] / mov rax,[rax]
-            // MOV preserves the unsigned limit comparison for the JB below.
-            if (!KrtKroNativeByte(output,ref pc,0) ||
-                !KrtKroNativeCode(output,ref pc,0x0975fff8788348,7) ||
-                !KrtKroNativeCode(output,ref pc,0x008b4808583b48,7)) { return false; }
+            if (!KrtKroNativeCode(output,ref pc,0xf0583b48,4) || !KrtKroNativeByte(output,ref pc,114)) { return false; }
+            bounded_jump = pc; if (!KrtKroNativeByte(output,ref pc,0)) { return false; }
         } else if (!KrtKroNativeCode(output,ref pc,0xfb8148,3) ||
                    !KrtKroNativeU32(output,ref pc,(int32)(mode-2))) { return false; }
-        // jb valid / mov edi,70 / platform exit
-        if (!KrtKroNativeByte(output,ref pc,114)) { return false; }
-        int32 displacement = pc;
-        if (!KrtKroNativeByte(output,ref pc,0) || !KrtKroNativeByte(output,ref pc,191) ||
-            !KrtKroNativeU32(output,ref pc,70) || !KrtKroPlatformExit(output,ref pc) ||
-            pc-displacement > 128 || !KrtKroEmitTextByte(output,displacement,pc-displacement-1)) { return false; }
-        if (ordinary >= 0 && (pc-ordinary > 128 || !KrtKroEmitTextByte(output,ordinary,pc-ordinary-1))) { return false; }
+        int32 failure = pc;
+        if (mode > 2) {
+            // jb valid / mov edi,70 / platform exit
+            if (!KrtKroNativeByte(output,ref pc,114)) { return false; }
+            bounded_jump = pc; if (!KrtKroNativeByte(output,ref pc,0)) { return false; }
+        }
+        if (!KrtKroNativeByte(output,ref pc,191) || !KrtKroNativeU32(output,ref pc,70) ||
+            !KrtKroPlatformExit(output,ref pc)) { return false; }
+        int32 valid = pc;
+        if (bounded_jump >= 0 && (valid-bounded_jump > 128 || !KrtKroEmitTextByte(output,bounded_jump,valid-bounded_jump-1))) { return false; }
+        if (mode == 2 && (failure-null_jump > 128 || ordinary-marker_jump > 128 || valid-view_jump > 128 || failure-short_jump > 128 ||
+            !KrtKroEmitTextByte(output,null_jump,failure-null_jump-1) ||
+            !KrtKroEmitTextByte(output,marker_jump,ordinary-marker_jump-1) ||
+            !KrtKroEmitTextByte(output,view_jump,valid-view_jump-1) ||
+            !KrtKroEmitTextByte(output,short_jump,failure-short_jump-1))) { return false; }
     }
     if (stride == 1 || stride == 2 || stride == 4 || stride == 8) {
         int32 scale = stride == 8 ? 3 : (stride == 4 ? 2 : (stride == 2 ? 1 : 0));
