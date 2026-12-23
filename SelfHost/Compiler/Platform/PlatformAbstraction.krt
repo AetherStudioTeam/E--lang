@@ -21,14 +21,19 @@ static int64 KrtDriverTemporaryIndex = 0;
 static bool KrtDriverQuiet = false;
 
 int64 KrtDriverAlloc(int64 size) {
-    if (size <= 0 || size > 9223372036854771712) { return 0; }
+    if (size <= 0 || size > 9223372036854771712) {
+        return 0;
+    }
     size = (size + 7) & -8;
     if (KrtDriverPool == 0 || KrtDriverPool + size > KrtDriverPoolEnd) {
         int64 capacity = size > 1048576 ? size : 1048576;
         capacity = (capacity + 4095) & -4096;
         int64 memory = __krt_platform_map(capacity);
-        if (memory == 0) { return 0; }
-        KrtDriverPool = memory; KrtDriverPoolEnd = memory + capacity;
+        if (memory == 0) {
+            return 0;
+        }
+        KrtDriverPool = memory;
+        KrtDriverPoolEnd = memory + capacity;
     }
     int64 result = KrtDriverPool;
     KrtDriverPool = KrtDriverPool + size;
@@ -36,21 +41,34 @@ int64 KrtDriverAlloc(int64 size) {
 }
 
 int64 KrtDriverStringLength(int64 text) {
-    if (text == 0) { return 0; }
+    if (text == 0) {
+        return 0;
+    }
     unsafe(using krt.mem;) {
-        byte* data = (byte*)text; int64 length = 0;
-        while (data[length] != 0) { length = length + 1; }
+        byte* data = (byte*)text;
+        int64 length = 0;
+        while (data[length] != 0) {
+            length = length + 1;
+        }
         return length;
     }
 }
 
 bool KrtDriverStringEqual(int64 first, int64 second) {
-    if (first == second) { return true; }
-    if (first == 0 || second == 0) { return false; }
+    if (first == second) {
+        return true;
+    }
+    if (first == 0 || second == 0) {
+        return false;
+    }
     unsafe(using krt.mem;) {
-        byte* left = (byte*)first; byte* right = (byte*)second; int64 index = 0;
+        byte* left = (byte*)first;
+        byte* right = (byte*)second;
+        int64 index = 0;
         while (left[index] == right[index]) {
-            if (left[index] == 0) { return true; }
+            if (left[index] == 0) {
+                return true;
+            }
             index = index + 1;
         }
     }
@@ -59,34 +77,58 @@ bool KrtDriverStringEqual(int64 first, int64 second) {
 
 int32 KrtDriverStringCompare(int64 first, int64 second) {
     unsafe(using krt.mem;) {
-        byte* left = (byte*)first; byte* right = (byte*)second; int64 index = 0;
-        while (left[index] != 0 && left[index] == right[index]) { index = index + 1; }
+        byte* left = (byte*)first;
+        byte* right = (byte*)second;
+        int64 index = 0;
+        while (left[index] != 0 && left[index] == right[index]) {
+            index = index + 1;
+        }
         return (int32)left[index] - (int32)right[index];
     }
 }
 
 int64 KrtDriverCopyString(int64 text, int64 length) {
-    if (length < 0) { return 0; }
+    if (length < 0) {
+        return 0;
+    }
     int64 copy = KrtDriverAlloc(length + 1);
-    if (copy == 0) { return 0; }
+    if (copy == 0) {
+        return 0;
+    }
     unsafe(using krt.mem;) {
-        byte* target = (byte*)copy; byte* source = (byte*)text; int64 index = 0;
-        while (index < length) { target[index] = source[index]; index = index + 1; }
+        byte* target = (byte*)copy;
+        byte* source = (byte*)text;
+        int64 index = 0;
+        while (index < length) {
+            target[index] = source[index];
+            index = index + 1;
+        }
         target[length] = 0;
     }
     return copy;
 }
 
 int64 KrtDriverConcat(int64 first, int64 second) {
-    int64 left_length = KrtDriverStringLength(first); int64 right_length = KrtDriverStringLength(second);
+    int64 left_length = KrtDriverStringLength(first);
+    int64 right_length = KrtDriverStringLength(second);
     int64 copy = KrtDriverAlloc(left_length + right_length + 1);
-    if (copy == 0) { return 0; }
+    if (copy == 0) {
+        return 0;
+    }
     unsafe(using krt.mem;) {
-        byte* target = (byte*)copy; byte* left = (byte*)first; byte* right = (byte*)second;
+        byte* target = (byte*)copy;
+        byte* left = (byte*)first;
+        byte* right = (byte*)second;
         int64 index = 0;
-        while (index < left_length) { target[index] = left[index]; index = index + 1; }
+        while (index < left_length) {
+            target[index] = left[index];
+            index = index + 1;
+        }
         index = 0;
-        while (index < right_length) { target[left_length + index] = right[index]; index = index + 1; }
+        while (index < right_length) {
+            target[left_length + index] = right[index];
+            index = index + 1;
+        }
         target[left_length + right_length] = 0;
     }
     return copy;
@@ -94,30 +136,51 @@ int64 KrtDriverConcat(int64 first, int64 second) {
 
 bool KrtDriverStartsWith(int64 text, string prefix) {
     int64 length = KrtDriverStringLength((int64)prefix);
-    if (KrtDriverStringLength(text) < length) { return false; }
+    if (KrtDriverStringLength(text) < length) {
+        return false;
+    }
     unsafe(using krt.mem;) {
-        byte* source = (byte*)text; byte* expected = (byte*)(int64)prefix; int64 index = 0;
-        while (index < length) { if (source[index] != expected[index]) { return false; } index = index + 1; }
+        byte* source = (byte*)text;
+        byte* expected = (byte*)(int64)prefix;
+        int64 index = 0;
+        while (index < length) {
+            if (source[index] != expected[index]) {
+                return false;
+            }
+            index = index + 1;
+        }
     }
     return true;
 }
 
 bool KrtDriverEndsWith(int64 text, string suffix) {
-    int64 length = KrtDriverStringLength(text); int64 count = KrtDriverStringLength((int64)suffix);
-    if (length < count) { return false; }
+    int64 length = KrtDriverStringLength(text);
+    int64 count = KrtDriverStringLength((int64)suffix);
+    if (length < count) {
+        return false;
+    }
     return KrtDriverStringEqual(text + length - count, (int64)suffix);
 }
 
 KrtDriverPath KrtDriverAppend(KrtDriverPath list, int64 value) {
-    KrtDriverPath item = new KrtDriverPath(); item.value = value;
-    if (list == null) { return item; }
-    KrtDriverPath tail = list; while (tail.next != null) { tail = tail.next; }
-    tail.next = item; return list;
+    KrtDriverPath item = new KrtDriverPath();
+    item.value = value;
+    if (list == null) {
+        return item;
+    }
+    KrtDriverPath tail = list;
+    while (tail.next != null) {
+        tail = tail.next;
+    }
+    tail.next = item;
+    return list;
 }
 
 bool KrtDriverContains(KrtDriverPath list, int64 value) {
     while (list != null) {
-        if (KrtDriverStringEqual(list.value, value)) { return true; }
+        if (KrtDriverStringEqual(list.value, value)) {
+            return true;
+        }
         list = list.next;
     }
     return false;
@@ -126,19 +189,27 @@ bool KrtDriverContains(KrtDriverPath list, int64 value) {
 bool KrtDriverWriteAll(int64 descriptor, int64 data, int64 length) {
     int64 written = 0;
     while (written < length) {
-        int64 count = __KrtHostWrite(descriptor,data + written,length - written);
-        if (count == -4) { continue; }
-        if (count <= 0) { return false; }
+        int64 count = __KrtHostWrite(descriptor, data + written, length - written);
+        if (count == -4) {
+            continue;
+        }
+        if (count <= 0) {
+            return false;
+        }
         written = written + count;
     }
     return true;
 }
 
-void KrtDriverPrint(string text) { KrtDriverWriteAll(1, (int64)text, KrtDriverStringLength((int64)text)); }
+void KrtDriverPrint(string text) {
+    KrtDriverWriteAll(1, (int64)text, KrtDriverStringLength((int64)text));
+}
 
 void KrtDriverError(string code, string detail) {
     KrtDriverLastErrorCode = (int64)code;
-    if (KrtDriverQuiet) { return; }
+    if (KrtDriverQuiet) {
+        return;
+    }
     KrtDriverWriteAll(2, (int64)"[KrtError] ", 11);
     KrtDriverWriteAll(2, (int64)code, KrtDriverStringLength((int64)code));
     KrtDriverWriteAll(2, (int64)": ", 2);
@@ -147,115 +218,212 @@ void KrtDriverError(string code, string detail) {
 }
 
 bool KrtDriverReadFile(int64 path, KrtDriverBuffer buffer) {
-    buffer.ok = false; buffer.data = 0; buffer.length = 0;
-    int64 descriptor = __KrtHostOpen(path,0,0);
-    if (descriptor < 0) { return false; }
-    int64 capacity = 8192; int64 data = KrtDriverAlloc(capacity + 1); int64 length = 0;
-    if (data == 0) { __KrtHostClose(descriptor); return false; }
+    buffer.ok = false;
+    buffer.data = 0;
+    buffer.length = 0;
+    int64 descriptor = __KrtHostOpen(path, 0, 0);
+    if (descriptor < 0) {
+        return false;
+    }
+    int64 capacity = 8192;
+    int64 data = KrtDriverAlloc(capacity + 1);
+    int64 length = 0;
+    if (data == 0) {
+        __KrtHostClose(descriptor);
+        return false;
+    }
     while (true) {
         if (length == capacity) {
             if (capacity >= 2147483646) {
-                unsafe(using krt.mem;) { byte* probe = stackalloc byte[1];
-                    int64 extra = __KrtHostRead(descriptor,(int64)probe,1);
-                    while(extra==-4){extra=__KrtHostRead(descriptor,(int64)probe,1);}
-                    if(extra==0){break;}
+                unsafe(using krt.mem;) {
+                    byte* probe = stackalloc byte[1];
+                    int64 extra = __KrtHostRead(descriptor, (int64)probe, 1);
+                    while (extra == -4) {
+                        extra = __KrtHostRead(descriptor, (int64)probe, 1);
+                    }
+                    if (extra == 0) {
+                        break;
+                    }
                 }
-                __KrtHostClose(descriptor); return false;
+                __KrtHostClose(descriptor);
+                return false;
             }
             int64 expanded = capacity > 1073741823 ? 2147483646 : capacity * 2;
             int64 next = KrtDriverAlloc(expanded + 1);
-            if (next == 0) { __KrtHostClose(descriptor); return false; }
-            unsafe(using krt.mem;) {
-                byte* old = (byte*)data; byte* target = (byte*)next; int64 index = 0;
-                while (index < length) { target[index] = old[index]; index = index + 1; }
+            if (next == 0) {
+                __KrtHostClose(descriptor);
+                return false;
             }
-            data = next; capacity = expanded;
+            unsafe(using krt.mem;) {
+                byte* old = (byte*)data;
+                byte* target = (byte*)next;
+                int64 index = 0;
+                while (index < length) {
+                    target[index] = old[index];
+                    index = index + 1;
+                }
+            }
+            data = next;
+            capacity = expanded;
         }
-        int64 count = __KrtHostRead(descriptor,data + length,capacity - length);
-        if (count == -4) { continue; }
-        if (count < 0) { __KrtHostClose(descriptor); return false; }
-        if (count == 0) { break; }
+        int64 count = __KrtHostRead(descriptor, data + length, capacity - length);
+        if (count == -4) {
+            continue;
+        }
+        if (count < 0) {
+            __KrtHostClose(descriptor);
+            return false;
+        }
+        if (count == 0) {
+            break;
+        }
         length = length + count;
     }
     __KrtHostClose(descriptor);
-    unsafe(using krt.mem;) { ((byte*)data)[length] = 0; }
-    buffer.data = data; buffer.length = length; buffer.ok = true; return true;
+    unsafe(using krt.mem;) {
+        ((byte*)data)[length] = 0;
+    }
+    buffer.data = data;
+    buffer.length = length;
+    buffer.ok = true;
+    return true;
 }
 
 bool KrtDriverWriteFile(int64 path, int64 data, int64 length) {
-    int64 descriptor = __KrtHostOpen(path,577,420);
-    if (descriptor < 0) { return false; }
+    int64 descriptor = __KrtHostOpen(path, 577, 420);
+    if (descriptor < 0) {
+        return false;
+    }
     bool ok = KrtDriverWriteAll(descriptor, data, length);
-    if (__KrtHostClose(descriptor) != 0) { ok = false; }
+    if (__KrtHostClose(descriptor) != 0) {
+        ok = false;
+    }
     return ok;
 }
 
 int32 KrtDriverFileMode(int64 path, bool follow) {
-    return __KrtHostFileMode(path,follow);
+    return __KrtHostFileMode(path, follow);
 }
 
-bool KrtDriverFileExists(int64 path) { return (KrtDriverFileMode(path, true) & 61440) == 32768; }
+bool KrtDriverFileExists(int64 path) {
+    return (KrtDriverFileMode(path, true) & 61440) == 32768;
+}
 
-bool KrtDriverIsDirectory(int64 path) { return (KrtDriverFileMode(path, true) & 61440) == 16384; }
+bool KrtDriverIsDirectory(int64 path) {
+    return (KrtDriverFileMode(path, true) & 61440) == 16384;
+}
 
-int64 KrtDriverPlatform() { return __krt_target_windows()?(int64)"windows":(__krt_target_minios()?(int64)"minios":(int64)"linux"); }
+int64 KrtDriverPlatform() {
+    return __krt_target_windows() ? (int64)"windows" : (__krt_target_minios() ? (int64)"minios" : (int64)"linux");
+}
 
 int64 KrtDriverCurrentDirectory() {
     int64 buffer = KrtDriverAlloc(16384);
-    if (buffer == 0 || __KrtHostCurrentDirectory(buffer,16384) < 0) { return 0; }
+    if (buffer == 0 || __KrtHostCurrentDirectory(buffer, 16384) < 0) {
+        return 0;
+    }
     return buffer;
 }
 
 int64 KrtDriverJoinPath(int64 directory, int64 relative) {
-    if (relative == 0) { return directory; }
-    unsafe(using krt.mem;) { byte* text=(byte*)relative;if(text[0]==47||(__krt_target_windows()&&(text[0]==92||(text[0]!=0&&text[1]==58)))){return relative;} }
-    int64 length = KrtDriverStringLength(directory);
-    if (length == 0) { return relative; }
+    if (relative == 0) {
+        return directory;
+    }
     unsafe(using krt.mem;) {
-        if (((byte*)directory)[length - 1] == 47) { return KrtDriverConcat(directory, relative); }
+        byte* text = (byte*)relative;
+        if (text[0] == 47 || (__krt_target_windows() && (text[0] == 92 || (text[0] != 0 && text[1] == 58)))) {
+            return relative;
+        }
+    }
+    int64 length = KrtDriverStringLength(directory);
+    if (length == 0) {
+        return relative;
+    }
+    unsafe(using krt.mem;) {
+        if (((byte*)directory)[length - 1] == 47) {
+            return KrtDriverConcat(directory, relative);
+        }
     }
     return KrtDriverConcat(KrtDriverConcat(directory, (int64)"/"), relative);
 }
 
 int64 KrtDriverNormalizePath(int64 path) {
-    if(__krt_target_windows()){return __KrtHostCanonical(path,false);}
+    if (__krt_target_windows()) {
+        return __KrtHostCanonical(path, false);
+    }
     int64 length = KrtDriverStringLength(path);
-    if (length == 0 || length > 16383) { return 0; }
+    if (length == 0 || length > 16383) {
+        return 0;
+    }
     int64 absolute = path;
-    unsafe(using krt.mem;) { if (((byte*)path)[0] != 47) { absolute = KrtDriverJoinPath(KrtDriverCurrentDirectory(), path); } }
+    unsafe(using krt.mem;) {
+        if (((byte*)path)[0] != 47) {
+            absolute = KrtDriverJoinPath(KrtDriverCurrentDirectory(), path);
+        }
+    }
     length = KrtDriverStringLength(absolute);
     int64 result = KrtDriverAlloc(length + 2);
-    if (result == 0) { return 0; }
+    if (result == 0) {
+        return 0;
+    }
     unsafe(using krt.mem;) {
-        byte* source = (byte*)absolute; byte* target = (byte*)result;
-        int64 write = 1; int64 position = 0; target[0] = 47;
+        byte* source = (byte*)absolute;
+        byte* target = (byte*)result;
+        int64 write = 1;
+        int64 position = 0;
+        target[0] = 47;
         while (position < length) {
-            while (position < length && source[position] == 47) { position = position + 1; }
+            while (position < length && source[position] == 47) {
+                position = position + 1;
+            }
             int64 start = position;
-            while (position < length && source[position] != 47) { position = position + 1; }
+            while (position < length && source[position] != 47) {
+                position = position + 1;
+            }
             int64 count = position - start;
-            if (count == 0 || (count == 1 && source[start] == 46)) { continue; }
-            if (count == 2 && source[start] == 46 && source[start + 1] == 46) {
-                if (write > 1) { write = write - 1; while (write > 1 && target[write - 1] != 47) { write = write - 1; } }
+            if (count == 0 || (count == 1 && source[start] == 46)) {
                 continue;
             }
-            if (write > 1 && target[write - 1] != 47) { target[write] = 47; write = write + 1; }
+            if (count == 2 && source[start] == 46 && source[start + 1] == 46) {
+                if (write > 1) {
+                    write = write - 1;
+                    while (write > 1 && target[write - 1] != 47) {
+                        write = write - 1;
+                    }
+                }
+                continue;
+            }
+            if (write > 1 && target[write - 1] != 47) {
+                target[write] = 47;
+                write = write + 1;
+            }
             int64 index = 0;
-            while (index < count) { target[write] = source[start + index]; write = write + 1; index = index + 1; }
+            while (index < count) {
+                target[write] = source[start + index];
+                write = write + 1;
+                index = index + 1;
+            }
         }
-        if (write > 1 && target[write - 1] == 47) { write = write - 1; }
+        if (write > 1 && target[write - 1] == 47) {
+            write = write - 1;
+        }
         target[write] = 0;
     }
     return result;
 }
 
 int64 KrtDriverAbsolutePath(int64 path) {
-    if(__krt_target_windows()){return __KrtHostCanonical(path,true);}
+    if (__krt_target_windows()) {
+        return __KrtHostCanonical(path, true);
+    }
     int64 current = KrtDriverNormalizePath(path);
-    if (current == 0) { return 0; }
+    if (current == 0) {
+        return 0;
+    }
     int32 links = 0;
     while (links < 40) {
-        int64 length = KrtDriverStringLength(current); bool changed = false;
+        int64 length = KrtDriverStringLength(current);
+        bool changed = false;
         int64 position = 1;
         unsafe(using krt.mem;) {
             byte* text = (byte*)current;
@@ -264,19 +432,27 @@ int64 KrtDriverAbsolutePath(int64 path) {
                     int64 prefix = KrtDriverCopyString(current, position);
                     if ((KrtDriverFileMode(prefix, false) & 61440) == 40960) {
                         int64 target = KrtDriverAlloc(16384);
-                        int64 count = __KrtHostReadLink(prefix,target,16383);
-                        if (count < 0) { return 0; }
+                        int64 count = __KrtHostReadLink(prefix, target, 16383);
+                        if (count < 0) {
+                            return 0;
+                        }
                         ((byte*)target)[count] = 0;
                         int64 resolved = KrtDriverJoinPath(KrtDriverDirectory(prefix), target);
                         current = KrtDriverNormalizePath(KrtDriverConcat(resolved, current + position));
-                        if (current == 0) { return 0; }
-                        changed = true; links = links + 1; break;
+                        if (current == 0) {
+                            return 0;
+                        }
+                        changed = true;
+                        links = links + 1;
+                        break;
                     }
                 }
                 position = position + 1;
             }
         }
-        if (!changed) { return current; }
+        if (!changed) {
+            return current;
+        }
     }
     return 0;
 }
@@ -284,53 +460,88 @@ int64 KrtDriverAbsolutePath(int64 path) {
 int64 KrtDriverDirectory(int64 path) {
     int64 length = KrtDriverStringLength(path);
     unsafe(using krt.mem;) {
-        byte* source = (byte*)path; int64 position = length;
-        while (position > 0 && source[position - 1] != 47 && (!__krt_target_windows()||source[position-1]!=92)) { position = position - 1; }
-        if (position == 0) { return (int64)"."; }
-        if (position == 1) { return (int64)"/"; }
-        if(__krt_target_windows()&&position==3&&source[1]==58){return KrtDriverCopyString(path,3);}
+        byte* source = (byte*)path;
+        int64 position = length;
+        while (position > 0 && source[position - 1] != 47 && (!__krt_target_windows() || source[position - 1] != 92)) {
+            position = position - 1;
+        }
+        if (position == 0) {
+            return (int64)".";
+        }
+        if (position == 1) {
+            return (int64)"/";
+        }
+        if (__krt_target_windows() && position == 3 && source[1] == 58) {
+            return KrtDriverCopyString(path, 3);
+        }
         return KrtDriverCopyString(path, position - 1);
     }
 }
 
 int64 KrtDriverBaseName(int64 path) {
     int64 position = KrtDriverStringLength(path);
-    unsafe(using krt.mem;) { while(position>0&&((byte*)path)[position-1]!=47&&(!__krt_target_windows()||((byte*)path)[position-1]!=92)){position=position-1;} }
+    unsafe(using krt.mem;) {
+        while (position > 0 && ((byte*)path)[position - 1] != 47 &&
+            (!__krt_target_windows() || ((byte*)path)[position - 1] != 92)) {
+            position = position - 1;
+        }
+    }
     return path + position;
 }
 
 int64 KrtDriverStem(int64 path) {
-    int64 name = KrtDriverBaseName(path); int64 length = KrtDriverStringLength(name); int64 end = length;
+    int64 name = KrtDriverBaseName(path);
+    int64 length = KrtDriverStringLength(name);
+    int64 end = length;
     unsafe(using krt.mem;) {
         int64 index = length - 1;
-        while (index > 0) { if (((byte*)name)[index] == 46) { end = index; break; } index = index - 1; }
+        while (index > 0) {
+            if (((byte*)name)[index] == 46) {
+                end = index;
+                break;
+            }
+            index = index - 1;
+        }
     }
     return KrtDriverCopyString(name, end);
 }
 
 KrtDriverPath KrtDriverListEntries(int64 directory) {
     int64 descriptor = __KrtHostDirectoryOpen(directory);
-    if (descriptor < 0) { return null; }
+    if (descriptor < 0) {
+        return null;
+    }
     KrtDriverPath list = null;
     unsafe(using krt.mem;) {
         byte* buffer = stackalloc byte[8192];
         while (true) {
-            int64 count = __KrtHostDirectoryRead(descriptor,(int64)buffer,8192);
-            if (count == -4) { continue; }
-            if (count <= 0) { break; }
+            int64 count = __KrtHostDirectoryRead(descriptor, (int64)buffer, 8192);
+            if (count == -4) {
+                continue;
+            }
+            if (count <= 0) {
+                break;
+            }
             int64 offset = 0;
             while (offset + 19 < count) {
                 int32 size = (int32)buffer[offset + 16] | ((int32)buffer[offset + 17] << 8);
-                if (size < 20 || offset + size > count) { break; }
+                if (size < 20 || offset + size > count) {
+                    break;
+                }
                 int64 name = (int64)(buffer + offset + 19);
                 if (!KrtDriverStringEqual(name, (int64)".") && !KrtDriverStringEqual(name, (int64)"..")) {
                     KrtDriverPath item = new KrtDriverPath();
                     item.value = KrtDriverJoinPath(directory, KrtDriverCopyString(name, KrtDriverStringLength(name)));
-                    if (list == null || KrtDriverStringCompare(item.value, list.value) < 0) { item.next = list; list = item; }
-                    else {
+                    if (list == null || KrtDriverStringCompare(item.value, list.value) < 0) {
+                        item.next = list;
+                        list = item;
+                    } else {
                         KrtDriverPath previous = list;
-                        while (previous.next != null && KrtDriverStringCompare(previous.next.value, item.value) < 0) { previous = previous.next; }
-                        item.next = previous.next; previous.next = item;
+                        while (previous.next != null && KrtDriverStringCompare(previous.next.value, item.value) < 0) {
+                            previous = previous.next;
+                        }
+                        item.next = previous.next;
+                        previous.next = item;
                     }
                 }
                 offset = offset + size;
@@ -342,37 +553,74 @@ KrtDriverPath KrtDriverListEntries(int64 directory) {
 }
 
 KrtDriverPath KrtDriverListFiles(int64 directory) {
-    KrtDriverPath entries = KrtDriverListEntries(directory); KrtDriverPath files = null;
-    while (entries != null) { if (KrtDriverFileExists(entries.value)) { files = KrtDriverAppend(files, entries.value); } entries = entries.next; }
+    KrtDriverPath entries = KrtDriverListEntries(directory);
+    KrtDriverPath files = null;
+    while (entries != null) {
+        if (KrtDriverFileExists(entries.value)) {
+            files = KrtDriverAppend(files, entries.value);
+        }
+        entries = entries.next;
+    }
     return files;
 }
 
 KrtDriverPath KrtDriverListDirectories(int64 directory) {
-    KrtDriverPath entries = KrtDriverListEntries(directory); KrtDriverPath directories = null;
-    while (entries != null) { if (KrtDriverIsDirectory(entries.value)) { directories = KrtDriverAppend(directories, entries.value); } entries = entries.next; }
+    KrtDriverPath entries = KrtDriverListEntries(directory);
+    KrtDriverPath directories = null;
+    while (entries != null) {
+        if (KrtDriverIsDirectory(entries.value)) {
+            directories = KrtDriverAppend(directories, entries.value);
+        }
+        entries = entries.next;
+    }
     return directories;
 }
 
 KrtDriverPath KrtDriverListKrtFiles(int64 directory) {
-    KrtDriverPath entries = KrtDriverListFiles(directory); KrtDriverPath files = null;
-    while (entries != null) { if (KrtDriverEndsWith(entries.value, ".krt")) { files = KrtDriverAppend(files, entries.value); } entries = entries.next; }
+    KrtDriverPath entries = KrtDriverListFiles(directory);
+    KrtDriverPath files = null;
+    while (entries != null) {
+        if (KrtDriverEndsWith(entries.value, ".krt")) {
+            files = KrtDriverAppend(files, entries.value);
+        }
+        entries = entries.next;
+    }
     return files;
 }
 
 bool KrtDriverMakeDirectories(int64 path) {
     int64 absolute = KrtDriverAbsolutePath(path);
-    if (absolute == 0) { return false; }
-    int64 length = KrtDriverStringLength(absolute); int64 position = 1;
-    if(__krt_target_windows()){
-        unsafe(using krt.mem;){byte* text=(byte*)absolute;if(length>=3&&text[1]==58){position=3;}else if(length>=2&&text[0]==47&&text[1]==47){position=2;int32 roots=0;while(position<length&&roots<2){if(text[position]==47){roots++;}position++;}}}
+    if (absolute == 0) {
+        return false;
+    }
+    int64 length = KrtDriverStringLength(absolute);
+    int64 position = 1;
+    if (__krt_target_windows()) {
+        unsafe(using krt.mem;) {
+            byte* text = (byte*)absolute;
+            if (length >= 3 && text[1] == 58) {
+                position = 3;
+            } else if (length >= 2 && text[0] == 47 && text[1] == 47) {
+                position = 2;
+                int32 roots = 0;
+                while (position < length && roots < 2) {
+                    if (text[position] == 47) {
+                        roots++;
+                    }
+                    position++;
+                }
+            }
+        }
     }
     unsafe(using krt.mem;) {
         byte* text = (byte*)absolute;
         while (position <= length) {
             if (position == length || text[position] == 47) {
                 int64 prefix = KrtDriverCopyString(absolute, position);
-                int64 result = __KrtHostMkdir(prefix,493);
-                if (result != 0 && !KrtDriverIsDirectory(prefix)) { return false; }
+                int64 result = __KrtHostMkdir(prefix, 493);
+                if (result != 0 && !KrtDriverIsDirectory(prefix)) {
+                    return false;
+                }
             }
             position = position + 1;
         }
@@ -380,23 +628,48 @@ bool KrtDriverMakeDirectories(int64 path) {
     return true;
 }
 
-bool KrtDriverRemoveFile(int64 path) { int64 result = __KrtHostRemoveFile(path); return result == 0 || result == -2; }
+bool KrtDriverRemoveFile(int64 path) {
+    int64 result = __KrtHostRemoveFile(path);
+    return result == 0 || result == -2;
+}
 
 bool KrtDriverRemoveTree(int64 path) {
-    if ((KrtDriverFileMode(path, false) & 61440) != 16384) { return KrtDriverRemoveFile(path); }
+    if ((KrtDriverFileMode(path, false) & 61440) != 16384) {
+        return KrtDriverRemoveFile(path);
+    }
     KrtDriverPath entries = KrtDriverListEntries(path);
-    while (entries != null) { if (!KrtDriverRemoveTree(entries.value)) { return false; } entries = entries.next; }
-    int64 result = __KrtHostRemoveDirectory(path); return result == 0 || result == -2;
+    while (entries != null) {
+        if (!KrtDriverRemoveTree(entries.value)) {
+            return false;
+        }
+        entries = entries.next;
+    }
+    int64 result = __KrtHostRemoveDirectory(path);
+    return result == 0 || result == -2;
 }
 
 int64 KrtDriverNumber(int64 number) {
     unsafe(using krt.mem;) {
-        byte* digits = stackalloc byte[24]; int64 position = 23; digits[position] = 0;
+        byte* digits = stackalloc byte[24];
+        int64 position = 23;
+        digits[position] = 0;
         bool negative = number < 0;
         uint64 magnitude = (uint64)number;
-        if (negative) { magnitude = (uint64)(-(number + 1)) + 1; }
-        while (true) { position = position - 1; digits[position] = (byte)(48 + magnitude % 10); magnitude = magnitude / 10; if (magnitude == 0) { break; } }
-        if (negative) { position = position - 1; digits[position] = 45; }
+        if (negative) {
+            magnitude = (uint64)(-(number + 1)) + 1;
+        }
+        while (true) {
+            position = position - 1;
+            digits[position] = (byte)(48 + magnitude % 10);
+            magnitude = magnitude / 10;
+            if (magnitude == 0) {
+                break;
+            }
+        }
+        if (negative) {
+            position = position - 1;
+            digits[position] = 45;
+        }
         return KrtDriverCopyString((int64)(digits + position), 23 - position);
     }
 }
@@ -410,19 +683,33 @@ int64 KrtDriverTemporaryPath(int64 directory, int64 prefix) {
 
 // Binary artifacts are streamed independently of the source-reader limit.
 bool KrtDriverCopyToDescriptor(int64 source, int64 target) {
-    int64 descriptor = __KrtHostOpen(source,0,0);
-    if (descriptor < 0) { return false; }
+    int64 descriptor = __KrtHostOpen(source, 0, 0);
+    if (descriptor < 0) {
+        return false;
+    }
     int64 data = KrtDriverAlloc(65536);
-    if (data == 0) { __KrtHostClose(descriptor); return false; }
+    if (data == 0) {
+        __KrtHostClose(descriptor);
+        return false;
+    }
     bool ok = true;
     while (ok) {
-        int64 count = __KrtHostRead(descriptor,data,65536);
-        if (count == -4) { continue; }
-        if (count < 0) { ok = false; break; }
-        if (count == 0) { break; }
+        int64 count = __KrtHostRead(descriptor, data, 65536);
+        if (count == -4) {
+            continue;
+        }
+        if (count < 0) {
+            ok = false;
+            break;
+        }
+        if (count == 0) {
+            break;
+        }
         ok = KrtDriverWriteAll(target, data, count);
     }
-    if (__KrtHostClose(descriptor) != 0) { ok = false; }
+    if (__KrtHostClose(descriptor) != 0) {
+        ok = false;
+    }
     return ok;
 }
 
@@ -432,39 +719,58 @@ bool KrtDriverCopyFile(int64 source, int64 target, bool executable) {
 
 bool KrtDriverPublish(int64 source, int64 target, bool executable) {
     int64 temporary = KrtDriverTemporaryPath(KrtDriverDirectory(target), (int64)".krt-output-");
-    int64 descriptor = __KrtHostOpen(temporary,193,384);
+    int64 descriptor = __KrtHostOpen(temporary, 193, 384);
     int32 attempts = 0;
     while (descriptor == -17 && attempts < 128) {
         temporary = KrtDriverTemporaryPath(KrtDriverDirectory(target), (int64)".krt-output-");
-        descriptor = __KrtHostOpen(temporary,193,384);
+        descriptor = __KrtHostOpen(temporary, 193, 384);
         attempts = attempts + 1;
     }
-    if (descriptor < 0) { return false; }
+    if (descriptor < 0) {
+        return false;
+    }
     bool ok = KrtDriverCopyToDescriptor(source, descriptor);
-    if (__KrtHostClose(descriptor) != 0) { ok = false; }
+    if (__KrtHostClose(descriptor) != 0) {
+        ok = false;
+    }
     int32 mode = executable ? 493 : 420;
     if (ok) {
-        int32 mode_status=__KrtHostChmod(temporary,mode);
+        int32 mode_status = __KrtHostChmod(temporary, mode);
         // MiniOS has no chmod; ENOSYS must not fail an otherwise successful publish.
-        if(mode_status!=0&&mode_status!=-38){ok=false;}
+        if (mode_status != 0 && mode_status != -38) {
+            ok = false;
+        }
     }
-    if (ok) { ok = __KrtHostRename(temporary,target,true) == 0; }
-    if (!ok) { KrtDriverRemoveFile(temporary); }
+    if (ok) {
+        ok = __KrtHostRename(temporary, target, true) == 0;
+    }
+    if (!ok) {
+        KrtDriverRemoveFile(temporary);
+    }
     return ok;
 }
 
 KrtDriverPath KrtDriverArguments() {
-    if(__krt_target_windows()){return KrtDriverLoadHostArguments(__KrtHostArguments());}
-    KrtDriverPath captured=KrtDriverLoadHostArguments(__KrtHostArguments());
-    if(captured!=null){return captured;}
+    if (__krt_target_windows()) {
+        return KrtDriverLoadHostArguments(__KrtHostArguments());
+    }
+    KrtDriverPath captured = KrtDriverLoadHostArguments(__KrtHostArguments());
+    if (captured != null) {
+        return captured;
+    }
     KrtDriverBuffer buffer = new KrtDriverBuffer();
-    if (!KrtDriverReadFile((int64)"/proc/self/cmdline", buffer)) { return null; }
-    KrtDriverPath arguments = null; int64 position = 0;
+    if (!KrtDriverReadFile((int64)"/proc/self/cmdline", buffer)) {
+        return null;
+    }
+    KrtDriverPath arguments = null;
+    int64 position = 0;
     unsafe(using krt.mem;) {
         byte* text = (byte*)buffer.data;
         while (position < buffer.length) {
             int64 start = position;
-            while (position < buffer.length && text[position] != 0) { position = position + 1; }
+            while (position < buffer.length && text[position] != 0) {
+                position = position + 1;
+            }
             arguments = KrtDriverAppend(arguments, KrtDriverCopyString(buffer.data + start, position - start));
             position = position + 1;
         }
@@ -473,32 +779,51 @@ KrtDriverPath KrtDriverArguments() {
 }
 
 int64 KrtDriverGetEnv(string name) {
-    if(__krt_target_windows()&&KrtDriverEnvironment==0){KrtDriverEnvironment=__KrtHostEnvironment();if(KrtDriverEnvironment==0){return (int64)"";}}
+    if (__krt_target_windows() && KrtDriverEnvironment == 0) {
+        KrtDriverEnvironment = __KrtHostEnvironment();
+        if (KrtDriverEnvironment == 0) {
+            return (int64)"";
+        }
+    }
     if (KrtDriverEnvironment == 0) {
         KrtDriverBuffer buffer = new KrtDriverBuffer();
         if (!KrtDriverReadFile((int64)"/proc/self/environ", buffer)) {
-            int64 host=__KrtHostEnvironment();
-            if(host==0){return (int64)"";}
-            KrtDriverEnvironment=host;
+            int64 host = __KrtHostEnvironment();
+            if (host == 0) {
+                return (int64)"";
+            }
+            KrtDriverEnvironment = host;
         } else {
-        // Two terminators make the environment traversal independent of size.
-        int64 copy = KrtDriverAlloc(buffer.length + 2);
-        if (copy == 0) { return (int64)""; }
-        unsafe(using krt.mem;) {
-            byte* source = (byte*)buffer.data; byte* target = (byte*)copy; int64 index = 0;
-            while (index < buffer.length) { target[index] = source[index]; index = index + 1; }
-            target[buffer.length] = 0; target[buffer.length + 1] = 0;
-        }
-        KrtDriverEnvironment = copy;
+            // Two terminators make the environment traversal independent of size.
+            int64 copy = KrtDriverAlloc(buffer.length + 2);
+            if (copy == 0) {
+                return (int64)"";
+            }
+            unsafe(using krt.mem;) {
+                byte* source = (byte*)buffer.data;
+                byte* target = (byte*)copy;
+                int64 index = 0;
+                while (index < buffer.length) {
+                    target[index] = source[index];
+                    index = index + 1;
+                }
+                target[buffer.length] = 0;
+                target[buffer.length + 1] = 0;
+            }
+            KrtDriverEnvironment = copy;
         }
     }
-    int64 length = KrtDriverStringLength((int64)name); int64 position = 0;
+    int64 length = KrtDriverStringLength((int64)name);
+    int64 position = 0;
     unsafe(using krt.mem;) {
         byte* data = (byte*)KrtDriverEnvironment;
         while (data[position] != 0) {
             int64 start = position;
-            while (data[position] != 0) { position = position + 1; }
-            if (position - start > length && data[start + length] == 61 && KrtDriverStartsWith(KrtDriverEnvironment + start, name)) {
+            while (data[position] != 0) {
+                position = position + 1;
+            }
+            if (position - start > length && data[start + length] == 61 &&
+                KrtDriverStartsWith(KrtDriverEnvironment + start, name)) {
                 return KrtDriverEnvironment + start + length + 1;
             }
             position = position + 1;
@@ -508,30 +833,51 @@ int64 KrtDriverGetEnv(string name) {
 }
 
 int64 KrtDriverExecutablePath() {
-    if(__krt_target_windows()){return __KrtHostExecutable();}
+    if (__krt_target_windows()) {
+        return __KrtHostExecutable();
+    }
     int64 buffer = KrtDriverAlloc(16384);
-    int64 length = __KrtHostReadLink((int64)"/proc/self/exe",buffer,16383);
-    if (length < 0) { return __KrtHostExecutable(); }
-    unsafe(using krt.mem;) { ((byte*)buffer)[length] = 0; }
+    int64 length = __KrtHostReadLink((int64)"/proc/self/exe", buffer, 16383);
+    if (length < 0) {
+        return __KrtHostExecutable();
+    }
+    unsafe(using krt.mem;) {
+        ((byte*)buffer)[length] = 0;
+    }
     return buffer;
 }
 
 int64 KrtDriverRepository() {
     int64 configured = KrtDriverGetEnv("KAIROTE_ROOT");
-    if (KrtDriverStringLength(configured) > 0) { return KrtDriverAbsolutePath(configured); }
-    int64 directory = KrtDriverDirectory(KrtDriverExecutablePath()); int32 depth = 0;
+    if (KrtDriverStringLength(configured) > 0) {
+        return KrtDriverAbsolutePath(configured);
+    }
+    int64 directory = KrtDriverDirectory(KrtDriverExecutablePath());
+    int32 depth = 0;
     while (depth < 12) {
-        if (KrtDriverIsDirectory(KrtDriverJoinPath(directory, (int64)"SelfHost")) && KrtDriverIsDirectory(KrtDriverJoinPath(directory, (int64)"libs"))) { return directory; }
+        if (KrtDriverIsDirectory(KrtDriverJoinPath(directory, (int64)"SelfHost")) &&
+            KrtDriverIsDirectory(KrtDriverJoinPath(directory, (int64)"libs"))) {
+            return directory;
+        }
         int64 parent = KrtDriverDirectory(directory);
-        if (KrtDriverStringEqual(parent, directory)) { break; }
-        directory = parent; depth = depth + 1;
+        if (KrtDriverStringEqual(parent, directory)) {
+            break;
+        }
+        directory = parent;
+        depth = depth + 1;
     }
     return KrtDriverCurrentDirectory();
 }
 
-int32 KrtDriverRun(int64 executable,KrtDriverPath arguments){
-    int64 process=KrtDriverProcessStart(executable,arguments,0);if(process<=0){return 127;}
-    int32 status=127;int32 completed=KrtDriverProcessWait(process,ref status);KrtDriverProcessClose(process);return completed==1?status:127;
+int32 KrtDriverRun(int64 executable, KrtDriverPath arguments) {
+    int64 process = KrtDriverProcessStart(executable, arguments, 0);
+    if (process <= 0) {
+        return 127;
+    }
+    int32 status = 127;
+    int32 completed = KrtDriverProcessWait(process, ref status);
+    KrtDriverProcessClose(process);
+    return completed == 1 ? status : 127;
 }
 
 // The original object API reports code/byte diagnostics. It still uses the
@@ -550,27 +896,65 @@ static bool KrtDriverDebug = false;
 int64 KrtDriverTemporaryDirectory() {
     if (!__krt_target_windows() && !__krt_target_minios()) {
         int64 directory = KrtDriverGetEnv("TMPDIR");
-        if (directory != 0 && KrtDriverStartsWith(directory,"/") && KrtDriverIsDirectory(directory)) { return directory; }
+        if (directory != 0 && KrtDriverStartsWith(directory, "/") && KrtDriverIsDirectory(directory)) {
+            return directory;
+        }
     }
     return __KrtHostTemporaryDirectory();
 }
 
-KrtDriverPath KrtDriverLoadHostArguments(int64 state){
-    if(state==0){return null;}KrtDriverPath result=null;
-    unsafe(using krt.mem;){int64 count=((int64*)state)[0];int64* values=(int64*)((int64*)state)[1];int64 index=0;while(index<count){result=KrtDriverAppend(result,KrtDriverCopyString(values[index],KrtDriverStringLength(values[index])));index++;}}
+KrtDriverPath KrtDriverLoadHostArguments(int64 state) {
+    if (state == 0) {
+        return null;
+    }
+    KrtDriverPath result = null;
+    unsafe(using krt.mem;) {
+        int64 count = ((int64*)state)[0];
+        int64* values = (int64*)((int64*)state)[1];
+        int64 index = 0;
+        while (index < count) {
+            result = KrtDriverAppend(result, KrtDriverCopyString(values[index], KrtDriverStringLength(values[index])));
+            index++;
+        }
+    }
     return result;
 }
 
 // Process handles are opaque: Linux PIDs and Windows HANDLEs share this API.
-int64 KrtDriverProcessStart(int64 executable,KrtDriverPath arguments,int64 log_path){
-    int64 count=1;KrtDriverPath item=arguments;while(item!=null){count++;item=item.next;}
-    int64 vector=KrtDriverAlloc((count+1)*8);if(vector==0){return -12;}
-    unsafe(using krt.mem;){int64* values=(int64*)vector;values[0]=executable;int64 index=1;item=arguments;while(item!=null){values[index]=item.value;index++;item=item.next;}values[index]=0;}
-    return __KrtHostProcessStart(executable,vector,log_path,true);
+int64 KrtDriverProcessStart(int64 executable, KrtDriverPath arguments, int64 log_path) {
+    int64 count = 1;
+    KrtDriverPath item = arguments;
+    while (item != null) {
+        count++;
+        item = item.next;
+    }
+    int64 vector = KrtDriverAlloc((count + 1) * 8);
+    if (vector == 0) {
+        return -12;
+    }
+    unsafe(using krt.mem;) {
+        int64* values = (int64*)vector;
+        values[0] = executable;
+        int64 index = 1;
+        item = arguments;
+        while (item != null) {
+            values[index] = item.value;
+            index++;
+            item = item.next;
+        }
+        values[index] = 0;
+    }
+    return __KrtHostProcessStart(executable, vector, log_path, true);
 }
 
-int32 KrtDriverProcessPoll(int64 process,ref int32 status){return __KrtHostProcessWait(process,false,ref status);}
+int32 KrtDriverProcessPoll(int64 process, ref int32 status) {
+    return __KrtHostProcessWait(process, false, ref status);
+}
 
-int32 KrtDriverProcessWait(int64 process,ref int32 status){return __KrtHostProcessWait(process,true,ref status);}
+int32 KrtDriverProcessWait(int64 process, ref int32 status) {
+    return __KrtHostProcessWait(process, true, ref status);
+}
 
-void KrtDriverProcessClose(int64 process){__KrtHostProcessClose(process);}
+void KrtDriverProcessClose(int64 process) {
+    __KrtHostProcessClose(process);
+}
