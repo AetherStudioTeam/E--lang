@@ -36,6 +36,7 @@
 typedef struct {
     char* name;
     int slot;
+    bool wide;
 } Arm64Local;
 
 typedef struct {
@@ -58,6 +59,7 @@ typedef struct {
     Arm64Local locals[ARM64_MAX_LOCALS];
     int local_count;
     int temp_slot_of[KRT_ARM64_MAX_TEMPS];
+    bool temp_wide[KRT_ARM64_MAX_TEMPS];
     int temp_count;
     uint32_t block_offset[ARM64_MAX_BLOCKS];
     Arm64Fixup fixups[ARM64_MAX_FIXUPS];
@@ -208,6 +210,9 @@ static void emit_branch_at(Arm64Context* ctx, uint32_t insn_offset, uint32_t ins
     } else if ((insn & 0x7E000000u) == 0x34000000u || (insn & 0xFF000000u) == 0x54000000u) {
         /* cbz, cbnz, b.cond: keep the register or condition field, replace imm19 */
         word = (insn & 0xFF00001Fu) | ((uint32_t)((delta >> 2) & 0x7FFFFu) << 5);
+    } else if ((insn & 0x7E000000u) == 0x36000000u) {
+        /* tbz, tbnz: keep the register and tested bit, replace imm14 */
+        word = (insn & ~(0x3FFFu << 5)) | ((uint32_t)((delta >> 2) & 0x3FFFu) << 5);
     }
     kro_patch_code(ctx->writer, insn_offset, &word, 4);
 }
@@ -346,12 +351,16 @@ static int local_slot(Arm64Context* ctx, const char* name, bool wide) {
     if (!name) {
         return -1;
     }
-    if (kro_find_symbol(ctx->writer, name) >= 0) {
+    if (KrtIrModuleFindGlobal(ctx->module, name)) {
         return -1;
     }
     for (int i = 0; i < ctx->local_count; i++) {
         if (ctx->locals[i].name && strcmp(ctx->locals[i].name, name) == 0) {
-            return ctx->locals[i].slot;
+            Arm64Local* local = &ctx->locals[i];
+            if (local->slot < 0) {
+                local->slot = alloc_slot_for_bytes(ctx, (local->wide || wide) ? 16 : 8);
+            }
+            return local->slot;
         }
     }
     if (ctx->local_count >= ARM64_MAX_LOCALS) {
@@ -359,6 +368,7 @@ static int local_slot(Arm64Context* ctx, const char* name, bool wide) {
     }
     Arm64Local* local = &ctx->locals[ctx->local_count++];
     local->name = (char*)name;
+    local->wide = wide;
     local->slot = alloc_slot_for_bytes(ctx, wide ? 16 : 8);
     return local->slot;
 }
@@ -368,7 +378,8 @@ static int temp_slot(Arm64Context* ctx, int index, bool wide) {
         return -1;
     }
     if (ctx->temp_slot_of[index] < 0) {
-        ctx->temp_slot_of[index] = alloc_slot_for_bytes(ctx, wide ? 16 : 8);
+        bool wide_slot = wide || ctx->temp_wide[index];
+        ctx->temp_slot_of[index] = alloc_slot_for_bytes(ctx, wide_slot ? 16 : 8);
         ctx->temp_count++;
     }
     return ctx->temp_slot_of[index];
@@ -390,12 +401,58 @@ static int value_slot(Arm64Context* ctx, KrtIRValue* value) {
     }
 }
 
+static void note_local_width(Arm64Context* ctx, const char* name, bool wide) {
+    if (!name || KrtIrModuleFindGlobal(ctx->module, name)) {
+        return;
+    }
+    for (int i = 0; i < ctx->local_count; i++) {
+        if (ctx->locals[i].name && strcmp(ctx->locals[i].name, name) == 0) {
+            ctx->locals[i].wide = ctx->locals[i].wide || wide;
+            return;
+        }
+    }
+    if (ctx->local_count >= ARM64_MAX_LOCALS) {
+        return;
+    }
+    Arm64Local* local = &ctx->locals[ctx->local_count++];
+    local->name = (char*)name;
+    local->slot = -1;
+    local->wide = wide;
+}
+
+static void note_value_width(Arm64Context* ctx, KrtIRValue* value, bool force_wide) {
+    if (!value) {
+        return;
+    }
+    bool wide = force_wide || value_is_wide(value);
+    if (value->type == KRT_IR_VALUE_TEMP) {
+        if (value->data.index >= 0 && value->data.index < KRT_ARM64_MAX_TEMPS && wide) {
+            ctx->temp_wide[value->data.index] = true;
+        }
+    } else if (value->type == KRT_IR_VALUE_VAR) {
+        note_local_width(ctx, value->data.name, wide);
+    }
+}
+
 static void plan_frame(Arm64Context* ctx, KrtIRFunction* func) {
     ctx->slot_count = 0;
     ctx->local_count = 0;
     ctx->temp_count = 0;
     for (int i = 0; i < KRT_ARM64_MAX_TEMPS; i++) {
         ctx->temp_slot_of[i] = -1;
+        ctx->temp_wide[i] = false;
+    }
+    /* Collect the widest access per temp index and local name before assigning slots. */
+    for (KrtIRBasicBlock* block = func->entry_block; block; block = block->next) {
+        for (KrtIRInst* inst = block->first_inst; inst; inst = inst->next) {
+            for (int i = 0; i < inst->operand_count; i++) {
+                bool wide_operand = (inst->opcode == KRT_IR_STOREPTR || inst->opcode == KRT_IR_ARRAY_STORE) && i == 2 &&
+                                    instruction_value_size(inst, 3, 8) == 16;
+                note_value_width(ctx, &inst->operands[i], wide_operand);
+            }
+            bool wide_result = inst->opcode == KRT_IR_LOADPTR && instruction_value_size(inst, 2, 8) == 16;
+            note_value_width(ctx, &inst->result, wide_result);
+        }
     }
     ctx->slot_count = argument_slot(ctx, func->param_count);
     for (KrtIRBasicBlock* block = func->entry_block; block; block = block->next) {
@@ -403,12 +460,7 @@ static void plan_frame(Arm64Context* ctx, KrtIRFunction* func) {
             for (int i = 0; i < inst->operand_count; i++) {
                 value_slot(ctx, &inst->operands[i]);
             }
-            if (inst->opcode == KRT_IR_LOADPTR && instruction_value_size(inst, 2, 8) == 16 &&
-                inst->result.type == KRT_IR_VALUE_TEMP) {
-                temp_slot(ctx, inst->result.data.index, true);
-            } else {
-                value_slot(ctx, &inst->result);
-            }
+            value_slot(ctx, &inst->result);
         }
     }
     ctx->frame_slots = ctx->slot_count;
@@ -1005,6 +1057,16 @@ static void emit_wide_division(Arm64Context* ctx, bool is_unsigned, bool remaind
     }
 }
 
+/* Low 128 bits of a pair product. The destination may alias either source. */
+static void emit_wide_mul(Arm64Context* ctx, int dlo, int dhi, int alo, int ahi, int blo, int bhi, int tlo, int thi) {
+    emit_binary_reg(ctx, 0x9B007C00u, tlo, alo, bhi); /* mul tlo, alo, bhi */
+    emit_binary_reg(ctx, 0x9BC07C00u, thi, alo, blo); /* umulh thi, alo, blo */
+    emit_binary_reg(ctx, 0x9B007C00u, dhi, ahi, blo); /* mul dhi, ahi, blo */
+    emit_binary_reg(ctx, 0x8B000000u, dhi, dhi, tlo); /* add dhi, dhi, tlo */
+    emit_binary_reg(ctx, 0x8B000000u, dhi, dhi, thi); /* add dhi, dhi, thi */
+    emit_binary_reg(ctx, 0x9B007C00u, dlo, alo, blo); /* mul dlo, alo, blo */
+}
+
 static void emit_integer_binary(Arm64Context* ctx, KrtIRInst* inst) {
     KrtTokenType type = inst->result.value_type;
     bool wide = value_is_wide(&inst->result);
@@ -1348,21 +1410,59 @@ static void emit_function_body(Arm64Context* ctx, KrtIRFunction* func) {
                 if (inst->operand_count < 2) {
                     break;
                 }
-                bool is64 = value_is_64(&inst->operands[0]);
-                emit_load_value(ctx, &inst->operands[0], 0); /* base */
-                emit_load_value(ctx, &inst->operands[1], 1); /* exponent */
-                emit_load_imm(ctx, 2, 1, is64);              /* accumulator */
+                KrtTokenType type = inst->result.value_type;
+                bool wide = value_is_wide(&inst->result);
+                bool is64 = value_is_64(&inst->result);
+                bool signed_exp = !KrtTokenIsUnsigned(inst->operands[1].value_type);
+                uint32_t mul_base = is64 ? 0x9B007C00u : 0x1B007C00u;
+                emit_load_as(ctx, &inst->operands[0], 0, type); /* base: x0 (x0:x1) */
+                emit_load_pair(ctx, &inst->operands[1], 2);     /* exponent: x2:x3 */
+                emit_load_imm(ctx, 4, 1, true);                 /* accumulator */
+                if (wide) {
+                    emit_load_imm(ctx, 5, 0, true);
+                }
+                uint32_t lt_offset = 0;
+                if (signed_exp) {
+                    emit_word(ctx, 0xF100007Fu); /* cmp x3, #0 */
+                    lt_offset = kro_get_code_offset(ctx->writer);
+                    emit_word(ctx, 0x5400000Bu); /* b.lt done: exponent <= 0 yields 1 */
+                }
+                emit_word(ctx, 0xAA030049u); /* orr x9, x2, x3 */
+                uint32_t zero_offset = kro_get_code_offset(ctx->writer);
+                emit_word(ctx, 0xB4000009u); /* cbz x9, done */
                 uint32_t loop_start = kro_get_code_offset(ctx->writer);
-                uint32_t cbz_offset = kro_get_code_offset(ctx->writer);
-                emit_word(ctx, (is64 ? 0xB4000000u : 0x34000000u) | 1u);             /* cbz x1, done */
-                emit_word(ctx, (is64 ? 0x9B007C00u : 0x1B007C00u) | (2u << 5) | 2u); /* x2 *= x0 */
-                emit_word(ctx, (is64 ? 0xD1000000u : 0x51000000u) | (1u << 10) | (1u << 5) | 1u);
-                uint32_t b_offset = kro_get_code_offset(ctx->writer);
+                uint32_t tbz_offset = kro_get_code_offset(ctx->writer);
+                emit_word(ctx, 0x36000002u); /* tbz x2, #0, skip */
+                if (wide) {
+                    emit_wide_mul(ctx, 4, 5, 4, 5, 0, 1, 6, 7); /* acc *= base */
+                } else {
+                    emit_binary_reg(ctx, mul_base, 4, 4, 0); /* mul x4, x4, x0 */
+                }
+                uint32_t skip_offset = kro_get_code_offset(ctx->writer);
+                emit_word(ctx, 0x93C30443u); /* extr x3, x2, x3, #1 */
+                emit_word(ctx, 0xD341FC42u); /* lsr x2, x2, #1 */
+                emit_word(ctx, 0xAA030049u); /* orr x9, x2, x3 */
+                uint32_t loop_zero_offset = kro_get_code_offset(ctx->writer);
+                emit_word(ctx, 0xB4000009u); /* cbz x9, done */
+                if (wide) {
+                    emit_wide_mul(ctx, 0, 1, 0, 1, 0, 1, 6, 7); /* base *= base */
+                } else {
+                    emit_binary_reg(ctx, mul_base, 0, 0, 0); /* mul x0, x0, x0 */
+                }
+                uint32_t back_offset = kro_get_code_offset(ctx->writer);
                 emit_word(ctx, 0x14000000u); /* b loop_start */
                 uint32_t done_offset = kro_get_code_offset(ctx->writer);
-                emit_branch_at(ctx, cbz_offset, (is64 ? 0xB4000000u : 0x34000000u) | 1u, done_offset);
-                emit_branch_at(ctx, b_offset, 0x14000000u, loop_start);
-                emit_word(ctx, 0xAA0003E0u | (2u << 16)); /* mov x0, x2 */
+                if (signed_exp) {
+                    emit_branch_at(ctx, lt_offset, 0x5400000Bu, done_offset);
+                }
+                emit_branch_at(ctx, zero_offset, 0xB4000009u, done_offset);
+                emit_branch_at(ctx, tbz_offset, 0x36000002u, skip_offset);
+                emit_branch_at(ctx, loop_zero_offset, 0xB4000009u, done_offset);
+                emit_branch_at(ctx, back_offset, 0x14000000u, loop_start);
+                emit_word(ctx, 0xAA0403E0u); /* mov x0, x4 */
+                if (wide) {
+                    emit_word(ctx, 0xAA0503E1u); /* mov x1, x5 */
+                }
                 emit_store_result(ctx, inst, 0);
                 break;
             }
@@ -1671,11 +1771,19 @@ bool KrtArm64Generate(FILE* output_file, const char* output_filename, KrtIRModul
             ctx.funcs[ctx.func_count].offset = actual;
             ctx.func_count++;
         }
-        if (strcmp(func->name, "main") == 0 || strcmp(func->name, "_KrtMainEntry") == 0) {
-            ctx.entry_func_offset = actual;
-            ctx.has_entry_func = true;
-        }
         emit_function(&ctx, func);
+    }
+
+    {
+        static const char* const entry_names[] = {"_KrtMainEntry", "main", "_ZN4MainEv"};
+        for (size_t i = 0; i < sizeof(entry_names) / sizeof(entry_names[0]); i++) {
+            uint32_t offset = find_func_offset(&ctx, entry_names[i]);
+            if (offset != 0xFFFFFFFFu) {
+                ctx.entry_func_offset = offset;
+                ctx.has_entry_func = true;
+                break;
+            }
+        }
     }
 
     if (ctx.has_entry_func) {
@@ -1686,6 +1794,8 @@ bool KrtArm64Generate(FILE* output_file, const char* output_filename, KrtIRModul
         kro_add_symbol(ctx.writer, "_start", KRO_SYM_FUNC, KRO_BIND_GLOBAL, KRO_SEC_TEXT, start_offset);
         kro_set_entry_point(ctx.writer, start_offset);
 
+        emit_word(&ctx, 0xF94003E0u); /* ldr x0, [sp]: argc */
+        emit_word(&ctx, 0x910023E1u); /* add x1, sp, #8: argv */
         uint32_t bl_pc = kro_get_code_offset(ctx.writer);
         int64_t distance = (int64_t)ctx.entry_func_offset - (int64_t)bl_pc;
         emit_word(&ctx, 0x94000000u | ((uint32_t)((distance >> 2) & 0x03FFFFFFu)));
