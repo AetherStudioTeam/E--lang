@@ -228,13 +228,13 @@ void KrtGetMemoryStats(size_t* current_usage, size_t* peak_usage, size_t* total_
 #define KRT_CALLOC_LEAK(count, size) KrtCallocLeakDetected(count, size, __FILE__, __LINE__)
 #define KRT_REALLOC_LEAK(ptr, size) KrtReallocLeakDetected(ptr, size, __FILE__, __LINE__)
 #define KRT_STRDUP_LEAK(str) KrtStrdupLeakDetected(str, __FILE__, __LINE__)
-#define KrtFree_LEAK(ptr) KrtFreeLeakDetected(ptr, __FILE__, __LINE__)
+#define KRT_FREE_LEAK(ptr) KrtFreeLeakDetected(ptr, __FILE__, __LINE__)
 #else
 #define KRT_MALLOC_LEAK(size) KRT_MALLOC(size)
 #define KRT_CALLOC_LEAK(count, size) KRT_CALLOC(count, size)
 #define KRT_REALLOC_LEAK(ptr, size) KRT_REALLOC(ptr, size)
 #define KRT_STRDUP_LEAK(str) KRT_STRDUP(str)
-#define KrtFree_LEAK(ptr) KRT_FREE(ptr)
+#define KRT_FREE_LEAK(ptr) KRT_FREE(ptr)
 #endif
 
 void* KrtMallocLeakDetected(size_t size, const char* file, int line);

@@ -345,7 +345,7 @@ static void* worker(void* argument) {
     for (int i = 0; i < 500; i++) {
         void* ptr = KRT_MALLOC_LEAK(16);
         assert(ptr);
-        KrtFree_LEAK(ptr);
+        KRT_FREE_LEAK(ptr);
     }
     return NULL;
 }

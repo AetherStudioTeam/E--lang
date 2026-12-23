@@ -73,7 +73,7 @@ static bool grow_index(void) {
         return false;
     }
     size_t capacity = old_capacity ? old_capacity * 2 : 1024;
-    MemoryBlock** buckets = __builtin_calloc(capacity, sizeof(*buckets));
+    MemoryBlock** buckets = calloc(capacity, sizeof(*buckets));
     if (!buckets) {
         return false;
     }
@@ -82,7 +82,7 @@ static bool grow_index(void) {
         block->hash_next = buckets[index];
         buckets[index] = block;
     }
-    __builtin_free(g_memory_safety->buckets);
+    free(g_memory_safety->buckets);
     g_memory_safety->buckets = buckets;
     g_memory_safety->bucket_count = capacity;
     return true;
@@ -144,11 +144,11 @@ void KrtMemorySafetyCleanup(void) {
     MemoryBlock* current = g_memory_safety->blocks;
     while (current) {
         MemoryBlock* next = current->next;
-        __builtin_free(current->actual_ptr);
-        __builtin_free(current);
+        free(current->actual_ptr);
+        free(current);
         current = next;
     }
-    __builtin_free(g_memory_safety->buckets);
+    free(g_memory_safety->buckets);
     g_memory_safety->buckets = NULL;
     g_memory_safety->bucket_count = 0;
     g_memory_safety->blocks = NULL;
@@ -190,15 +190,15 @@ static void* safe_malloc_locked(size_t size, const char* file, int line, int* fa
         actual_size += KRT_CANARY_PREFIX + sizeof(uint32_t);
     }
 
-    void* actual_ptr = __builtin_malloc(actual_size);
+    void* actual_ptr = malloc(actual_size);
     if (!actual_ptr) {
         *failure = KRT_ALLOC_FAILED;
         return NULL;
     }
 
-    MemoryBlock* block = __builtin_malloc(sizeof(MemoryBlock));
+    MemoryBlock* block = malloc(sizeof(MemoryBlock));
     if (!block) {
-        __builtin_free(actual_ptr);
+        free(actual_ptr);
         *failure = KRT_ALLOC_FAILED_METADATA;
         return NULL;
     }
@@ -232,8 +232,8 @@ static void* safe_malloc_locked(size_t size, const char* file, int line, int* fa
     }
 
     if (!add_memory_block_locked(block)) {
-        __builtin_free(actual_ptr);
-        __builtin_free(block);
+        free(actual_ptr);
+        free(block);
         *failure = KRT_ALLOC_FAILED_TRACK;
         return NULL;
     }
@@ -304,8 +304,8 @@ void* KrtSafeRealloc(void* old_ptr, size_t new_size, const char* file, int line)
         KrtMemoryPoison(old_ptr, old_block->user_size);
     }
     remove_memory_block(old_block);
-    __builtin_free(old_block->actual_ptr);
-    __builtin_free(old_block);
+    free(old_block->actual_ptr);
+    free(old_block);
     memory_unlock();
 
     if (!canary_ok) {
@@ -344,8 +344,8 @@ void KrtSafeFree(void* ptr, const char* file, int line) {
         KrtMemoryPoison(ptr, block->user_size);
     }
     remove_memory_block(block);
-    __builtin_free(block->actual_ptr);
-    __builtin_free(block);
+    free(block->actual_ptr);
+    free(block);
     memory_unlock();
 
     if (!canary_ok) {

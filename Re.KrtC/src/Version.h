@@ -1,5 +1,5 @@
-#ifndef VERSION_H
-#define VERSION_H
+#ifndef KRT_VERSION_H
+#define KRT_VERSION_H
 
 #include "Core/Utils/KrtCommon.h"
 

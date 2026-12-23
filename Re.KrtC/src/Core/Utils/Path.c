@@ -311,15 +311,9 @@ int KrtEnsureDirectoryRecursive(const char* path) {
                 temp_len++;
             }
             if (temp_len > 0 && !KrtPathExists(temp)) {
-#ifdef _WIN32
                 if (mkdir(temp) != 0 && errno != EEXIST) {
                     return -1;
                 }
-#else
-                if (mkdir(temp, 0755) != 0 && errno != EEXIST) {
-                    return -1;
-                }
-#endif
             }
             *slash = saved_separator;
             p = slash + 1;
@@ -330,11 +324,7 @@ int KrtEnsureDirectoryRecursive(const char* path) {
             temp_len++;
         }
         if (temp_len > 0 && !KrtPathExists(temp)) {
-#ifdef _WIN32
             return mkdir(temp) == 0 || errno == EEXIST ? 0 : -1;
-#else
-            return mkdir(temp, 0755) == 0 || errno == EEXIST ? 0 : -1;
-#endif
         }
         return 0;
     }

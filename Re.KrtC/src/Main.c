@@ -813,8 +813,8 @@ static int compile_multiple_files(const char** input_files, int input_count, con
     } else {
         ok = link_objects(config, platform, &inputs, input_files, input_count, output_file);
         if (ok) {
-            fprintf(stderr, "BUILD SUCCESSFUL: %s -> %s (%d files compiled, %d linked)\n", input_files[0], output_file,
-                    success_count, inputs.count);
+            KrtPrintf("BUILD SUCCESSFUL: %s -> %s (%d files compiled, %d linked)\n", input_files[0], output_file,
+                      success_count, inputs.count);
         } else {
             KrtError("Linking failed");
         }
@@ -1225,6 +1225,10 @@ static int build_project(const char* project_file, const char* output_path, int 
     KrtPlatformPathJoin(platform, bin_dir, sizeof(bin_dir), project_root, bin_subdir);
     if (KrtEnsureDirectoryRecursive(bin_dir) != 0) {
         KrtError("无法创建项目输出目录: %s", bin_dir);
+        for (int i = 0; i < project->source_count; i++) {
+            free((void*)source_paths[i]);
+        }
+        free(source_paths);
         KrtProjectKrtDestroy(project);
         KrtPlatformDestroy(platform);
         return 1;

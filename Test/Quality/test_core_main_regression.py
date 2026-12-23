@@ -272,7 +272,7 @@ int main(void) {
     KRT_GET_MEMORY_STATS(&current, &peak, &allocations, &leaks);
     assert(current == 150 && peak == 150 && allocations == 2 && leaks == 2);
 
-    KrtFree_LEAK(a);
+    KRT_FREE_LEAK(a);
     KRT_GET_MEMORY_STATS(&current, &peak, &allocations, &leaks);
     assert(current == 50 && peak == 150 && allocations == 2 && leaks == 1);
 
