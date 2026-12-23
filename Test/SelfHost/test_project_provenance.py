@@ -51,7 +51,7 @@ class ProjectProvenanceTests(NativeCompilerFixture):
         source = folder / "Main.krt"
         lines = ["int32 main(){", "    // 原始函数体仍用于诊断", "    int32 original=17;",
                  "    int32 result=original+25;", "    return result + missing_name;", "}"]
-        source.write_text("\n".join(lines) + "\n")
+        source.write_text("\n".join(lines) + "\n", encoding="utf-8")
         output = folder / "invalid.kro"
         result = self.run_process([str(COMPILER), "--linker", str(LINKER), "--compile-worker", "-c",
                                    "--project-context", str(context), "--project-authority", str(config),

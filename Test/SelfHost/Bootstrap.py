@@ -288,13 +288,13 @@ class Bootstrap:
         self.sources = compiler_sources()
         self.source = seed_source_bundle(self.sources)
         self.report["source_sha256"] = hashlib.sha256(self.source.encode()).hexdigest()
-        self.report["source_files"] = [str(path.relative_to(ROOT)) for path in self.sources]
-        self.report["source_file_sha256"] = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+        self.report["source_files"] = [path.relative_to(ROOT).as_posix() for path in self.sources]
+        self.report["source_file_sha256"] = {path.relative_to(ROOT).as_posix(): file_sha256(path)
                                             for path in (*self.sources, *seed_support())}
         self.report["seed_compiler"] = str(KRTC)
-        self.report["seed_sha256"] = hashlib.sha256(KRTC.read_bytes()).hexdigest()
+        self.report["seed_sha256"] = file_sha256(KRTC)
         self.report["linker"] = str(ARKLINK)
-        self.report["linker_sha256"] = hashlib.sha256(ARKLINK.read_bytes()).hexdigest()
+        self.report["linker_sha256"] = file_sha256(ARKLINK)
         (self.work / "Compiler.krt").write_text(self.source)
         (self.work / "empty-path").mkdir(exist_ok=True)
 
@@ -314,7 +314,7 @@ class Bootstrap:
         return build
 
     def source_hashes(self):
-        return {str(path.relative_to(ROOT)): file_sha256(path)
+        return {path.relative_to(ROOT).as_posix(): file_sha256(path)
                 for path in (*compiler_sources(), *seed_support())}
 
     def record_artifacts(self, *paths):
@@ -338,8 +338,10 @@ class Bootstrap:
         inputs = {}
         for directory in (ROOT / "Test/SelfHost", ROOT / "libs", ROOT / "examples"):
             for path in sorted(directory.rglob("*")):
-                if path.is_file() and path.suffix in (".py", ".krt", ".kproj", ".json", ".hex", ".txt"):
-                    inputs[str(path.relative_to(ROOT))] = file_sha256(path)
+                if path.is_file() and path.suffix in (".py", ".krt", ".kproj", ".json", ".hex", ".txt", ".c", ".h"):
+                    inputs[path.relative_to(ROOT).as_posix()] = file_sha256(path)
+        for path in (ROOT / "SelfHost/RunNativeCompiler", ROOT / "SelfHost/Runtime/Embed.py"):
+            inputs[path.relative_to(ROOT).as_posix()] = file_sha256(path)
         return {
             "source_file_sha256": self.source_hashes(),
             "seed_sha256": file_sha256(KRTC), "linker_sha256": file_sha256(ARKLINK),
@@ -351,7 +353,7 @@ class Bootstrap:
     def validate_saved_stages(self):
         """Require the original source/tool identity and every prior successful gate."""
         report = self.report
-        files = [str(path.relative_to(ROOT)) for path in self.sources]
+        files = [path.relative_to(ROOT).as_posix() for path in self.sources]
         if report.get("source_files") != files or report.get("source_file_sha256") != self.source_hashes():
             raise RuntimeError("Compiler source files differ from the saved bootstrap")
         source_hash = hashlib.sha256(self.source.encode()).hexdigest()
@@ -516,7 +518,7 @@ class Bootstrap:
             if heap:
                 env["KAIROTE_HEAP_FILE"] = str(Path(heap) / "slabs")
             result = subprocess.run(list(map(str, argv)), cwd=cwd, env=env,
-                                    capture_output=True, text=True, timeout=timeout)
+                                    capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
         record = {"argv": list(map(str, argv)), "cwd": str(cwd), "isolated_path": isolated,
                   "returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
         if file_backed:
@@ -594,7 +596,7 @@ class Bootstrap:
                 parts.pop()
             if path is None:
                 continue
-            relative = str(path.relative_to(ROOT))
+            relative = path.relative_to(ROOT).as_posix()
             if relative in paths:
                 continue
             paths.add(relative)
@@ -662,7 +664,7 @@ class Bootstrap:
             started = time.perf_counter()
             try:
                 result = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True,
-                                        text=True, timeout=900)
+                                        encoding="utf-8", errors="replace", timeout=900)
             except subprocess.TimeoutExpired as error:
                 elapsed = time.perf_counter() - started
                 stdout = error.stdout.decode(errors="replace") if isinstance(error.stdout, bytes) else (error.stdout or "")
@@ -793,7 +795,7 @@ def main():
             build.resume_native_driver()
         else:
             build.verify(args.probes_only)
-    except (RuntimeError, subprocess.TimeoutExpired) as error:
+    except (RuntimeError, subprocess.TimeoutExpired, OSError) as error:
         if build is not None:
             build.report["complete"] = False
             build.report["failure"] = str(error)

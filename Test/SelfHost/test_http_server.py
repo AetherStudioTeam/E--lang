@@ -16,6 +16,16 @@ LINKER = Path(os.environ.get('ARKLINK', ROOT / 'build/ArkLink/ArkLink')).resolve
 SERVER = ROOT / 'examples/http-server/Server.krt'
 
 
+def stop_process(process):
+    if process.poll() is None:
+        process.terminate()
+    try:
+        return process.communicate(timeout=3)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        return process.communicate(timeout=3)
+
+
 @unittest.skipUnless(COMPILER.is_file() and LINKER.is_file(), 'build the native compiler and ArkLink first')
 class HttpServerTests(unittest.TestCase):
     def setUp(self):
@@ -41,16 +51,7 @@ class HttpServerTests(unittest.TestCase):
     def start(self, executable):
         process = subprocess.Popen([str(executable)], cwd=self.work, env=self.env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-
-        def cleanup():
-            if process.poll() is None:
-                process.terminate()
-            try:
-                process.communicate(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate(timeout=3)
-        self.addCleanup(cleanup)
+        self.addCleanup(stop_process, process)
 
         deadline = time.monotonic() + 10
         output = b''
@@ -65,9 +66,7 @@ class HttpServerTests(unittest.TestCase):
                 break
         match = re.fullmatch(rb'PORT=(\d+)\n', output)
         if not match:
-            if process.poll() is None:
-                process.terminate()
-            stdout, stderr = process.communicate(timeout=3)
+            stdout, stderr = stop_process(process)
             self.fail(f'server failed to bind port 0: status={process.returncode}, output={output + stdout!r}, error={stderr!r}')
         port = int(match.group(1))
         self.assertGreater(port, 0)

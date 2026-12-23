@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, default=ROOT / "build" / "wine",
                         help="temporary C: drive and build directory")
+    parser.add_argument("--timeout", type=int, default=3600,
+                        help="seconds before the test process group is terminated")
     parser.add_argument("tests", nargs="*", help="optional fully qualified unittest names")
     args = parser.parse_args()
     env = os.environ.copy()
@@ -69,11 +72,24 @@ def main():
                    "bash", "-eu", "-c", start, "wine-tests",
                    sys.executable, "-m", "unittest", "-v", *(args.tests or SUITES)]
         try:
-            return subprocess.run(command, cwd=ROOT, env=env).returncode
+            process = subprocess.Popen(command, cwd=ROOT, env=env, start_new_session=True)
+            try:
+                return process.wait(timeout=args.timeout)
+            except subprocess.TimeoutExpired:
+                print(f"wine tests timed out after {args.timeout}s", file=sys.stderr)
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+                return 124
         finally:
             # This freshly created prefix never belongs to an interactive session.
-            subprocess.run(["wineserver", "-k"], env=env, timeout=30, check=False)
-            subprocess.run(["wineserver", "-w"], env=env, timeout=30, check=False)
+            for cleanup in (["wineserver", "-k"], ["wineserver", "-w"]):
+                try:
+                    subprocess.run(cleanup, env=env, timeout=30, check=False)
+                except subprocess.TimeoutExpired:
+                    pass
 
 
 if __name__ == "__main__":

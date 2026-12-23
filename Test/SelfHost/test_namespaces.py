@@ -45,8 +45,8 @@ class NamespaceTests(unittest.TestCase):
                 return
             self.assertEqual(result.returncode, 0, result.stderr)
             executable = work / 'program'
-            result = subprocess.run([str(LINKER), 'stage1-probe.kro', '--target', 'elf', '-o', str(executable)], cwd=work, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([str(LINKER), 'stage1-probe.kro', '--target', 'elf', '-o', str(executable)], cwd=work, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             executable.chmod(0o755)
             self.assertEqual(subprocess.run([str(executable)], timeout=5).returncode, expected)
 
