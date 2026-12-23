@@ -99,12 +99,12 @@ def prepare(args):
         report["source_sha256"][str(path.relative_to(ROOT))] = digest(path)
     for name, extra in variants.items():
         assembly, obj = artifacts / (name + ".s"), artifacts / (name + ".o")
-        build([gcc, *flags, *extra, "-DFIB_NAME=Fib", "-S", "-masm=intel", "-fverbose-asm", source, "-o", assembly])
+        build([gcc, *flags, *extra, "-DKRT_FIB_NAME=Fib", "-S", "-masm=intel", "-fverbose-asm", source, "-o", assembly])
         build([gcc, "-c", assembly, "-o", obj])
         for n in (35, 40):
             stem = artifacts / f"{name}{n}"
             binary = stem.with_suffix(".elf")
-            build([gcc, *flags, "-no-pie", f"-DFIB_INPUT={n}", driver, obj, "-o", binary])
+            build([gcc, *flags, "-no-pie", f"-DKRT_FIB_INPUT={n}", driver, obj, "-o", binary])
             report["machine_code"][name + str(n)] = NATIVE.save_disassembly(binary, "Fib", stem)
             report["binaries"][name + str(n)] = str(binary.relative_to(ROOT))
         for n, expected in ((-100, -100), (0, 0), (1, 1), (2, 1), (10, 55)):

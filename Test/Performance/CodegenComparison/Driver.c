@@ -5,8 +5,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#ifndef FIB_INPUT
-#define FIB_INPUT 35
+#ifndef KRT_FIB_INPUT
+#define KRT_FIB_INPUT 35
 #endif
 
 int32_t Fib(int32_t n);
@@ -20,7 +20,7 @@ static int64_t now(void) {
 }
 
 int main(int argc, char** argv) {
-    int32_t n = FIB_INPUT;
+    int32_t n = KRT_FIB_INPUT;
     if (argc > 2) {
         return 2;
     }

@@ -11,7 +11,7 @@ int main(void) {
     if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &start) != 0) {
         return 90;
     }
-    uint64_t result = Kernel(BENCH_A, BENCH_B);
+    uint64_t result = Kernel(KRT_BENCH_A, KRT_BENCH_B);
     if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &end) != 0) {
         return 90;
     }
@@ -20,5 +20,5 @@ int main(void) {
     if (syscall(SYS_write, 2, report, sizeof(report)) != sizeof(report)) {
         return 91;
     }
-    return result == EXPECTED ? 0 : 1;
+    return result == KRT_EXPECTED ? 0 : 1;
 }

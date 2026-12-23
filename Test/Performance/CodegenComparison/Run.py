@@ -189,7 +189,7 @@ def main():
 
     for name, extra in variants.items():
         assembly, obj = artifacts / (name + ".s"), artifacts / (name + ".o")
-        build([gcc, *flags, *extra, "-DFIB_NAME=Fib", "-S", "-masm=intel", "-fverbose-asm", source, "-o", assembly])
+        build([gcc, *flags, *extra, "-DKRT_FIB_NAME=Fib", "-S", "-masm=intel", "-fverbose-asm", source, "-o", assembly])
         build([gcc, "-c", assembly, "-o", obj])
     report = {"date_utc": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(),
               "cpu_model": next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
@@ -215,7 +215,7 @@ def main():
         binaries[("Krt", n)] = binary
         for name in variants:
             binary = artifacts / f"{name}{n}.elf"
-            build([gcc, *flags, "-no-pie", f"-DFIB_INPUT={n}", HERE / "Driver.c", artifacts / (name + ".o"), "-o", binary])
+            build([gcc, *flags, "-no-pie", f"-DKRT_FIB_INPUT={n}", HERE / "Driver.c", artifacts / (name + ".o"), "-o", binary])
             details = save_disassembly(binary, "Fib", artifacts / f"{name}{n}")
             report["machine_code"][f"{name}{n}"] = details
             binaries[(name, n)] = binary
@@ -240,7 +240,7 @@ def main():
         build([gcc, "-c", assembly, "-o", obj])
         for n in (35, 40):
             binary = artifacts / f"{name}{n}.elf"
-            build([gcc, *flags, "-no-pie", f"-DFIB_INPUT={n}", HERE / "Driver.c", obj, "-o", binary])
+            build([gcc, *flags, "-no-pie", f"-DKRT_FIB_INPUT={n}", HERE / "Driver.c", obj, "-o", binary])
             details = save_disassembly(binary, "Fib", artifacts / f"{name}{n}")
             if details["recursive_call_sites"] != 2:
                 raise RuntimeError("Diagnostic changed recursive call count")

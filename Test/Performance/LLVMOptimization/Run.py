@@ -192,7 +192,7 @@ int32 main() {{
         build([gcc,*flags,"-S","-masm=intel","-fverbose-asm",c,"-o",assembly])
         build([gcc,"-c",assembly,"-o",obj])
         binary = artifacts/(name+"Gcc.elf")
-        build([gcc,*flags,"-no-pie",f"-DBENCH_A={a}ULL",f"-DBENCH_B={b}ULL",f"-DEXPECTED={expected}ULL",
+        build([gcc,*flags,"-no-pie",f"-DKRT_BENCH_A={a}ULL",f"-DKRT_BENCH_B={b}ULL",f"-DKRT_EXPECTED={expected}ULL",
                HERE/"Driver.c",obj,"-o",binary])
         binary.with_suffix(".asm").write_text(checked(["objdump","-d","-w","-Mintel",binary]))
         report["workloads"][name]["binaries"]["Gcc"] = str(binary.relative_to(ROOT))
