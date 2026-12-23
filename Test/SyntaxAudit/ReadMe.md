@@ -9,9 +9,9 @@ bash Test/SyntaxAudit/run.sh
 python3 Test/SyntaxAudit/test_language_regressions.py
 ```
 
-`run.sh` 覆盖 **78 个用例**，可传入文件名模式筛选，如 `bash Test/SyntaxAudit/run.sh 'C7*.krt'`。脚本在临时目录编译和运行，检查完整输出或指定退出码。未匹配到可执行用例时返回非零且保留已有报告。
+`run.sh` 覆盖 **79 个用例**，可传入文件名模式筛选，如 `bash Test/SyntaxAudit/run.sh 'C7*.krt'`。脚本在临时目录编译和运行，检查完整输出或指定退出码。未匹配到可执行用例时返回非零且保留已有报告。
 
-[test_language_regressions.py](test_language_regressions.py) 包含 **47 个测试方法**。正例运行生成的程序，反例检查具体诊断并确认没有生成可执行文件。
+[test_language_regressions.py](test_language_regressions.py) 包含 **52 个测试方法**。正例运行生成的程序，反例检查具体诊断并确认没有生成可执行文件。
 
 | 特性 | 回归范围 |
 |---|---|
