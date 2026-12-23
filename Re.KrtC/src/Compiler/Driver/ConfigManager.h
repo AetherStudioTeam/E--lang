@@ -47,7 +47,6 @@ KrtConfig* KrtConfigCreate(void);
 void KrtConfigDestroy(KrtConfig* config);
 bool KrtConfigAddImportedFile(KrtConfig* config, const char* file_path);
 
-KrtConfig* KrtConfigParseCommandLine(int argc, char* argv[]);
 int KrtConfigValidate(KrtConfig* config);
 
 KrtPlatformType KrtConfigDetectPlatform(void);

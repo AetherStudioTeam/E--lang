@@ -90,7 +90,6 @@ static void check_kro(const char* filename) {
     kro_write_code(writer, &byte, 1);
     kro_set_code_offset(writer, 257);
     assert(kro_get_code_offset(writer) == 257);
-    assert(kro_write_data_aligned(writer, &byte, 1, 3) == 0);
     assert(kro_get_data_offset(writer) == 33);
 
     assert(kro_reserve_bss(writer, 1, 0));
@@ -157,12 +156,72 @@ static void check_writer_symbols(void) {
     kro_writer_destroy(writer);
 }
 
+static void check_writer_error_recording(const char* filename) {
+    uint8_t byte = 0xcc;
+
+    KROWriter* writer = kro_writer_create(KRO_ARCH_X86_64);
+    assert(writer);
+    assert(kro_write_data_aligned(writer, &byte, 1, 3) == 0);
+    assert(kro_get_data_offset(writer) == 0);
+    assert(!kro_write_file(writer, filename));
+    kro_writer_destroy(writer);
+
+    writer = kro_writer_create(KRO_ARCH_X86_64);
+    assert(writer);
+    assert(kro_write_code_aligned(writer, &byte, 1, 3) == 0);
+    assert(kro_get_code_offset(writer) == 0);
+    assert(!kro_write_file(writer, filename));
+    kro_writer_destroy(writer);
+
+    writer = kro_writer_create(KRO_ARCH_X86_64);
+    assert(writer);
+    assert(kro_write_data_aligned(writer, NULL, 1, 8) == 0);
+    assert(!kro_write_file(writer, filename));
+    kro_writer_destroy(writer);
+
+    writer = kro_writer_create(KRO_ARCH_X86_64);
+    assert(writer);
+    assert(kro_write_code_aligned(writer, &byte, 0, 8) == 0);
+    assert(!kro_write_file(writer, filename));
+    kro_writer_destroy(writer);
+
+    writer = kro_writer_create(KRO_ARCH_X86_64);
+    assert(writer);
+    assert(kro_add_undefined_symbol(writer, "target") == 0);
+    kro_add_reloc(writer, 99, 0, 0, KRO_RELOC_ABS64, 0);
+    assert(!kro_write_file(writer, filename));
+    kro_writer_destroy(writer);
+
+    writer = kro_writer_create(KRO_ARCH_X86_64);
+    assert(writer);
+    assert(kro_add_undefined_symbol(writer, "target") == 0);
+    kro_add_reloc(writer, KRO_SEC_TEXT, 0, 1, KRO_RELOC_ABS64, 0);
+    assert(!kro_write_file(writer, filename));
+    kro_writer_destroy(writer);
+
+    writer = kro_writer_create(KRO_ARCH_X86_64);
+    assert(writer);
+    assert(kro_add_undefined_symbol(writer, "target") == 0);
+    for (int i = 0; i < 20; i++) {
+        kro_add_reloc(writer, KRO_SEC_TEXT, (uint32_t)i, 0, KRO_RELOC_PC32, 0);
+    }
+    assert(kro_write_file(writer, filename));
+    FILE* file = fopen(filename, "rb");
+    assert(file);
+    KROHeader header;
+    assert(fread(&header, sizeof(header), 1, file) == 1);
+    assert(header.text_reloc_count == 20 && header.total_reloc_count == 20);
+    fclose(file);
+    kro_writer_destroy(writer);
+}
+
 int main(int argc, char** argv) {
     assert(argc == 2);
     check_buffer();
     check_imports();
     check_writer_symbols();
     check_kro(argv[1]);
+    check_writer_error_recording(argv[1]);
     puts("buffer reuse, PE import tables and KRO alignment checks passed");
     return 0;
 }

@@ -262,8 +262,7 @@ static bool align_offset(uint32_t value, uint32_t alignment, uint32_t* result) {
 }
 
 bool kro_patch_code(KROWriter* writer, uint32_t offset, const void* data, uint32_t size) {
-    if (!writer || !data || size == 0 || size > writer->text_offset ||
-        offset > writer->text_offset - size) {
+    if (!writer || !data || size == 0 || size > writer->text_offset || offset > writer->text_offset - size) {
         return false;
     }
     memcpy(writer->text + offset, data, size);
@@ -271,9 +270,28 @@ bool kro_patch_code(KROWriter* writer, uint32_t offset, const void* data, uint32
 }
 
 uint32_t kro_write_code_aligned(KROWriter* writer, const void* data, uint32_t size, uint32_t align) {
+    if (!writer) {
+        return 0;
+    }
+    if (!data || !size) {
+        writer->error_count++;
+        KrtError("KRO aligned code write requires data and size");
+        return 0;
+    }
     uint32_t aligned;
-    if (!writer || !data || !size || !align_offset(writer->text_offset, align, &aligned) ||
-        size > UINT32_MAX - aligned || !ensure_capacity(&writer->text, &writer->text_capacity, aligned + size)) {
+    if (!align_offset(writer->text_offset, align, &aligned)) {
+        writer->error_count++;
+        KrtError("KRO aligned code write has invalid alignment: %u", align);
+        return 0;
+    }
+    if (size > UINT32_MAX - aligned) {
+        writer->error_count++;
+        KrtError("KRO aligned code write overflow");
+        return 0;
+    }
+    if (!ensure_capacity(&writer->text, &writer->text_capacity, aligned + size)) {
+        writer->error_count++;
+        KrtError("KRO text buffer allocation failed");
         return 0;
     }
     memset(writer->text + writer->text_offset, 0x90, aligned - writer->text_offset);
@@ -282,9 +300,28 @@ uint32_t kro_write_code_aligned(KROWriter* writer, const void* data, uint32_t si
 }
 
 uint32_t kro_write_data_aligned(KROWriter* writer, const void* data, uint32_t size, uint32_t align) {
+    if (!writer) {
+        return 0;
+    }
+    if (!data || !size) {
+        writer->error_count++;
+        KrtError("KRO aligned data write requires data and size");
+        return 0;
+    }
     uint32_t aligned;
-    if (!writer || !data || !size || !align_offset(writer->data_offset, align, &aligned) ||
-        size > UINT32_MAX - aligned || !ensure_capacity(&writer->data, &writer->data_capacity, aligned + size)) {
+    if (!align_offset(writer->data_offset, align, &aligned)) {
+        writer->error_count++;
+        KrtError("KRO aligned data write has invalid alignment: %u", align);
+        return 0;
+    }
+    if (size > UINT32_MAX - aligned) {
+        writer->error_count++;
+        KrtError("KRO aligned data write overflow");
+        return 0;
+    }
+    if (!ensure_capacity(&writer->data, &writer->data_capacity, aligned + size)) {
+        writer->error_count++;
+        KrtError("KRO data buffer allocation failed");
         return 0;
     }
     memset(writer->data + writer->data_offset, 0, aligned - writer->data_offset);
@@ -471,6 +508,9 @@ void kro_update_symbol_value(KROWriter* writer, int sym_idx, uint64_t value) {
 static bool add_reloc_to_list(RelocList* list, const KRORelocation* reloc) {
     if (list->count >= list->capacity) {
         uint32_t new_capacity = list->capacity <= UINT32_MAX / 2 ? list->capacity * 2 : list->count + 1;
+        if (new_capacity < 16) {
+            new_capacity = 16;
+        }
         KRORelocation* new_relocs = (KRORelocation*)realloc(list->relocs, new_capacity * sizeof(KRORelocation));
         if (!new_relocs) {
             return false;
@@ -492,6 +532,11 @@ void kro_add_reloc(KROWriter* writer, uint32_t sec_idx, uint64_t offset, uint32_
     if (offset > UINT32_MAX) {
         writer->error_count++;
         KrtError("KRO relocation offset exceeds 32 bits");
+        return;
+    }
+    if (sym_idx >= writer->sym_count) {
+        writer->error_count++;
+        KrtError("KRO relocation symbol index out of range: %u", sym_idx);
         return;
     }
 
@@ -517,10 +562,13 @@ void kro_add_reloc(KROWriter* writer, uint32_t sec_idx, uint64_t offset, uint32_
         list = &writer->bss_relocs;
         break;
     default:
+        writer->error_count++;
+        KrtError("Unknown relocation section index: %u", sec_idx);
         return;
     }
 
     if (!add_reloc_to_list(list, &reloc)) {
+        writer->error_count++;
         KrtError("Failed to record relocation for section %u", sec_idx);
     }
 }
@@ -590,8 +638,8 @@ bool kro_write_file(KROWriter* writer, const char* filename) {
     if (!fp) {
         return false;
     }
-    uint32_t total_reloc_count = writer->text_relocs.count + writer->rodata_relocs.count +
-                                 writer->data_relocs.count + writer->bss_relocs.count;
+    uint32_t total_reloc_count =
+        writer->text_relocs.count + writer->rodata_relocs.count + writer->data_relocs.count + writer->bss_relocs.count;
     KROHeader header;
     memset(&header, 0, sizeof(header));
     header.magic = KRO_MAGIC;

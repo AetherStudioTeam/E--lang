@@ -1019,21 +1019,6 @@ char* KrtProjectKrtResolveProjectFile(const char* base_dir) {
     return NULL;
 }
 
-static int probe_path(const char* base, const char* rel, char* out, size_t out_size) {
-    if (base && base[0] != '\0') {
-        snprintf(out, out_size, "%s%c%s%c%s.kro", base, KRT_PATH_SEPARATOR, rel, KRT_PATH_SEPARATOR, rel);
-        if (KrtPathExists(out)) {
-            return 1;
-        }
-    } else {
-        snprintf(out, out_size, "%s%c%s.kro", rel, KRT_PATH_SEPARATOR, rel);
-        if (KrtPathExists(out)) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 static int probe_flat(const char* base, const char* prefix, const char* lib_name, char* out, size_t out_size) {
     size_t lib_len = strlen(lib_name);
     const char* suffix = (lib_len >= 4 && strcmp(lib_name + lib_len - 4, ".kro") == 0) ? "" : ".kro";
@@ -1079,9 +1064,6 @@ char* KrtProjectKrtFindLibrary(const char* base_dir, const char* lib_name) {
         return KRT_STRDUP(out);
     }
     if (probe_flat(base_dir, "libs" KRT_PATH_SEPARATOR_STR "System", lib_name, out, sizeof(out))) {
-        return KRT_STRDUP(out);
-    }
-    if (probe_path(base_dir, "libs", out, sizeof(out))) {
         return KRT_STRDUP(out);
     }
 

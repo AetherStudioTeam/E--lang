@@ -47,7 +47,14 @@ static void load_standard_macros(Preprocessor* preprocessor) {
 #include <dirent.h>
 #endif
 
-static int scan_stdlib_directory(const char* dir_path, char** file_list, int max_files, int* file_count) {
+#define KRT_STDLIB_SCAN_MAX_DEPTH 64
+
+static int scan_stdlib_directory_depth(const char* dir_path, char** file_list, int max_files, int* file_count,
+                                       int depth) {
+    if (depth > KRT_STDLIB_SCAN_MAX_DEPTH) {
+        KrtError("标准库目录层级过深: %s", dir_path);
+        return 0;
+    }
 #ifdef _WIN32
     char search_path[1024];
     snprintf(search_path, sizeof(search_path), "%s\\*", dir_path);
@@ -67,8 +74,11 @@ static int scan_stdlib_directory(const char* dir_path, char** file_list, int max
         char full_path[1024];
         snprintf(full_path, sizeof(full_path), "%s\\%s", dir_path, find_data.cFileName);
 
+        if (find_data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            continue;
+        }
         if (find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            scan_stdlib_directory(full_path, file_list, max_files, file_count);
+            scan_stdlib_directory_depth(full_path, file_list, max_files, file_count, depth + 1);
         } else {
             int len = strlen(find_data.cFileName);
             if (len > 4 && strcmp(find_data.cFileName + len - 4, ".krt") == 0) {
@@ -97,9 +107,12 @@ static int scan_stdlib_directory(const char* dir_path, char** file_list, int max
         snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, entry->d_name);
 
         struct stat st;
-        if (stat(full_path, &st) == 0) {
+        if (lstat(full_path, &st) == 0) {
+            if (S_ISLNK(st.st_mode)) {
+                continue;
+            }
             if (S_ISDIR(st.st_mode)) {
-                scan_stdlib_directory(full_path, file_list, max_files, file_count);
+                scan_stdlib_directory_depth(full_path, file_list, max_files, file_count, depth + 1);
             } else {
                 int len = strlen(entry->d_name);
                 if (len > 4 && strcmp(entry->d_name + len - 4, ".krt") == 0) {
@@ -115,6 +128,10 @@ static int scan_stdlib_directory(const char* dir_path, char** file_list, int max
     closedir(dir);
 #endif
     return 1;
+}
+
+static int scan_stdlib_directory(const char* dir_path, char** file_list, int max_files, int* file_count) {
+    return scan_stdlib_directory_depth(dir_path, file_list, max_files, file_count, 0);
 }
 
 #include "StdlibCache.inc"
@@ -245,7 +262,7 @@ int KrtCompilePipelineReadSource(KrtCompilePipeline* pipeline) {
 
     clock_t start = clock();
 
-    FILE* fp = fopen(pipeline->input_file, "r");
+    FILE* fp = fopen(pipeline->input_file, "rb");
     if (!fp) {
         snprintf(pipeline->error_message, sizeof(pipeline->error_message), "无法打开源文件: %s", pipeline->input_file);
         pipeline->success = 0;
@@ -680,7 +697,7 @@ void KrtCompilePipelinePrintErrorReport(KrtCompilePipeline* pipeline) {
         return;
     }
 
-    if (pipeline->semantic_result && pipeline->semantic_result->error_report) {
+    if (pipeline->semantic_result && !pipeline->semantic_result->success && pipeline->semantic_result->error_report) {
         KrtErrorReportPrint(pipeline->semantic_result->error_report);
         return;
     }
