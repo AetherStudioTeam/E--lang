@@ -18,15 +18,7 @@ class RuntimeHttpTests(http.unittest.TestCase):
         arguments = [str(value) for value in argv] if isinstance(argv, (list, tuple)) else [str(argv)]
         process = subprocess.Popen(arguments, cwd=self.work, env=self.env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-
-        def cleanup():
-            if process.poll() is None:
-                process.terminate()
-            try:
-                process.communicate(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill(); process.communicate(timeout=3)
-        self.addCleanup(cleanup)
+        self.addCleanup(http.stop_process, process)
         deadline = http.time.monotonic() + 10
         output = b''
         while b'\n' not in output and http.time.monotonic() < deadline:
@@ -40,9 +32,7 @@ class RuntimeHttpTests(http.unittest.TestCase):
                 break
         match = http.re.fullmatch(rb'PORT=(\d+)\n', output)
         if not match:
-            if process.poll() is None:
-                process.terminate()
-            stdout, stderr = process.communicate(timeout=3)
+            stdout, stderr = http.stop_process(process)
             self.fail(f'server failed to bind port 0: status={process.returncode}, '
                       f'output={output + stdout!r}, error={stderr!r}')
         port = int(match.group(1))

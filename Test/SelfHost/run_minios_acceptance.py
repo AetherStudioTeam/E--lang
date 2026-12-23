@@ -31,6 +31,7 @@ def main():
     p.add_argument("--accel", choices=("kvm", "tcg"), default="kvm")
     p.add_argument("--memory", default="6G")
     p.add_argument("--timeout", type=int, default=900)
+    p.add_argument("--command-timeout", type=int, default=900)
     args = p.parse_args()
     for name in ("kernel", "mkinitrd", "krtc", "arklink", "minios", "sdk_build", "work"):
         setattr(args, name, getattr(args, name).resolve())
@@ -48,7 +49,14 @@ def main():
     def run(command, log):
         command = list(map(str, command))
         with (work / log).open("w") as stream:
-            result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT)
+            try:
+                result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
+                                        timeout=args.command_timeout)
+            except subprocess.TimeoutExpired:
+                report["commands"].append({"argv": command, "returncode": None,
+                                           "timeout": args.command_timeout, "log": log})
+                save()
+                raise RuntimeError(f"Command timed out after {args.command_timeout}s; see {work / log}")
         report["commands"].append({"argv": command, "returncode": result.returncode, "log": log})
         save()
         if result.returncode:

@@ -55,6 +55,15 @@ class RecordedResult(unittest.TextTestResult):
         self.records[test.id()].update(status='skip', reason=reason)
         super().addSkip(test, reason)
 
+    def addExpectedFailure(self, test, error):
+        self.records[test.id()].update(status='expected_failure',
+                                       error=''.join(traceback.format_exception(*error)))
+        super().addExpectedFailure(test, error)
+
+    def addUnexpectedSuccess(self, test):
+        self.records[test.id()]['status'] = 'unexpected_success'
+        super().addUnexpectedSuccess(test)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -89,7 +98,7 @@ def main():
     suite = unittest.defaultTestLoader.discover(str(ROOT / 'Test/StandardLibrary'), pattern=args.pattern)
     if suite.countTestCases() == 0:
         parser.error(f'no tests discovered under Test/StandardLibrary matching {args.pattern}')
-    with (args.work / 'tests.log').open('w') as stream:
+    with (args.work / 'tests.log').open('w', encoding='utf-8') as stream:
         result = unittest.TextTestRunner(stream=stream, verbosity=2, failfast=args.failfast,
                                         resultclass=RecordedResult).run(suite)
     report = {

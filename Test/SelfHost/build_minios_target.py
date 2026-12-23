@@ -30,6 +30,7 @@ def main():
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--source-root", type=Path, default=ROOT, help="Immutable source snapshot root (default: this checkout)")
     parser.add_argument("--guest-source-root", type=Path, help="Use this MiniOS source path for object metadata")
+    parser.add_argument("--command-timeout", type=int, default=600)
     args = parser.parse_args()
     work = args.work.resolve()
     seed, linker = args.seed.resolve(), args.linker.resolve()
@@ -61,7 +62,16 @@ def main():
         command = list(map(str, command))
         start = time.monotonic()
         with (work / (name + ".log")).open("w") as log:
-            result = subprocess.run(command, cwd=work, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                result = subprocess.run(command, cwd=work, stdout=log, stderr=subprocess.STDOUT,
+                                        timeout=args.command_timeout)
+            except subprocess.TimeoutExpired:
+                report["commands"].append({"argv": command, "returncode": None,
+                                            "timeout": args.command_timeout,
+                                            "seconds": time.monotonic() - start, "log": name + ".log"})
+                report["status"] = "failed"
+                save()
+                raise SystemExit(f"Timed out: {name}; see {work / (name + '.log')}")
         report["commands"].append({"argv": command, "returncode": result.returncode,
                                     "seconds": time.monotonic() - start, "log": name + ".log"})
         if result.returncode:

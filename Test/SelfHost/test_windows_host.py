@@ -56,7 +56,7 @@ class WindowsHostTests(unittest.TestCase):
         record["seconds"] = time.monotonic() - started
         record["source_sha256"] = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
                                     for path in self.work.rglob("*.krt")}
-        with (self.work / "commands.jsonl").open("a") as trace:
+        with (self.work / "commands.jsonl").open("a", encoding="utf-8") as trace:
             trace.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     def compiler(self, *arguments, **kwargs):
@@ -93,7 +93,7 @@ if(add(packet.a+packet.b[2])!=42){return 1;}delete box;return 0;}
         provider.write_text("public Request Make(){Request value;value.value=37;value.data[2]=5;return value;}")
         (sources / "Main.krt").write_text("int32 main(){Request value=Make();return value.value+value.data[2]==42?0:1;}")
         config = folder / "project.krt"
-        config.write_text('function Configure(Project p){p.Sources("src/*.krt");p.Output("bin/程序.exe");}')
+        config.write_text('function Configure(Project p){p.Sources("src/*.krt");p.Output("bin/程序.exe");}', encoding="utf-8")
         result = self.compiler("build", config, "--linker", LINKER, "-j", "2")
         self.assertIn("compiling units:", result.stdout)
         output = folder / "bin/程序.exe"

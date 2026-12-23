@@ -62,8 +62,11 @@ class NativeArtifactTests(unittest.TestCase):
         assembly = self.work / "output.asm"
         self.assertIn(".global _start", assembly.read_text())
         object_path, binary = self.work / "assembled.o", self.work / "assembled app"
-        subprocess.run([ASSEMBLER, str(assembly), "-o", str(object_path)], check=True, capture_output=True)
-        subprocess.run([SYSTEM_LINKER, str(object_path), "-o", str(binary)], check=True, capture_output=True)
+        try:
+            subprocess.run([ASSEMBLER, str(assembly), "-o", str(object_path)], check=True, capture_output=True, timeout=30)
+            subprocess.run([SYSTEM_LINKER, str(object_path), "-o", str(binary)], check=True, capture_output=True, timeout=30)
+        except subprocess.TimeoutExpired as error:
+            self.fail(f"native tool timed out after 30s: {error.cmd}")
         result = subprocess.run([str(binary)], env=self.env, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 42, result.stderr)
 
