@@ -16,52 +16,110 @@ class KrtNativeAsyncStackState {
     public KrtNativeAsyncStackValue arena_values;
 }
 
-KrtNativeAsyncStackState KrtNativeAsyncStackNewState(ref KrtNativeAsyncStackState arena){
-    KrtNativeAsyncStackState state = new KrtNativeAsyncStackState(); state.arena_next = arena; arena = state; return state;
+KrtNativeAsyncStackState KrtNativeAsyncStackNewState(ref KrtNativeAsyncStackState arena) {
+    KrtNativeAsyncStackState state = new KrtNativeAsyncStackState();
+    if (state == null) {
+        return null;
+    }
+    state.arena_next = arena;
+    arena = state;
+    return state;
 }
 
-KrtNativeAsyncStackValue KrtNativeAsyncStackNewValue(ref KrtNativeAsyncStackValue arena){
-    KrtNativeAsyncStackValue value = new KrtNativeAsyncStackValue(); value.arena_next = arena; arena = value; return value;
+KrtNativeAsyncStackValue KrtNativeAsyncStackNewValue(ref KrtNativeAsyncStackValue arena) {
+    KrtNativeAsyncStackValue value = new KrtNativeAsyncStackValue();
+    if (value == null) {
+        return null;
+    }
+    value.arena_next = arena;
+    arena = value;
+    return value;
 }
 
-void KrtNativeAsyncStackFreeArena(KrtNativeAsyncStackState states,KrtNativeAsyncStackValue values){
-    while (states != null) { KrtNativeAsyncStackState next = states.arena_next; delete states; states = next; }
-    while (values != null) { KrtNativeAsyncStackValue next = values.arena_next; delete values; values = next; }
+void KrtNativeAsyncStackFreeArena(KrtNativeAsyncStackState states, KrtNativeAsyncStackValue values) {
+    while (states != null) {
+        KrtNativeAsyncStackState next = states.arena_next;
+        delete states;
+        states = next;
+    }
+    while (values != null) {
+        KrtNativeAsyncStackValue next = values.arena_next;
+        delete values;
+        values = next;
+    }
 }
 
-void KrtNativeAsyncStackRelease(KrtNativeAsyncStackState state){
-    if (state != null) { KrtNativeAsyncStackFreeArena(state.arena_states,state.arena_values); }
+void KrtNativeAsyncStackRelease(KrtNativeAsyncStackState state) {
+    if (state != null) {
+        KrtNativeAsyncStackFreeArena(state.arena_states, state.arena_values);
+    }
 }
 
-bool KrtNativeAsyncStackEqual(KrtNativeAsyncStackValue first,KrtNativeAsyncStackValue second) {
+bool KrtNativeAsyncStackEqual(KrtNativeAsyncStackValue first, KrtNativeAsyncStackValue second) {
     while (first != null && second != null) {
-        if (first.wide != second.wide) { return false; }
-        first = first.previous; second = second.previous;
+        if (first.wide != second.wide) {
+            return false;
+        }
+        first = first.previous;
+        second = second.previous;
     }
     return first == null && second == null;
 }
 
-void KrtNativeAsyncStackDiagnostic(KrtNativeGeneratorPlan plan,string reason,int32 instruction,int32 op,int32 expected,int32 actual) {
-    int64 message = KrtProjectCat((int64)reason,(int64)" at IR instruction ");
-    message = KrtProjectCat(message,KrtProjectDecimal(instruction)); message = KrtProjectCat(message,(int64)" (op ");
-    message = KrtProjectCat(message,KrtProjectDecimal(op)); message = KrtProjectCat(message,(int64)", expected depth ");
-    message = KrtProjectCat(message,KrtProjectDecimal(expected)); message = KrtProjectCat(message,(int64)", actual depth ");
-    message = KrtProjectCat(message,KrtProjectDecimal(actual)); message = KrtProjectCat(message,(int64)")");
-    KrtDiagnosticMessage("E_ASYNC_STACK",13,plan.factory.start,(string)message);
+void KrtNativeAsyncStackDiagnostic(KrtNativeGeneratorPlan plan, string reason, int32 instruction, int32 op,
+    int32 expected, int32 actual) {
+    int64 message = KrtProjectCat((int64)reason, (int64) " at IR instruction ");
+    message = KrtProjectCat(message, KrtProjectDecimal(instruction));
+    message = KrtProjectCat(message, (int64) " (op ");
+    message = KrtProjectCat(message, KrtProjectDecimal(op));
+    message = KrtProjectCat(message, (int64) ", expected depth ");
+    message = KrtProjectCat(message, KrtProjectDecimal(expected));
+    message = KrtProjectCat(message, (int64) ", actual depth ");
+    message = KrtProjectCat(message, KrtProjectDecimal(actual));
+    message = KrtProjectCat(message, (int64) ")");
+    KrtDiagnosticMessage("E_ASYNC_STACK", 13, plan.factory.start, (string)message);
 }
 
-KrtNativeAsyncStackState KrtNativeAsyncStackAt(KrtNativeModule module,KrtNativeGeneratorPlan plan) {
-    int32 first = plan.lower_body_start; int32 end = module.count;
-    if (first < 0 || first > end) { return null; }
-    KrtNativeAsyncStackState[] states = new KrtNativeAsyncStackState[end-first+1];
-    KrtNativeAsyncStackState arena_states = null; KrtNativeAsyncStackValue arena_values = null;
-    int32[] queue = new int32[end-first+1]; int32 count = 1; int32 cursor = 0;
-    states[0] = KrtNativeAsyncStackNewState(ref arena_states); states[0].reachable = true; queue[0] = first;
+KrtNativeAsyncStackState KrtNativeAsyncStackAt(KrtNativeModule module, KrtNativeGeneratorPlan plan) {
+    int32 first = plan.lower_body_start;
+    int32 end = module.count;
+    if (first < 0 || first > end) {
+        return null;
+    }
+    KrtNativeAsyncStackState[] states = new KrtNativeAsyncStackState[end - first + 1];
+    if (states == null) {
+        return null;
+    }
+    KrtNativeAsyncStackState arena_states = null;
+    KrtNativeAsyncStackValue arena_values = null;
+    int32[] queue = new int32[end - first + 1];
+    if (queue == null) {
+        delete states;
+        return null;
+    }
+    int32 count = 1;
+    int32 cursor = 0;
+    states[0] = KrtNativeAsyncStackNewState(ref arena_states);
+    if (states[0] == null) {
+        delete states;
+        delete queue;
+        return null;
+    }
+    states[0].reachable = true;
+    queue[0] = first;
     KrtNativeGeneratorResume resume = plan.async_dispose_lowering ? plan.dispose_resumes : plan.resumes;
     while (resume != null) {
-        if (resume.target >= first && resume.target < end && states[resume.target-first] == null) {
-            states[resume.target-first] = KrtNativeAsyncStackNewState(ref arena_states); states[resume.target-first].reachable = true;
-            queue[count] = resume.target; count = count+1;
+        if (resume.target >= first && resume.target < end && states[resume.target - first] == null) {
+            states[resume.target - first] = KrtNativeAsyncStackNewState(ref arena_states);
+            if (states[resume.target - first] == null) {
+                KrtNativeAsyncStackFreeArena(arena_states, arena_values);
+                delete states;
+                delete queue;
+                return null;
+            }
+            states[resume.target - first].reachable = true;
+            queue[count] = resume.target;
+            count = count + 1;
         }
         resume = resume.next;
     }
@@ -69,279 +127,552 @@ KrtNativeAsyncStackState KrtNativeAsyncStackAt(KrtNativeModule module,KrtNativeG
     bool disconnected = false;
     while (valid) {
         if (cursor == count) {
-            if (states[end-first] != null || disconnected) { break; }
+            if (states[end - first] != null || disconnected) {
+                break;
+            }
             // Structural lowering emits normal finally copies even when every
             // preceding source path returns. Analyze that disconnected basic
             // block independently, so its expression operands still get their
             // exact spill shapes. Dead edges cannot constrain a live join.
-            int32 leader = end-1;
+            int32 leader = end - 1;
             while (leader > first) {
-                int32 previous_op = module.ops[leader-1];
-                if (states[leader-first] == null &&
-                    (previous_op == (int32)KrtNativeOp.Return || previous_op == (int32)KrtNativeOp.Throw ||
-                     previous_op == (int32)KrtNativeOp.Jump || previous_op == (int32)KrtNativeOp.Branch)) { break; }
-                leader = leader-1;
+                int32 previous_op = module.ops[leader - 1];
+                if (states[leader - first] == null && (previous_op == (int32)KrtNativeOp.Return ||
+                    previous_op == (int32)KrtNativeOp.Throw || previous_op == (int32)KrtNativeOp.Jump ||
+                    previous_op == (int32)KrtNativeOp.Branch)) {
+                    break;
+                }
+                leader = leader - 1;
             }
-            if (leader <= first) { break; }
-            states[leader-first] = KrtNativeAsyncStackNewState(ref arena_states); queue[count] = leader; count = count+1;
+            if (leader <= first) {
+                break;
+            }
+            states[leader - first] = KrtNativeAsyncStackNewState(ref arena_states);
+            if (states[leader - first] == null) {
+                valid = false;
+                break;
+            }
+            queue[count] = leader;
+            count = count + 1;
             disconnected = true;
         }
-        int32 index = queue[cursor]; cursor = cursor+1;
-        if (index == end) { continue; }
-        KrtNativeAsyncStackState original = states[index-first];
-        int32 op = module.ops[index]; int32 inputs = KrtSsaInputs(module,index);
-        if (inputs > original.depth) {
-            KrtNativeAsyncStackDiagnostic(plan,"evaluation stack underflow",index,op,inputs,original.depth); valid = false; break;
+        int32 index = queue[cursor];
+        cursor = cursor + 1;
+        if (index == end) {
+            continue;
         }
-        KrtNativeAsyncStackState next = KrtNativeAsyncStackNewState(ref arena_states); next.depth = original.depth-inputs; next.top = original.top;
+        KrtNativeAsyncStackState original = states[index - first];
+        int32 op = module.ops[index];
+        int32 inputs = KrtSsaInputs(module, index);
+        if (inputs > original.depth) {
+            KrtNativeAsyncStackDiagnostic(plan, "evaluation stack underflow", index, op, inputs, original.depth);
+            valid = false;
+            break;
+        }
+        KrtNativeAsyncStackState next = KrtNativeAsyncStackNewState(ref arena_states);
+        if (next == null) {
+            valid = false;
+            break;
+        }
+        next.depth = original.depth - inputs;
+        next.top = original.top;
         next.reachable = original.reachable;
         int32 remaining = inputs;
-        while (remaining > 0) { next.top = next.top.previous; remaining = remaining-1; }
+        while (remaining > 0) {
+            next.top = next.top.previous;
+            remaining = remaining - 1;
+        }
         if (op == (int32)KrtNativeOp.Dup) {
-            next.top = original.top; next.depth = original.depth;
-            KrtNativeAsyncStackValue duplicate = KrtNativeAsyncStackNewValue(ref arena_values); duplicate.wide = original.top.wide;
-            duplicate.previous = next.top; next.top = duplicate; next.depth = next.depth+1;
+            next.top = original.top;
+            next.depth = original.depth;
+            KrtNativeAsyncStackValue duplicate = KrtNativeAsyncStackNewValue(ref arena_values);
+            if (duplicate == null) {
+                valid = false;
+                break;
+            }
+            duplicate.wide = original.top.wide;
+            duplicate.previous = next.top;
+            next.top = duplicate;
+            next.depth = next.depth + 1;
         } else if (KrtSsaHasResult(op)) {
-            KrtNativeAsyncStackValue value = KrtNativeAsyncStackNewValue(ref arena_values); value.previous = next.top;
+            KrtNativeAsyncStackValue value = KrtNativeAsyncStackNewValue(ref arena_values);
+            if (value == null) {
+                valid = false;
+                break;
+            }
+            value.previous = next.top;
             value.wide = op == 61 || op == 63 || op == 66 || op == 67 || (op == 60 && module.args[index] != 2) ||
                 (op == 22 && (module.extra[index] == 16 || module.extra[index] == -16));
-            next.top = value; next.depth = next.depth+1;
+            next.top = value;
+            next.depth = next.depth + 1;
         }
-        int32 targets = 1; int32 target = index+1; int32 other = -1; bool handler = false;
-        if (op == (int32)KrtNativeOp.Jump) { target = (int32)module.args[index]; }
-        else if (op == (int32)KrtNativeOp.Branch) { target = (int32)module.args[index]; other = (int32)module.extra[index]; targets = 2; }
-        else if (op == (int32)KrtNativeOp.TryEnter) { other = (int32)module.args[index]; targets = 2; handler = true; }
-        else if (op == (int32)KrtNativeOp.Return || op == (int32)KrtNativeOp.Throw) { targets = 0; }
+        int32 targets = 1;
+        int32 target = index + 1;
+        int32 other = -1;
+        bool handler = false;
+        if (op == (int32)KrtNativeOp.Jump) {
+            target = (int32)module.args[index];
+        } else if (op == (int32)KrtNativeOp.Branch) {
+            target = (int32)module.args[index];
+            other = (int32)module.extra[index];
+            targets = 2;
+        } else if (op == (int32)KrtNativeOp.TryEnter) {
+            other = (int32)module.args[index];
+            targets = 2;
+            handler = true;
+        } else if (op == (int32)KrtNativeOp.Return || op == (int32)KrtNativeOp.Throw) {
+            targets = 0;
+        }
         int32 side = 0;
         while (side < targets && valid) {
             int32 selected = side == 0 ? target : other;
             if (selected >= first && selected <= end) {
                 KrtNativeAsyncStackState incoming = next;
-                if (handler && side == 1) { incoming = KrtNativeAsyncStackNewState(ref arena_states); incoming.reachable = original.reachable; }
-                KrtNativeAsyncStackState previous = states[selected-first];
-                if (previous == null) { states[selected-first] = incoming; queue[count] = selected; count = count+1; }
-                else if (previous.reachable == incoming.reachable &&
-                    (previous.depth != incoming.depth || !KrtNativeAsyncStackEqual(previous.top,incoming.top))) {
-                    KrtNativeAsyncStackDiagnostic(plan,"inconsistent evaluation stack join",selected,module.ops[index],previous.depth,incoming.depth); valid = false;
+                if (handler && side == 1) {
+                    incoming = KrtNativeAsyncStackNewState(ref arena_states);
+                    if (incoming == null) {
+                        valid = false;
+                        break;
+                    }
+                    incoming.reachable = original.reachable;
+                }
+                KrtNativeAsyncStackState previous = states[selected - first];
+                if (previous == null) {
+                    states[selected - first] = incoming;
+                    queue[count] = selected;
+                    count = count + 1;
+                } else if (previous.reachable == incoming.reachable &&
+                    (previous.depth != incoming.depth || !KrtNativeAsyncStackEqual(previous.top, incoming.top))) {
+                    KrtNativeAsyncStackDiagnostic(plan, "inconsistent evaluation stack join", selected,
+                        module.ops[index], previous.depth, incoming.depth);
+                    valid = false;
                 }
             }
-            side = side+1;
+            side = side + 1;
         }
     }
-    KrtNativeAsyncStackState result = valid ? states[end-first] : null;
-    if (result != null) { result.arena_states = arena_states; result.arena_values = arena_values; }
-    else { KrtNativeAsyncStackFreeArena(arena_states,arena_values); }
-    delete states; delete queue; return result;
+    KrtNativeAsyncStackState result = valid ? states[end - first] : null;
+    if (result != null) {
+        result.arena_states = arena_states;
+        result.arena_values = arena_values;
+    } else {
+        KrtNativeAsyncStackFreeArena(arena_states, arena_values);
+    }
+    delete states;
+    delete queue;
+    return result;
 }
 
-bool KrtNativeAsyncSpillStack(KrtNativeModule module,KrtNativeGeneratorPlan plan,KrtNativeAsyncStackState state,int32 offset) {
-    int32 index = state.depth-1; KrtNativeAsyncStackValue value = state.top;
+bool KrtNativeAsyncSpillStack(KrtNativeModule module, KrtNativeGeneratorPlan plan, KrtNativeAsyncStackState state,
+    int32 offset) {
+    int32 index = state.depth - 1;
+    KrtNativeAsyncStackValue value = state.top;
     while (index >= 0) {
-        if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,plan.scratch_slot,0) < 0 ||
-            !KrtNativeGeneratorAddress(module,offset+index*16) ||
-            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,plan.scratch_slot,0) < 0) { return false; }
-        if (KrtNativeGeneratorRaw(module,value.wide ? (int32)KrtNativeOp.AggregateCopy : (int32)KrtNativeOp.Store,
-            value.wide ? 16 : 0,value.wide ? 16 : 8) < 0) { return false; }
-        index = index-1; value = value.previous;
+        if (KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.StoreLocal, plan.scratch_slot, 0) < 0 ||
+            !KrtNativeGeneratorAddress(module, offset + index * 16) ||
+            KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, plan.scratch_slot, 0) < 0) {
+            return false;
+        }
+        if (KrtNativeGeneratorRaw(module, value.wide ? (int32)KrtNativeOp.AggregateCopy : (int32)KrtNativeOp.Store,
+            value.wide ? 16 : 0, value.wide ? 16 : 8) < 0) {
+            return false;
+        }
+        index = index - 1;
+        value = value.previous;
     }
     return true;
 }
 
-bool KrtNativeAsyncRestoreStack(KrtNativeModule module,KrtNativeGeneratorPlan plan,KrtNativeAsyncStackValue value,int32 depth,int32 offset) {
-    if (depth == 0) { return true; }
-    KrtNativeAsyncStackValue[] operands = new KrtNativeAsyncStackValue[depth]; int32 index = depth-1;
-    while (index >= 0 && value != null) { operands[index] = value; value = value.previous; index = index-1; }
-    bool valid = index < 0; index = 0;
+bool KrtNativeAsyncRestoreStack(KrtNativeModule module, KrtNativeGeneratorPlan plan, KrtNativeAsyncStackValue value,
+    int32 depth, int32 offset) {
+    if (depth == 0) {
+        return true;
+    }
+    KrtNativeAsyncStackValue[] operands = new KrtNativeAsyncStackValue[depth];
+    if (operands == null) {
+        return false;
+    }
+    int32 index = depth - 1;
+    while (index >= 0 && value != null) {
+        operands[index] = value;
+        value = value.previous;
+        index = index - 1;
+    }
+    bool valid = index < 0;
+    index = 0;
     while (index < depth && valid) {
         KrtNativeAsyncStackValue operand = operands[index];
-        valid = KrtNativeGeneratorAddress(module,offset+index*16) &&
-            KrtNativeGeneratorRaw(module,operand.wide ? (int32)KrtNativeOp.WideConvert : (int32)KrtNativeOp.Load,
-                operand.wide ? 5 : 0,operand.wide ? 0 : 8) >= 0;
-        index = index+1;
+        valid = KrtNativeGeneratorAddress(module, offset + index * 16) && KrtNativeGeneratorRaw(module,
+            operand.wide ? (int32)KrtNativeOp.WideConvert : (int32)KrtNativeOp.Load, operand.wide ? 5 : 0,
+            operand.wide ? 0 : 8) >= 0;
+        index = index + 1;
     }
-    delete operands; return valid;
+    delete operands;
+    return valid;
 }
 
-bool KrtNativeAsyncSavePacket(KrtNativeModule module,KrtNativeGeneratorPlan plan,int32 slot) {
-    int32 value_offset = KrtNativeGeneratorSlotOffset(plan,slot); int32 type_offset = KrtNativeGeneratorSlotOffset(plan,slot+1);
-    if (value_offset < 0 || type_offset < 0) { return false; }
-    return KrtNativeGeneratorAddress(module,value_offset) &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.CatchValue,slot,0) >= 0 &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,8) >= 0 &&
-        KrtNativeGeneratorAddress(module,type_offset) &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.CatchType,slot,0) >= 0 &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,8) >= 0;
+bool KrtNativeAsyncSavePacket(KrtNativeModule module, KrtNativeGeneratorPlan plan, int32 slot) {
+    int32 value_offset = KrtNativeGeneratorSlotOffset(plan, slot);
+    int32 type_offset = KrtNativeGeneratorSlotOffset(plan, slot + 1);
+    if (value_offset < 0 || type_offset < 0) {
+        return false;
+    }
+    return KrtNativeGeneratorAddress(module, value_offset) &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.CatchValue, slot, 0) >= 0 &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Store, 0, 8) >= 0 &&
+        KrtNativeGeneratorAddress(module, type_offset) &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.CatchType, slot, 0) >= 0 &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Store, 0, 8) >= 0;
 }
 
-bool KrtNativeAsyncRestorePacket(KrtNativeModule module,KrtNativeGeneratorPlan plan,int32 slot) {
-    int32 value_offset = KrtNativeGeneratorSlotOffset(plan,slot); int32 type_offset = KrtNativeGeneratorSlotOffset(plan,slot+1);
-    if (value_offset < 0 || type_offset < 0) { return false; }
-    return KrtNativeGeneratorAddress(module,value_offset) &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Load,0,8) >= 0 &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,slot+2,0) >= 0 &&
-        KrtNativeGeneratorAddress(module,type_offset) &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Load,0,8) >= 0 &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,slot+1,0) >= 0;
+bool KrtNativeAsyncRestorePacket(KrtNativeModule module, KrtNativeGeneratorPlan plan, int32 slot) {
+    int32 value_offset = KrtNativeGeneratorSlotOffset(plan, slot);
+    int32 type_offset = KrtNativeGeneratorSlotOffset(plan, slot + 1);
+    if (value_offset < 0 || type_offset < 0) {
+        return false;
+    }
+    return KrtNativeGeneratorAddress(module, value_offset) &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Load, 0, 8) >= 0 &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.StoreLocal, slot + 2, 0) >= 0 &&
+        KrtNativeGeneratorAddress(module, type_offset) &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Load, 0, 8) >= 0 &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.StoreLocal, slot + 1, 0) >= 0;
 }
 
-bool KrtNativeAsyncSavePackets(KrtNativeModule module,KrtNativeGeneratorPlan plan,KrtNativeExceptionFrame frame) {
+bool KrtNativeAsyncSavePackets(KrtNativeModule module, KrtNativeGeneratorPlan plan, KrtNativeExceptionFrame frame) {
     while (frame != null) {
-        if (frame.active_handler && !KrtNativeAsyncSavePacket(module,plan,frame.record_slot)) { return false; }
-        if (frame.owns_packet && !KrtNativeAsyncSavePacket(module,plan,frame.packet_slot)) { return false; }
+        if (frame.active_handler && !KrtNativeAsyncSavePacket(module, plan, frame.record_slot)) {
+            return false;
+        }
+        if (frame.owns_packet && !KrtNativeAsyncSavePacket(module, plan, frame.packet_slot)) {
+            return false;
+        }
         frame = frame.previous;
     }
     return true;
 }
 
-bool KrtNativeLowerAwait(KrtAstNode expression,KrtAstNode ast,KrtNativeModule module,int64 source) {
-    if (expression.native_target == null || expression.right == null || expression.body == null || expression.alternate == null) { return false; }
+bool KrtNativeLowerAwait(KrtAstNode expression, KrtAstNode ast, KrtNativeModule module, int64 source) {
+    if (expression.native_target == null || expression.right == null || expression.body == null ||
+        expression.alternate == null) {
+        return false;
+    }
     KrtNativeGeneratorPlan plan = module.generator;
     int32 offset = 0;
     KrtNativeAsyncStackState state = null;
-    if (plan != null && plan.asynchronous && !plan.lower_dispose) {
-        state = KrtNativeAsyncStackAt(module,plan);
-        if (state == null) { KrtDiagnostic("E_ASYNC_STACK",13,expression.start); return false; }
-        offset = KrtNativeGeneratorReserveSpill(plan,state.depth);
-        if (offset < 0 || !KrtNativeAsyncSpillStack(module,plan,state,offset)) { return false; }
+    KrtNativeControlSlots breaks = null;
+    KrtNativeControlSlots continues = null;
+    KrtNativeGeneratorResume resume = null;
+    bool linked = false;
+    bool completed = false;
+    try {
+        if (plan != null && plan.asynchronous && !plan.lower_dispose) {
+            state = KrtNativeAsyncStackAt(module, plan);
+            if (state == null) {
+                KrtDiagnostic("E_ASYNC_STACK", 13, expression.start);
+                return false;
+            }
+            offset = KrtNativeGeneratorReserveSpill(plan, state.depth);
+            if (offset < 0 || !KrtNativeAsyncSpillStack(module, plan, state, offset)) {
+                return false;
+            }
+        }
+        int32 control_capacity = KrtNativeControlCapacity(expression);
+        if (control_capacity <= 0) {
+            return false;
+        }
+        breaks = KrtNativeControlNew(control_capacity);
+        continues = KrtNativeControlNew(control_capacity);
+        if (breaks == null || continues == null) {
+            return false;
+        }
+        int32 depth = 0;
+        KrtAstNode unit = plan == null ? null : plan.move_method;
+        if (!KrtNativeLowerStatement(expression.native_target, ast, unit, module, source, breaks, continues,
+            ref depth)) {
+            return false;
+        }
+        int32 poll = module.count;
+        if (!KrtNativeLowerExpression(expression.right, ast, module, source)) {
+            return false;
+        }
+        int32 ready = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
+        if (ready < 0) {
+            return false;
+        }
+        module.extra[ready] = module.count;
+        if (!KrtNativeLowerExpression(expression.body, ast, module, source) ||
+            KrtNativeEmit(module, (int32)KrtNativeOp.Drop, 0, 0) < 0 ||
+            !KrtNativeLowerExpression(expression.right, ast, module, source)) {
+            return false;
+        }
+        int32 advanced = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
+        if (advanced < 0) {
+            return false;
+        }
+        module.extra[advanced] = module.count;
+        if (plan == null || !plan.asynchronous || plan.lower_dispose) {
+            if (KrtNativeEmit(module, (int32)KrtNativeOp.Jump, poll, 0) < 0) {
+                return false;
+            }
+        } else {
+            resume = new KrtNativeGeneratorResume();
+            if (resume == null) {
+                return false;
+            }
+            plan.state_count = plan.state_count + 1;
+            resume.state = plan.state_count;
+            resume.target = poll;
+            resume.awaiting = true;
+            resume.frames = KrtNativeGeneratorCopyFrames(module.exception_frame, module);
+            if (module.exception_frame != null && resume.frames == null) {
+                return false;
+            }
+            if (plan.async_dispose_lowering) {
+                resume.next = plan.dispose_resumes;
+                plan.dispose_resumes = resume;
+            } else {
+                resume.next = plan.resumes;
+                plan.resumes = resume;
+            }
+            linked = true;
+            if (!KrtNativeAsyncSavePackets(module, plan, resume.frames) ||
+                !KrtNativeGeneratorWrite(module, 8, resume.state) || !KrtNativeGeneratorWrite(module, 24, 0) ||
+                !KrtNativeGeneratorLeaveHandlers(resume.frames, module) ||
+                KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Const, 0, 0) < 0 ||
+                KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Return, 0, 1) < 0) {
+                return false;
+            }
+        }
+        module.args[ready] = module.count;
+        module.args[advanced] = module.count;
+        if (state != null && !KrtNativeAsyncRestoreStack(module, plan, state.top, state.depth, offset)) {
+            return false;
+        }
+        KrtNativeAsyncStackRelease(state);
+        state = null;
+        KrtNativeControlFree(breaks);
+        breaks = null;
+        KrtNativeControlFree(continues);
+        continues = null;
+        completed = true;
+        return KrtNativeLowerExpression(expression.alternate, ast, module, source);
+    } finally {
+        if (!completed) {
+            if (linked && resume != null) {
+                KrtNativeGeneratorResume cursor = plan.async_dispose_lowering ? plan.dispose_resumes : plan.resumes;
+                if (cursor == resume) {
+                    if (plan.async_dispose_lowering) {
+                        plan.dispose_resumes = resume.next;
+                    } else {
+                        plan.resumes = resume.next;
+                    }
+                } else {
+                    while (cursor != null && cursor.next != resume) {
+                        cursor = cursor.next;
+                    }
+                    if (cursor != null) {
+                        cursor.next = resume.next;
+                    }
+                }
+            }
+            if (resume != null) {
+                delete resume;
+            }
+            KrtNativeAsyncStackRelease(state);
+            KrtNativeControlFree(breaks);
+            KrtNativeControlFree(continues);
+        }
     }
-    int32 control_capacity = KrtNativeControlCapacity(expression); if (control_capacity <= 0) { return false; }
-    KrtNativeControlSlots breaks = KrtNativeControlNew(control_capacity); KrtNativeControlSlots continues = KrtNativeControlNew(control_capacity);
-    if (breaks == null || continues == null) { KrtNativeControlFree(breaks); KrtNativeControlFree(continues); return false; } int32 depth = 0;
-    KrtAstNode unit = plan == null ? null : plan.move_method;
-    if (!KrtNativeLowerStatement(expression.native_target,ast,unit,module,source,breaks,continues,ref depth)) { return false; }
-    int32 poll = module.count;
-    if (!KrtNativeLowerExpression(expression.right,ast,module,source)) { return false; }
-    int32 ready = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1); if (ready < 0) { return false; }
-    module.extra[ready] = module.count;
-    if (!KrtNativeLowerExpression(expression.body,ast,module,source) || KrtNativeEmit(module,(int32)KrtNativeOp.Drop,0,0) < 0 ||
-        !KrtNativeLowerExpression(expression.right,ast,module,source)) { return false; }
-    int32 advanced = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1); if (advanced < 0) { return false; }
-    module.extra[advanced] = module.count;
-    if (plan == null || !plan.asynchronous || plan.lower_dispose) {
-        if (KrtNativeEmit(module,(int32)KrtNativeOp.Jump,poll,0) < 0) { return false; }
-    } else {
-        KrtNativeGeneratorResume resume = new KrtNativeGeneratorResume();
-        plan.state_count = plan.state_count+1; resume.state = plan.state_count; resume.target = poll;
-        resume.awaiting = true; resume.frames = KrtNativeGeneratorCopyFrames(module.exception_frame,module);
-    if (module.exception_frame != null && resume.frames == null) { return false; }
-        if (plan.async_dispose_lowering) { resume.next = plan.dispose_resumes; plan.dispose_resumes = resume; }
-        else { resume.next = plan.resumes; plan.resumes = resume; }
-        if (!KrtNativeAsyncSavePackets(module,plan,resume.frames) || !KrtNativeGeneratorWrite(module,8,resume.state) ||
-            !KrtNativeGeneratorWrite(module,24,0) || !KrtNativeGeneratorLeaveHandlers(resume.frames,module) ||
-            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
-            KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) < 0) { return false; }
-    }
-    module.args[ready] = module.count; module.args[advanced] = module.count;
-    if (state != null && !KrtNativeAsyncRestoreStack(module,plan,state.top,state.depth,offset)) { return false; }
-    KrtNativeAsyncStackRelease(state);
-    KrtNativeControlFree(breaks); KrtNativeControlFree(continues);
-    return KrtNativeLowerExpression(expression.alternate,ast,module,source);
 }
 
-bool KrtNativeLowerAsyncReturn(KrtAstNode statement,KrtAstNode ast,KrtAstNode unit,KrtNativeModule module,int64 source,KrtNativeControlSlots breaks,KrtNativeControlSlots continues,ref int32 depth) {
+bool KrtNativeLowerAsyncReturn(KrtAstNode statement, KrtAstNode ast, KrtAstNode unit, KrtNativeModule module,
+    int64 source, KrtNativeControlSlots breaks, KrtNativeControlSlots continues, ref int32 depth) {
     KrtNativeGeneratorPlan plan = module.generator;
-    if (plan == null || !plan.asynchronous) { return false; }
-    if (statement.left != null) {
-        if (!KrtNativeGeneratorAddress(module,plan.current_offset) || !KrtNativeLowerExpression(statement.left,ast,module,source)) { return false; }
-        if (KrtNativeInlineValue(plan.element_type)) {
-            if (!KrtNativeConvertInlineValue(module,statement.left,plan.element_type) || !KrtNativeLowerAggregateCopy(plan.element_type,module)) { return false; }
-        } else if (!KrtNativeConvertValue(module,statement.left,plan.element_type) ||
-            KrtNativeEmit(module,(int32)KrtNativeOp.Store,0,KrtNativeWidth(plan.element_type)) < 0) { return false; }
+    if (plan == null || !plan.asynchronous) {
+        return false;
     }
-    return KrtNativeLowerCleanup(ast,unit,module,source,breaks,continues,ref depth,true) &&
-        KrtNativeGeneratorWrite(module,8,-1) && KrtNativeGeneratorWrite(module,16,1) && KrtNativeGeneratorWrite(module,24,0) &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,1,0) >= 0 &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) >= 0;
+    if (statement.left != null) {
+        if (!KrtNativeGeneratorAddress(module, plan.current_offset) ||
+            !KrtNativeLowerExpression(statement.left, ast, module, source)) {
+            return false;
+        }
+        if (KrtNativeInlineValue(plan.element_type)) {
+            if (!KrtNativeConvertInlineValue(module, statement.left, plan.element_type) ||
+                !KrtNativeLowerAggregateCopy(plan.element_type, module)) {
+                return false;
+            }
+        } else if (!KrtNativeConvertValue(module, statement.left, plan.element_type) ||
+            KrtNativeEmit(module, (int32)KrtNativeOp.Store, 0, KrtNativeWidth(plan.element_type)) < 0) {
+            return false;
+        }
+    }
+    return KrtNativeLowerCleanup(ast, unit, module, source, breaks, continues, ref depth, true) &&
+        KrtNativeGeneratorWrite(module, 8, -1) && KrtNativeGeneratorWrite(module, 16, 1) &&
+        KrtNativeGeneratorWrite(module, 24, 0) && KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Const, 1, 0) >= 0 &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Return, 0, 1) >= 0;
 }
 
-bool KrtNativeAsyncRawField(KrtNativeModule module,int32 receiver,int32 offset) {
-    return KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,receiver,0) >= 0 &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,offset) >= 0 &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Load,0,8) >= 0;
+bool KrtNativeAsyncRawField(KrtNativeModule module, int32 receiver, int32 offset) {
+    return KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, receiver, 0) >= 0 &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Address, 0, offset) >= 0 &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Load, 0, 8) >= 0;
 }
 
-bool KrtNativeLowerAsyncCompleted(KrtNativeGeneratorPlan plan,KrtNativeModule module) {
-    return KrtNativeAsyncRawField(module,0,8) && KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) >= 0 &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Compare,60,0) >= 0 &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) >= 0;
+bool KrtNativeLowerAsyncCompleted(KrtNativeGeneratorPlan plan, KrtNativeModule module) {
+    return KrtNativeAsyncRawField(module, 0, 8) && KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Const, 0, 0) >= 0 &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Compare, 60, 0) >= 0 &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Return, 0, 1) >= 0;
 }
 
-bool KrtNativeLowerAsyncCaptureFault(KrtNativeGeneratorPlan plan,KrtNativeModule module) {
-    if (!KrtNativeGeneratorAddress(module,plan.fault_value_offset) ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.CatchValue,plan.handler_slot,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,8) < 0 ||
-        !KrtNativeGeneratorAddress(module,plan.fault_type_offset) ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.CatchType,plan.handler_slot,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,8) < 0) { return false; }
-    bool previous = module.generator_raw_emit; module.generator_raw_emit = true;
-    bool valid = KrtNativeRuntimeTransferPacket(module,plan.handler_slot);
+bool KrtNativeLowerAsyncCaptureFault(KrtNativeGeneratorPlan plan, KrtNativeModule module) {
+    if (!KrtNativeGeneratorAddress(module, plan.fault_value_offset) ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.CatchValue, plan.handler_slot, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Store, 0, 8) < 0 ||
+        !KrtNativeGeneratorAddress(module, plan.fault_type_offset) ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.CatchType, plan.handler_slot, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Store, 0, 8) < 0) {
+        return false;
+    }
+    bool previous = module.generator_raw_emit;
+    module.generator_raw_emit = true;
+    bool valid = KrtNativeRuntimeTransferPacket(module, plan.handler_slot);
     module.generator_raw_emit = previous;
-    return valid && KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,1,0) >= 0 &&
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Return,0,1) >= 0;
+    return valid && KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Const, 1, 0) >= 0 &&
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Return, 0, 1) >= 0;
 }
 
-bool KrtNativeLowerAsyncReleaseFault(KrtNativeGeneratorPlan plan,KrtNativeModule module,int32 receiver) {
-    if (!KrtNativeAsyncRawField(module,receiver,plan.fault_type_offset) ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Compare,60,0) < 0) { return false; }
-    int32 encoded = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,-1); if (encoded < 0) { return false; }
+bool KrtNativeLowerAsyncReleaseFault(KrtNativeGeneratorPlan plan, KrtNativeModule module, int32 receiver) {
+    if (!KrtNativeAsyncRawField(module, receiver, plan.fault_type_offset) ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Const, 0, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Compare, 60, 0) < 0) {
+        return false;
+    }
+    int32 encoded = KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Branch, -1, -1);
+    if (encoded < 0) {
+        return false;
+    }
     module.args[encoded] = module.count;
-    if (!KrtNativeAsyncRawField(module,receiver,plan.fault_type_offset) ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,2,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.And,0,0) < 0) { return false; }
-    int32 owned = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,-1); if (owned < 0) { return false; }
+    if (!KrtNativeAsyncRawField(module, receiver, plan.fault_type_offset) ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Const, 2, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.And, 0, 0) < 0) {
+        return false;
+    }
+    int32 owned = KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Branch, -1, -1);
+    if (owned < 0) {
+        return false;
+    }
     module.args[owned] = module.count;
-    if (!KrtNativeAsyncRawField(module,receiver,plan.fault_value_offset) ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Free,0,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,receiver,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,plan.fault_type_offset) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,8) < 0) { return false; }
-    module.extra[owned] = module.count; module.extra[encoded] = module.count; return true;
+    if (!KrtNativeAsyncRawField(module, receiver, plan.fault_value_offset) ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Free, 0, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, receiver, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Address, 0, plan.fault_type_offset) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Const, 0, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Store, 0, 8) < 0) {
+        return false;
+    }
+    module.extra[owned] = module.count;
+    module.extra[encoded] = module.count;
+    return true;
 }
 
 // GetResult can be called repeatedly. Owned exception packets are copied for
 // each observer; transferring the task's only packet would leave later awaits
 // with freed value bytes after a typed catch or an object catch deletes it.
-bool KrtNativeLowerAsyncFaultResult(KrtNativeGeneratorPlan plan,KrtNativeModule module) {
-    if (!KrtNativeAsyncRawField(module,0,plan.fault_type_offset)) { return false; }
-    int32 present = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,-1); if (present < 0) { return false; }
+bool KrtNativeLowerAsyncFaultResult(KrtNativeGeneratorPlan plan, KrtNativeModule module) {
+    if (!KrtNativeAsyncRawField(module, 0, plan.fault_type_offset)) {
+        return false;
+    }
+    int32 present = KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Branch, -1, -1);
+    if (present < 0) {
+        return false;
+    }
     module.args[present] = module.count;
-    int32 type = KrtNativeBoxTemporary(module); int32 value = KrtNativeBoxTemporary(module);
-    int32 bytes = KrtNativeBoxTemporary(module); int32 copy = KrtNativeBoxTemporary(module); int32 index = KrtNativeBoxTemporary(module);
+    int32 type = KrtNativeBoxTemporary(module);
+    int32 value = KrtNativeBoxTemporary(module);
+    int32 bytes = KrtNativeBoxTemporary(module);
+    int32 copy = KrtNativeBoxTemporary(module);
+    int32 index = KrtNativeBoxTemporary(module);
     if (type < 0 || value < 0 || bytes < 0 || copy < 0 || index < 0 ||
-        !KrtNativeAsyncRawField(module,0,plan.fault_type_offset) || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,type,0) < 0 ||
-        !KrtNativeAsyncRawField(module,0,plan.fault_value_offset) || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,value,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,type,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Compare,60,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,type,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,2,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.And,0,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.BoolNot,0,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.BoolNot,0,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.And,0,0) < 0) { return false; }
-    int32 owned = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,-1); if (owned < 0) { return false; }
+        !KrtNativeAsyncRawField(module, 0, plan.fault_type_offset) ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.StoreLocal, type, 0) < 0 ||
+        !KrtNativeAsyncRawField(module, 0, plan.fault_value_offset) ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.StoreLocal, value, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, type, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Const, 0, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Compare, 60, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, type, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Const, 2, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.And, 0, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.BoolNot, 0, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.BoolNot, 0, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.And, 0, 0) < 0) {
+        return false;
+    }
+    int32 owned = KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Branch, -1, -1);
+    if (owned < 0) {
+        return false;
+    }
     module.args[owned] = module.count;
-    if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,value,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,0,8) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Load,0,8) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,16,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Add,0,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,bytes,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,bytes,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Allocate,0,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,copy,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,0,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,index,0) < 0) { return false; }
+    if (KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, value, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Address, 0, 8) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Load, 0, 8) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Const, 16, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Add, 0, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.StoreLocal, bytes, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, bytes, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Allocate, 0, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.StoreLocal, copy, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, copy, 0) < 0) {
+        return false;
+    }
+    int32 allocated = KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Branch, -1, -1);
+    if (allocated < 0 || !KrtNativeLowerDispatchTrap(module)) {
+        return false;
+    }
+    module.extra[allocated] = allocated + 1;
+    module.args[allocated] = module.count;
+    if (KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Const, 0, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.StoreLocal, index, 0) < 0) {
+        return false;
+    }
     int32 condition = module.count;
-    if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,index,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,bytes,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Compare,60,0) < 0) { return false; }
-    int32 loop = KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Branch,-1,-1); if (loop < 0) { return false; }
+    if (KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, index, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, bytes, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Compare, 60, 0) < 0) {
+        return false;
+    }
+    int32 loop = KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Branch, -1, -1);
+    if (loop < 0) {
+        return false;
+    }
     module.args[loop] = module.count;
-    if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,copy,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,index,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,1,1) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,value,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,index,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Address,1,1) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Load,0,1) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Store,0,1) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,index,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Const,1,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Add,0,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,index,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Jump,condition,0) < 0) { return false; }
+    if (KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, copy, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, index, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Address, 1, 1) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, value, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, index, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Address, 1, 1) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Load, 0, 1) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Store, 0, 1) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, index, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Const, 1, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Add, 0, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.StoreLocal, index, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Jump, condition, 0) < 0) {
+        return false;
+    }
     module.extra[loop] = module.count;
-    if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,copy,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.StoreLocal,value,0) < 0) { return false; }
+    if (KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, copy, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.StoreLocal, value, 0) < 0) {
+        return false;
+    }
     module.extra[owned] = module.count;
-    if (KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,value,0) < 0 || KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.LoadLocal,type,0) < 0 ||
-        KrtNativeGeneratorRaw(module,(int32)KrtNativeOp.Throw,0,0) < 0) { return false; }
-    module.extra[present] = module.count; return true;
+    if (KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, value, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.LoadLocal, type, 0) < 0 ||
+        KrtNativeGeneratorRaw(module, (int32)KrtNativeOp.Throw, 0, 0) < 0) {
+        return false;
+    }
+    module.extra[present] = module.count;
+    return true;
 }

@@ -2,40 +2,63 @@
 // same machine word. Keep the source's semantic annotation unchanged: it can
 // be wider than the converted type, and remains a conservative description.
 bool KrtSsaEliminateNormalizedCasts(KrtSsaModule ssa) {
-    if(ssa==null||ssa.semantic_types==null||ssa.semantic_widths==null){return false;}
+    if (ssa == null || ssa.semantic_types == null || ssa.semantic_widths == null) {
+        return false;
+    }
     KrtSsaPrepareReturnRanges(ssa);
-    int32[] aliases=new int32[ssa.count];
-    if(aliases==null){return false;}
-    int32 value=0;
-    while(value<ssa.count){aliases[value]=value;value++;}
-    value=0;
-    while(value<ssa.count){
-        int32 operand=0;int32 start=ssa.operand_starts[value];
-        while(operand<ssa.operand_counts[value]){
-            ssa.operands[start+operand]=KrtSsaCanonicalAlias(aliases,ssa.operands[start+operand]);operand++;
+    int32[] aliases = new int32[ssa.count];
+    if (aliases == null) {
+        return false;
+    }
+    int32 value = 0;
+    while (value < ssa.count) {
+        aliases[value] = value;
+        value++;
+    }
+    value = 0;
+    while (value < ssa.count) {
+        int32 operand = 0;
+        int32 start = ssa.operand_starts[value];
+        while (operand < ssa.operand_counts[value]) {
+            ssa.operands[start + operand] = KrtSsaCanonicalAlias(aliases, ssa.operands[start + operand]);
+            operand++;
         }
-        if(ssa.ops[value]==28&&ssa.operand_counts[value]==1&&KrtSsaPureScalar(ssa,value)){
-            int32 source=ssa.operands[start];int32 budget=64;
-            if(source!=value&&ssa.types[value]==ssa.types[source]&&ssa.widths[value]==ssa.widths[source]&&
-                KrtSsaIntegerNormalized(ssa,source,ssa.args[value],0,ref budget)){
-                aliases[value]=source;ssa.ops[value]=0;ssa.results[value]=false;ssa.operand_counts[value]=0;
-                ssa.types[value]=0;ssa.widths[value]=0;
+        if (ssa.ops[value] == 28 && ssa.operand_counts[value] == 1 && KrtSsaPureScalar(ssa, value)) {
+            int32 source = ssa.operands[start];
+            int32 budget = 64;
+            if (source != value && ssa.types[value] == ssa.types[source] && ssa.widths[value] == ssa.widths[source] &&
+                KrtSsaIntegerNormalized(ssa, source, ssa.args[value], 0, ref budget)) {
+                aliases[value] = source;
+                ssa.ops[value] = 0;
+                ssa.results[value] = false;
+                ssa.operand_counts[value] = 0;
+                ssa.types[value] = 0;
+                ssa.widths[value] = 0;
             }
         }
         value++;
     }
-    value=0;
-    while(value<ssa.count){
-        int32 operand=0;int32 start=ssa.operand_starts[value];
-        while(operand<ssa.operand_counts[value]){
-            ssa.operands[start+operand]=KrtSsaCanonicalAlias(aliases,ssa.operands[start+operand]);operand++;
+    value = 0;
+    while (value < ssa.count) {
+        int32 operand = 0;
+        int32 start = ssa.operand_starts[value];
+        while (operand < ssa.operand_counts[value]) {
+            ssa.operands[start + operand] = KrtSsaCanonicalAlias(aliases, ssa.operands[start + operand]);
+            operand++;
         }
-        ssa.uses[value]=0;value++;
+        ssa.uses[value] = 0;
+        value++;
     }
-    value=0;
-    while(value<ssa.count){
-        int32 operand=0;int32 start=ssa.operand_starts[value];
-        while(operand<ssa.operand_counts[value]){ssa.uses[ssa.operands[start+operand]]++;operand++;}value++;
+    value = 0;
+    while (value < ssa.count) {
+        int32 operand = 0;
+        int32 start = ssa.operand_starts[value];
+        while (operand < ssa.operand_counts[value]) {
+            ssa.uses[ssa.operands[start + operand]]++;
+            operand++;
+        }
+        value++;
     }
-    delete aliases;return true;
+    delete aliases;
+    return true;
 }

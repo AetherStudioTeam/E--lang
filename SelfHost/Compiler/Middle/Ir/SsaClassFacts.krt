@@ -12,71 +12,120 @@ class KrtSsaClassFacts {
 }
 
 KrtSsaClassFacts KrtSsaClassFactsNew(KrtSsaModule ssa) {
-    KrtSsaClassFacts facts=new KrtSsaClassFacts();
-    facts.origins=new int32[ssa.count];facts.descriptors=new int32[ssa.count];
-    facts.initializers=new int32[ssa.count];facts.invalidates=new bool[ssa.count];
-    facts.safe_functions=new bool[ssa.function_count];
-    facts.allocator= -1;
-    facts.boundaries=new bool[ssa.function_count];int32 function_index=0;KrtAstNode function_node=ssa.source.function_ast;
-    while(function_index<ssa.function_count){
-        facts.boundaries[function_index]=function_node!=null&&function_node.syntax_foreign_c;
-        if(ssa.source.managed_functions!=null&&function_index==ssa.source.managed_functions[0]&&
-           function_node!=null&&function_node.native_runtime_builtin){facts.allocator=function_index;}
-        function_index++;if(function_node!=null){function_node=function_node.next;}
+    KrtSsaClassFacts facts = new KrtSsaClassFacts();
+    if (facts == null) {
+        return null;
     }
-    facts.records=new KrtNativeRuntimeType[ssa.source.runtime_type_count];
-    KrtNativeRuntimeType record=ssa.source.runtime_types;
-    while(record!=null){facts.records[record.index]=record;record=record.next;}
-    int32 value=0;
-    while(value<ssa.count){
-        facts.origins[value]= -1;facts.descriptors[value]= -1;facts.initializers[value]= -1;
-        bool allocated=ssa.ops[value]==24&&ssa.args[value]==0;
-        if(ssa.ops[value]==19&&facts.allocator>=0&&ssa.args[value]==facts.allocator&&ssa.operand_counts[value]==2){
-            int32 stride=ssa.operands[ssa.operand_starts[value]+1];
-            allocated=ssa.ops[stride]==1&&ssa.args[stride]==0;
+    facts.origins = new int32[ssa.count];
+    facts.descriptors = new int32[ssa.count];
+    facts.initializers = new int32[ssa.count];
+    facts.invalidates = new bool[ssa.count];
+    facts.safe_functions = new bool[ssa.function_count];
+    facts.allocator = -1;
+    facts.boundaries = new bool[ssa.function_count];
+    facts.records = new KrtNativeRuntimeType[ssa.source.runtime_type_count];
+    if (facts.origins == null || facts.descriptors == null || facts.initializers == null || facts.invalidates == null ||
+        facts.safe_functions == null || facts.boundaries == null || facts.records == null) {
+        delete facts.origins;
+        delete facts.descriptors;
+        delete facts.initializers;
+        delete facts.invalidates;
+        delete facts.safe_functions;
+        delete facts.boundaries;
+        delete facts.records;
+        delete facts;
+        return null;
+    }
+    int32 function_index = 0;
+    KrtAstNode function_node = ssa.source.function_ast;
+    while (function_index < ssa.function_count) {
+        facts.boundaries[function_index] = function_node != null && function_node.syntax_foreign_c;
+        if (ssa.source.managed_functions != null && function_index == ssa.source.managed_functions[0] &&
+            function_node != null && function_node.native_runtime_builtin) {
+            facts.allocator = function_index;
         }
-        if(allocated){facts.origins[value]=value;}
+        function_index++;
+        if (function_node != null) {
+            function_node = function_node.next;
+        }
+    }
+    KrtNativeRuntimeType record = ssa.source.runtime_types;
+    while (record != null) {
+        facts.records[record.index] = record;
+        record = record.next;
+    }
+    int32 value = 0;
+    while (value < ssa.count) {
+        facts.origins[value] = -1;
+        facts.descriptors[value] = -1;
+        facts.initializers[value] = -1;
+        bool allocated = ssa.ops[value] == 24 && ssa.args[value] == 0;
+        if (ssa.ops[value] == 19 && facts.allocator >= 0 && ssa.args[value] == facts.allocator &&
+            ssa.operand_counts[value] == 2) {
+            int32 stride = ssa.operands[ssa.operand_starts[value] + 1];
+            allocated = ssa.ops[stride] == 1 && ssa.args[stride] == 0;
+        }
+        if (allocated) {
+            facts.origins[value] = value;
+        }
         value++;
     }
-    bool changed=true;
-    while(changed){
-        changed=false;value=0;
-        while(value<ssa.count){
-            if(facts.origins[value]<0){
-                int32 op=ssa.ops[value];int32 start=ssa.operand_starts[value];int32 count=ssa.operand_counts[value];
-                int32 origin= -1;
-                if(op==28&&count==1&&(ssa.args[value]==8||ssa.args[value]== -8)){
-                    origin=facts.origins[ssa.operands[start]];
-                }else if(op==101&&count>0){
-                    bool identical=true;int32 operand=0;
-                    while(operand<count){
-                        int32 incoming=ssa.operands[start+operand];
-                        if(incoming!=value){
-                            int32 candidate=facts.origins[incoming];
-                            if(candidate<0||(origin>=0&&candidate!=origin)){identical=false;break;}
-                            origin=candidate;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        value = 0;
+        while (value < ssa.count) {
+            if (facts.origins[value] < 0) {
+                int32 op = ssa.ops[value];
+                int32 start = ssa.operand_starts[value];
+                int32 count = ssa.operand_counts[value];
+                int32 origin = -1;
+                if (op == 28 && count == 1 && (ssa.args[value] == 8 || ssa.args[value] == -8)) {
+                    origin = facts.origins[ssa.operands[start]];
+                } else if (op == 101 && count > 0) {
+                    bool identical = true;
+                    int32 operand = 0;
+                    while (operand < count) {
+                        int32 incoming = ssa.operands[start + operand];
+                        if (incoming != value) {
+                            int32 candidate = facts.origins[incoming];
+                            if (candidate < 0 || (origin >= 0 && candidate != origin)) {
+                                identical = false;
+                                break;
+                            }
+                            origin = candidate;
                         }
                         operand++;
                     }
-                    if(!identical){origin= -1;}
+                    if (!identical) {
+                        origin = -1;
+                    }
                 }
-                if(origin>=0){facts.origins[value]=origin;changed=true;}
+                if (origin >= 0) {
+                    facts.origins[value] = origin;
+                    changed = true;
+                }
             }
             value++;
         }
     }
-    value=0;
-    while(value<ssa.count){
-        if(ssa.ops[value]==23&&ssa.operand_counts[value]==2){
-            int32 address=ssa.operands[ssa.operand_starts[value]];
-            int32 origin=facts.origins[address];
-            if(origin>=0&&ssa.args[value]==0){
-                int32 descriptor=ssa.operands[ssa.operand_starts[value]+1];
-                int32 index=ssa.ops[descriptor]==74?(int32)ssa.args[descriptor]: -1;
-                bool nominal=ssa.extra[value]==8&&index>=0&&index<ssa.source.runtime_type_count&&
-                    facts.records[index]!=null&&facts.records[index].kind==1;
-                if(facts.initializers[origin]!= -1||!nominal){facts.initializers[origin]= -2;facts.descriptors[origin]= -1;}
-                else{facts.initializers[origin]=value;facts.descriptors[origin]=index;}
+    value = 0;
+    while (value < ssa.count) {
+        if (ssa.ops[value] == 23 && ssa.operand_counts[value] == 2) {
+            int32 address = ssa.operands[ssa.operand_starts[value]];
+            int32 origin = facts.origins[address];
+            if (origin >= 0 && ssa.args[value] == 0) {
+                int32 descriptor = ssa.operands[ssa.operand_starts[value] + 1];
+                int32 index = ssa.ops[descriptor] == 74 ? (int32)ssa.args[descriptor] : -1;
+                bool nominal = ssa.extra[value] == 8 && index >= 0 && index < ssa.source.runtime_type_count &&
+                    facts.records[index] != null && facts.records[index].kind == 1;
+                if (facts.initializers[origin] != -1 || !nominal) {
+                    facts.initializers[origin] = -2;
+                    facts.descriptors[origin] = -1;
+                } else {
+                    facts.initializers[origin] = value;
+                    facts.descriptors[origin] = index;
+                }
             }
         }
         value++;
@@ -87,211 +136,391 @@ KrtSsaClassFacts KrtSsaClassFactsNew(KrtSsaModule ssa) {
 // Writes through language field addresses cannot reach an object header.
 // Arbitrary pointer arithmetic, loaded pointers and ref parameters remain
 // unknown; this proof never trusts a pointer's surface annotation.
-bool KrtSsaClassSafeAddress(KrtSsaModule ssa,int32 value,int32 depth) {
-    if(value<0||value>=ssa.count||depth>=32){return false;}
-    int32 op=ssa.ops[value];int32 count=ssa.operand_counts[value];int32 start=ssa.operand_starts[value];
-    if(op==29||op==44||op==70||op==30){return true;}
-    if(op==82){return ssa.args[value]>=8;}
-    if(op==21&&ssa.args[value]==0&&ssa.extra[value]>=0&&count==1){
-        return KrtSsaClassSafeAddress(ssa,ssa.operands[start],depth+1);
+bool KrtSsaClassSafeAddress(KrtSsaModule ssa, int32 value, int32 depth) {
+    if (value < 0 || value >= ssa.count || depth >= 32) {
+        return false;
     }
-    if(op==28&&count==1&&(ssa.args[value]==8||ssa.args[value]== -8)){
-        return KrtSsaClassSafeAddress(ssa,ssa.operands[start],depth+1);
+    int32 op = ssa.ops[value];
+    int32 count = ssa.operand_counts[value];
+    int32 start = ssa.operand_starts[value];
+    if (op == 29 || op == 44 || op == 70 || op == 30) {
+        return true;
+    }
+    if (op == 82) {
+        return ssa.args[value] >= 8;
+    }
+    if (op == 21 && ssa.args[value] == 0 && ssa.extra[value] >= 0 && count == 1) {
+        return KrtSsaClassSafeAddress(ssa, ssa.operands[start], depth + 1);
+    }
+    if (op == 28 && count == 1 && (ssa.args[value] == 8 || ssa.args[value] == -8)) {
+        return KrtSsaClassSafeAddress(ssa, ssa.operands[start], depth + 1);
     }
     return false;
 }
 
-bool KrtSsaClassLocalEffectSafe(KrtSsaModule ssa,KrtSsaClassFacts facts,int32 value) {
-    int32 op=ssa.ops[value];int32 start=ssa.operand_starts[value];
-    if(op==23){
-        int32 address=ssa.operands[start];int32 origin=facts.origins[address];
-        if(origin>=0&&facts.initializers[origin]==value){return true;}
-        return ssa.args[value]>=0&&KrtSsaClassSafeAddress(ssa,address,0);
+bool KrtSsaClassLocalEffectSafe(KrtSsaModule ssa, KrtSsaClassFacts facts, int32 value) {
+    int32 op = ssa.ops[value];
+    int32 start = ssa.operand_starts[value];
+    if (op == 23) {
+        int32 address = ssa.operands[start];
+        int32 origin = facts.origins[address];
+        if (origin >= 0 && facts.initializers[origin] == value) {
+            return true;
+        }
+        return ssa.args[value] >= 0 && KrtSsaClassSafeAddress(ssa, address, 0);
     }
-    if(op==33||op==71||op==72||op==83){return KrtSsaClassSafeAddress(ssa,ssa.operands[start],0);}
+    if (op == 33 || op == 71 || op == 72 || op == 83) {
+        return KrtSsaClassSafeAddress(ssa, ssa.operands[start], 0);
+    }
     // Allocations and concatenation may run user finalizers at a safepoint.
     // Calls are handled by a transitive summary below. Unknown native memory
     // effects and lifetime ends invalidate earlier descriptor facts.
-    return op!=24&&op!=26&&op!=34&&op!=36&&op!=46&&op!=81;
+    return op != 24 && op != 26 && op != 34 && op != 36 && op != 46 && op != 81;
 }
 
-void KrtSsaClassSummarizeEffects(KrtSsaModule ssa,KrtSsaClassFacts facts) {
-    int32[] heads=new int32[ssa.function_count];int32[] queue=new int32[ssa.function_count];
-    int32 calls=0;int32 value=0;
-    while(value<ssa.count){if(ssa.ops[value]==19){calls++;}value++;}
-    int32[] callers=new int32[calls];int32[] next=new int32[calls];int32 edge=0;
-    int32 function_index=0;
-    while(function_index<ssa.function_count){heads[function_index]= -1;function_index++;}
-    int32 queued=0;function_index=0;
-    while(function_index<ssa.function_count){
-        bool safe=!ssa.handlers[function_index]&&!facts.boundaries[function_index];value=ssa.starts[function_index];
-        while(value<ssa.ends[function_index]){
-            if(ssa.ops[value]==19){
-                int64 callee=ssa.args[value];
-                if(callee<0||callee>=ssa.function_count){safe=false;}
-                else{callers[edge]=function_index;next[edge]=heads[(int32)callee];heads[(int32)callee]=edge;edge++;}
-            }else if(!KrtSsaClassLocalEffectSafe(ssa,facts,value)){safe=false;}
+bool KrtSsaClassSummarizeEffects(KrtSsaModule ssa, KrtSsaClassFacts facts) {
+    int32[] heads = new int32[ssa.function_count];
+    int32[] queue = new int32[ssa.function_count];
+    int32 calls = 0;
+    int32 value = 0;
+    while (value < ssa.count) {
+        if (ssa.ops[value] == 19) {
+            calls++;
+        }
+        value++;
+    }
+    int32[] callers = new int32[calls];
+    int32[] next = new int32[calls];
+    if (heads == null || queue == null || callers == null || next == null) {
+        delete heads;
+        delete queue;
+        delete callers;
+        delete next;
+        return false;
+    }
+    int32 edge = 0;
+    int32 function_index = 0;
+    while (function_index < ssa.function_count) {
+        heads[function_index] = -1;
+        function_index++;
+    }
+    int32 queued = 0;
+    function_index = 0;
+    while (function_index < ssa.function_count) {
+        bool safe = !ssa.handlers[function_index] && !facts.boundaries[function_index];
+        value = ssa.starts[function_index];
+        while (value < ssa.ends[function_index]) {
+            if (ssa.ops[value] == 19) {
+                int64 callee = ssa.args[value];
+                if (callee < 0 || callee >= ssa.function_count) {
+                    safe = false;
+                } else {
+                    callers[edge] = function_index;
+                    next[edge] = heads[(int32)callee];
+                    heads[(int32)callee] = edge;
+                    edge++;
+                }
+            } else if (!KrtSsaClassLocalEffectSafe(ssa, facts, value)) {
+                safe = false;
+            }
             value++;
         }
-        facts.safe_functions[function_index]=safe;
-        if(!safe){queue[queued]=function_index;queued++;}function_index++;
+        facts.safe_functions[function_index] = safe;
+        if (!safe) {
+            queue[queued] = function_index;
+            queued++;
+        }
+        function_index++;
     }
-    int32 cursor=0;
-    while(cursor<queued){
-        edge=heads[queue[cursor]];
-        while(edge>=0){
-            int32 caller=callers[edge];
-            if(facts.safe_functions[caller]){facts.safe_functions[caller]=false;queue[queued]=caller;queued++;}
-            edge=next[edge];
+    int32 cursor = 0;
+    while (cursor < queued) {
+        edge = heads[queue[cursor]];
+        while (edge >= 0) {
+            int32 caller = callers[edge];
+            if (facts.safe_functions[caller]) {
+                facts.safe_functions[caller] = false;
+                queue[queued] = caller;
+                queued++;
+            }
+            edge = next[edge];
         }
         cursor++;
     }
-    value=0;
-    while(value<ssa.count){
-        if(ssa.ops[value]==19){
-            int64 callee=ssa.args[value];
-            facts.invalidates[value]=callee<0||callee>=ssa.function_count||!facts.safe_functions[(int32)callee];
-        }else{facts.invalidates[value]=!KrtSsaClassLocalEffectSafe(ssa,facts,value);}
+    value = 0;
+    while (value < ssa.count) {
+        if (ssa.ops[value] == 19) {
+            int64 callee = ssa.args[value];
+            facts.invalidates[value] = callee < 0 || callee >= ssa.function_count ||
+                !facts.safe_functions[(int32)callee];
+        } else {
+            facts.invalidates[value] = !KrtSsaClassLocalEffectSafe(ssa, facts, value);
+        }
         value++;
     }
-    delete heads;delete queue;delete callers;delete next;
+    delete heads;
+    delete queue;
+    delete callers;
+    delete next;
+    return true;
 }
 
-bool KrtSsaClassNullEdge(KrtSsaModule ssa,KrtSsaClassFacts facts,int32 block,int32 target,int32 origin) {
-    int32 value=ssa.block_ends[block]-1;
-    return ssa.ops[value]==18&&ssa.block_right[block]==target&&ssa.block_left[block]!=target&&ssa.operand_counts[value]==1&&
-        facts.origins[ssa.operands[ssa.operand_starts[value]]]==origin;
+bool KrtSsaClassNullEdge(KrtSsaModule ssa, KrtSsaClassFacts facts, int32 block, int32 target, int32 origin) {
+    int32 value = ssa.block_ends[block] - 1;
+    return ssa.ops[value] == 18 && ssa.block_right[block] == target && ssa.block_left[block] != target &&
+        ssa.operand_counts[value] == 1 && facts.origins[ssa.operands[ssa.operand_starts[value]]] == origin;
 }
 
-bool KrtSsaClassNonNullEdge(KrtSsaModule ssa,KrtSsaClassFacts facts,int32 block,int32 target,int32 origin) {
-    int32 value=ssa.block_ends[block]-1;
-    return ssa.ops[value]==18&&ssa.block_left[block]==target&&ssa.block_right[block]!=target&&ssa.operand_counts[value]==1&&
-        facts.origins[ssa.operands[ssa.operand_starts[value]]]==origin;
+bool KrtSsaClassNonNullEdge(KrtSsaModule ssa, KrtSsaClassFacts facts, int32 block, int32 target, int32 origin) {
+    int32 value = ssa.block_ends[block] - 1;
+    return ssa.ops[value] == 18 && ssa.block_left[block] == target && ssa.block_right[block] != target &&
+        ssa.operand_counts[value] == 1 && facts.origins[ssa.operands[ssa.operand_starts[value]]] == origin;
 }
 
-bool KrtSsaClassTransfer(KrtSsaModule ssa,KrtSsaClassFacts facts,int32 block,int32 origin,bool initialized) {
-    int32 value=ssa.block_starts[block];
-    while(value<ssa.block_ends[block]){
-        if(value==origin){initialized=false;}
-        else if(value==facts.initializers[origin]){initialized=true;}
-        else if(facts.invalidates[value]){initialized=false;}
+bool KrtSsaClassTransfer(KrtSsaModule ssa, KrtSsaClassFacts facts, int32 block, int32 origin, bool initialized) {
+    int32 value = ssa.block_starts[block];
+    while (value < ssa.block_ends[block]) {
+        if (value == origin) {
+            initialized = false;
+        } else if (value == facts.initializers[origin]) {
+            initialized = true;
+        } else if (facts.invalidates[value]) {
+            initialized = false;
+        }
         value++;
     }
     return initialized;
 }
 
-bool KrtSsaClassNonNullTransfer(KrtSsaModule ssa,KrtSsaClassFacts facts,int32 block,int32 origin,bool nonnull) {
-    int32 value=ssa.block_starts[block];
-    while(value<ssa.block_ends[block]){
-        if(value==origin){nonnull=false;}
-        else if(value==facts.initializers[origin]){nonnull=true;}
-        else if(ssa.ops[value]==82&&facts.origins[ssa.operands[ssa.operand_starts[value]]]==origin){nonnull=true;}
-        else if(facts.invalidates[value]){nonnull=false;}
+bool KrtSsaClassNonNullTransfer(KrtSsaModule ssa, KrtSsaClassFacts facts, int32 block, int32 origin, bool nonnull) {
+    int32 value = ssa.block_starts[block];
+    while (value < ssa.block_ends[block]) {
+        if (value == origin) {
+            nonnull = false;
+        } else if (value == facts.initializers[origin]) {
+            nonnull = true;
+        } else if (ssa.ops[value] == 82 && facts.origins[ssa.operands[ssa.operand_starts[value]]] == origin) {
+            nonnull = true;
+        } else if (facts.invalidates[value]) {
+            nonnull = false;
+        }
         value++;
     }
     return nonnull;
 }
 
-int64 KrtSsaClassFieldOffset(KrtSsaClassFacts facts,int32 actual,int32 owner,int64 offset) {
-    KrtNativeRuntimeType actual_record=facts.records[actual];KrtNativeRuntimeType owner_record=facts.records[owner];
-    if(actual_record==null||owner_record==null||actual_record.kind!=1||owner_record.kind!=1){return -1;}
-    KrtAstNode type=actual_record.shape.native_type;KrtAstNode target=owner_record.shape.native_type;
-    if(type==null||target==null||offset<8||offset>=target.native_size){return -1;}
-    int64 delta=0;
-    if(type.native_class_bases!=null){
-        KrtAstNode entry=KrtNativeClassBaseEntry(type,target);
-        if(entry==null||entry.native_offset<0){return -1;}
-        delta=(int64)entry.native_offset-target.native_class_own_offset;
-    }else if(!KrtNativeDerivesFrom(type,target)){return -1;}
-    offset=offset+delta;return offset>=8&&offset<=2147483647?offset: -1;
+int64 KrtSsaClassFieldOffset(KrtSsaClassFacts facts, int32 actual, int32 owner, int64 offset) {
+    KrtNativeRuntimeType actual_record = facts.records[actual];
+    KrtNativeRuntimeType owner_record = facts.records[owner];
+    if (actual_record == null || owner_record == null || actual_record.kind != 1 || owner_record.kind != 1) {
+        return -1;
+    }
+    KrtAstNode type = actual_record.shape.native_type;
+    KrtAstNode target = owner_record.shape.native_type;
+    if (type == null || target == null || offset < 8 || offset >= target.native_size) {
+        return -1;
+    }
+    int64 delta = 0;
+    if (type.native_class_bases != null) {
+        KrtAstNode entry = KrtNativeClassBaseEntry(type, target);
+        if (entry == null || entry.native_offset < 0) {
+            return -1;
+        }
+        delta = (int64)entry.native_offset - target.native_class_own_offset;
+    } else if (!KrtNativeDerivesFrom(type, target)) {
+        return -1;
+    }
+    offset = offset + delta;
+    return offset >= 8 && offset <= 2147483647 ? offset : -1;
 }
 
-void KrtSsaClassFoldField(KrtSsaModule ssa,KrtSsaClassFacts facts,int32 value,int32 origin,bool nonnull) {
-    int32 start=ssa.operand_starts[value];int32 owner=ssa.operands[start+1];
+void KrtSsaClassFoldField(KrtSsaModule ssa, KrtSsaClassFacts facts, int32 value, int32 origin, bool nonnull) {
+    int32 start = ssa.operand_starts[value];
+    int32 owner = ssa.operands[start + 1];
     // Lowering emits the owner's descriptor immediately before this lookup.
     // Reuse that private slot for the header read, preserving the original
     // null/read trap without moving it across another observable operation.
-    if(owner!=value-1||ssa.ops[owner]!=74||ssa.uses[owner]!=1||ssa.value_blocks[owner]!=ssa.value_blocks[value]){return;}
-    int64 offset=KrtSsaClassFieldOffset(facts,facts.descriptors[origin],(int32)ssa.args[owner],ssa.args[value]);
-    if(offset<0){return;}
-    if(nonnull){
-        ssa.ops[owner]=0;ssa.results[owner]=false;ssa.operand_counts[owner]=0;ssa.types[owner]=0;ssa.widths[owner]=0;
-    }else{
-        ssa.ops[owner]=22;ssa.args[owner]=0;ssa.extra[owner]=8;
-        ssa.operand_starts[owner]=start;ssa.operand_counts[owner]=1;
-        ssa.semantic_types[owner]=1;ssa.semantic_widths[owner]=8;
+    if (owner != value - 1 || ssa.ops[owner] != 74 || ssa.uses[owner] != 1 ||
+        ssa.value_blocks[owner] != ssa.value_blocks[value]) {
+        return;
     }
-    ssa.ops[value]=21;ssa.args[value]=0;ssa.extra[value]=offset;ssa.operand_counts[value]=1;
+    int64 offset = KrtSsaClassFieldOffset(facts, facts.descriptors[origin], (int32)ssa.args[owner], ssa.args[value]);
+    if (offset < 0) {
+        return;
+    }
+    if (nonnull) {
+        ssa.ops[owner] = 0;
+        ssa.results[owner] = false;
+        ssa.operand_counts[owner] = 0;
+        ssa.types[owner] = 0;
+        ssa.widths[owner] = 0;
+    } else {
+        ssa.ops[owner] = 22;
+        ssa.args[owner] = 0;
+        ssa.extra[owner] = 8;
+        ssa.operand_starts[owner] = start;
+        ssa.operand_counts[owner] = 1;
+        ssa.semantic_types[owner] = 1;
+        ssa.semantic_widths[owner] = 8;
+    }
+    ssa.ops[value] = 21;
+    ssa.args[value] = 0;
+    ssa.extra[value] = offset;
+    ssa.operand_counts[value] = 1;
 }
 
 bool KrtSsaFoldClassFields(KrtSsaModule ssa) {
-    if(ssa.source.runtime_type_count==0){return true;}
-    KrtSsaClassFacts facts=KrtSsaClassFactsNew(ssa);KrtSsaClassSummarizeEffects(ssa,facts);
-    int32[] heads=new int32[ssa.block_count];int32[] predecessors=new int32[ssa.block_count*2];
-    int32[] next=new int32[ssa.block_count*2];int32 edge=0;int32 block=0;
-    while(block<ssa.block_count){heads[block]= -1;block++;}block=0;
-    while(block<ssa.block_count){
-        int32 side=0;
-        while(side<2){
-            int32 target=side==0?ssa.block_left[block]:ssa.block_right[block];
-            if(target>=0&&(side==0||target!=ssa.block_left[block])){
-                predecessors[edge]=block;next[edge]=heads[target];heads[target]=edge;edge++;
+    if (ssa.source.runtime_type_count == 0) {
+        return true;
+    }
+    KrtSsaClassFacts facts = KrtSsaClassFactsNew(ssa);
+    if (facts == null) {
+        return false;
+    }
+    if (!KrtSsaClassSummarizeEffects(ssa, facts)) {
+        delete facts.origins;
+        delete facts.descriptors;
+        delete facts.initializers;
+        delete facts.safe_functions;
+        delete facts.invalidates;
+        delete facts.boundaries;
+        delete facts.records;
+        delete facts;
+        return false;
+    }
+    int32[] heads = new int32[ssa.block_count];
+    int32[] predecessors = new int32[ssa.block_count * 2];
+    int32[] next = new int32[ssa.block_count * 2];
+    bool[] incoming = new bool[ssa.block_count];
+    bool[] outgoing = new bool[ssa.block_count];
+    bool[] incoming_nonnull = new bool[ssa.block_count];
+    bool[] outgoing_nonnull = new bool[ssa.block_count];
+    bool[] needed = new bool[ssa.count];
+    if (heads == null || predecessors == null || next == null || incoming == null || outgoing == null ||
+        incoming_nonnull == null || outgoing_nonnull == null || needed == null) {
+        delete heads;
+        delete predecessors;
+        delete next;
+        delete incoming;
+        delete outgoing;
+        delete incoming_nonnull;
+        delete outgoing_nonnull;
+        delete needed;
+        delete facts.origins;
+        delete facts.descriptors;
+        delete facts.initializers;
+        delete facts.safe_functions;
+        delete facts.invalidates;
+        delete facts.boundaries;
+        delete facts.records;
+        delete facts;
+        return false;
+    }
+    int32 edge = 0;
+    int32 block = 0;
+    while (block < ssa.block_count) {
+        heads[block] = -1;
+        block++;
+    }
+    block = 0;
+    while (block < ssa.block_count) {
+        int32 side = 0;
+        while (side < 2) {
+            int32 target = side == 0 ? ssa.block_left[block] : ssa.block_right[block];
+            if (target >= 0 && (side == 0 || target != ssa.block_left[block])) {
+                predecessors[edge] = block;
+                next[edge] = heads[target];
+                heads[target] = edge;
+                edge++;
             }
             side++;
         }
         block++;
     }
-    bool[] incoming=new bool[ssa.block_count];bool[] outgoing=new bool[ssa.block_count];
-    bool[] incoming_nonnull=new bool[ssa.block_count];bool[] outgoing_nonnull=new bool[ssa.block_count];
-    bool[] needed=new bool[ssa.count];int32 value=0;
-    while(value<ssa.count){
-        if(ssa.ops[value]==82){int32 origin=facts.origins[ssa.operands[ssa.operand_starts[value]]];if(origin>=0){needed[origin]=true;}}
+    int32 value = 0;
+    while (value < ssa.count) {
+        if (ssa.ops[value] == 82) {
+            int32 origin = facts.origins[ssa.operands[ssa.operand_starts[value]]];
+            if (origin >= 0) {
+                needed[origin] = true;
+            }
+        }
         value++;
     }
-    int64 work=0;int32 origin=0;
-    while(origin<ssa.count){
-        if(needed[origin]&&facts.descriptors[origin]>=0&&facts.initializers[origin]>=0){
-            int32 function_index=ssa.block_functions[ssa.value_blocks[origin]];
-            int32 first=ssa.function_blocks[function_index];int32 last=first+ssa.function_block_counts[function_index];
+    int64 work = 0;
+    int32 origin = 0;
+    while (origin < ssa.count) {
+        if (needed[origin] && facts.descriptors[origin] >= 0 && facts.initializers[origin] >= 0) {
+            int32 function_index = ssa.block_functions[ssa.value_blocks[origin]];
+            int32 first = ssa.function_blocks[function_index];
+            int32 last = first + ssa.function_block_counts[function_index];
             // Optimization effort is bounded independently of language limits.
             // Large functions retain the complete runtime lookup protocol.
-            int64 cost=(int64)(last-first)*(ssa.ends[function_index]-ssa.starts[function_index]);
-            if(!ssa.handlers[function_index]&&!facts.boundaries[function_index]&&
-                cost>=0&&cost<=1048576-work){
-                work+=cost;
-                block=first;
-                while(block<last){
-                    incoming[block]=block!=first;outgoing[block]=block!=first;
-                    incoming_nonnull[block]=block!=first;outgoing_nonnull[block]=block!=first;block++;
+            int64 cost = (int64)(last - first) * (ssa.ends[function_index] - ssa.starts[function_index]);
+            if (!ssa.handlers[function_index] && !facts.boundaries[function_index] && cost >= 0 &&
+                cost <= 1048576 - work) {
+                work += cost;
+                block = first;
+                while (block < last) {
+                    incoming[block] = block != first;
+                    outgoing[block] = block != first;
+                    incoming_nonnull[block] = block != first;
+                    outgoing_nonnull[block] = block != first;
+                    block++;
                 }
-                bool changed=true;
-                while(changed){
-                    changed=false;block=first;
-                    while(block<last){
-                        bool state=block!=first&&heads[block]>=0;bool nonnull=state;edge=heads[block];
-                        while(edge>=0){
-                            int32 predecessor=predecessors[edge];
-                            state=state&&(outgoing[predecessor]||KrtSsaClassNullEdge(ssa,facts,predecessor,block,origin));
-                            nonnull=nonnull&&(outgoing_nonnull[predecessor]||KrtSsaClassNonNullEdge(ssa,facts,predecessor,block,origin));edge=next[edge];
+                bool changed = true;
+                while (changed) {
+                    changed = false;
+                    block = first;
+                    while (block < last) {
+                        bool state = block != first && heads[block] >= 0;
+                        bool nonnull = state;
+                        edge = heads[block];
+                        while (edge >= 0) {
+                            int32 predecessor = predecessors[edge];
+                            state = state &&
+                                (outgoing[predecessor] || KrtSsaClassNullEdge(ssa, facts, predecessor, block, origin));
+                            nonnull = nonnull && (outgoing_nonnull[predecessor] ||
+                                KrtSsaClassNonNullEdge(ssa, facts, predecessor, block, origin));
+                            edge = next[edge];
                         }
-                        incoming[block]=state;incoming_nonnull[block]=nonnull;
-                        bool result=KrtSsaClassTransfer(ssa,facts,block,origin,state);
-                        if(outgoing[block]!=result){outgoing[block]=result;changed=true;}
-                        result=KrtSsaClassNonNullTransfer(ssa,facts,block,origin,nonnull);
-                        if(outgoing_nonnull[block]!=result){outgoing_nonnull[block]=result;changed=true;}
+                        incoming[block] = state;
+                        incoming_nonnull[block] = nonnull;
+                        bool result = KrtSsaClassTransfer(ssa, facts, block, origin, state);
+                        if (outgoing[block] != result) {
+                            outgoing[block] = result;
+                            changed = true;
+                        }
+                        result = KrtSsaClassNonNullTransfer(ssa, facts, block, origin, nonnull);
+                        if (outgoing_nonnull[block] != result) {
+                            outgoing_nonnull[block] = result;
+                            changed = true;
+                        }
                         block++;
                     }
                 }
-                block=first;
-                while(block<last){
-                    bool state=incoming[block];bool nonnull=incoming_nonnull[block];value=ssa.block_starts[block];
-                    while(value<ssa.block_ends[block]){
-                        bool checked=ssa.ops[value]==82&&facts.origins[ssa.operands[ssa.operand_starts[value]]]==origin;
-                        if(checked&&state){KrtSsaClassFoldField(ssa,facts,value,origin,nonnull);}
-                        if(value==origin){state=false;nonnull=false;}
-                        else if(value==facts.initializers[origin]){state=true;nonnull=true;}
-                        else if(checked){nonnull=true;}
-                        else if(facts.invalidates[value]){state=false;nonnull=false;}
+                block = first;
+                while (block < last) {
+                    bool state = incoming[block];
+                    bool nonnull = incoming_nonnull[block];
+                    value = ssa.block_starts[block];
+                    while (value < ssa.block_ends[block]) {
+                        bool checked = ssa.ops[value] == 82 &&
+                            facts.origins[ssa.operands[ssa.operand_starts[value]]] == origin;
+                        if (checked && state) {
+                            KrtSsaClassFoldField(ssa, facts, value, origin, nonnull);
+                        }
+                        if (value == origin) {
+                            state = false;
+                            nonnull = false;
+                        } else if (value == facts.initializers[origin]) {
+                            state = true;
+                            nonnull = true;
+                        } else if (checked) {
+                            nonnull = true;
+                        } else if (facts.invalidates[value]) {
+                            state = false;
+                            nonnull = false;
+                        }
                         value++;
                     }
                     block++;
@@ -300,11 +529,36 @@ bool KrtSsaFoldClassFields(KrtSsaModule ssa) {
         }
         origin++;
     }
-    value=0;while(value<ssa.count){ssa.uses[value]=0;value++;}value=0;
-    while(value<ssa.count){
-        int32 operand=0;while(operand<ssa.operand_counts[value]){int32 input=ssa.operands[ssa.operand_starts[value]+operand];ssa.uses[input]++;operand++;}value++;
+    value = 0;
+    while (value < ssa.count) {
+        ssa.uses[value] = 0;
+        value++;
     }
-    delete heads;delete predecessors;delete next;delete incoming;delete outgoing;delete incoming_nonnull;delete outgoing_nonnull;delete needed;
-    delete facts.origins;delete facts.descriptors;delete facts.initializers;delete facts.safe_functions;delete facts.invalidates;delete facts.boundaries;delete facts.records;delete facts;
+    value = 0;
+    while (value < ssa.count) {
+        int32 operand = 0;
+        while (operand < ssa.operand_counts[value]) {
+            int32 input = ssa.operands[ssa.operand_starts[value] + operand];
+            ssa.uses[input]++;
+            operand++;
+        }
+        value++;
+    }
+    delete heads;
+    delete predecessors;
+    delete next;
+    delete incoming;
+    delete outgoing;
+    delete incoming_nonnull;
+    delete outgoing_nonnull;
+    delete needed;
+    delete facts.origins;
+    delete facts.descriptors;
+    delete facts.initializers;
+    delete facts.safe_functions;
+    delete facts.invalidates;
+    delete facts.boundaries;
+    delete facts.records;
+    delete facts;
     return true;
 }

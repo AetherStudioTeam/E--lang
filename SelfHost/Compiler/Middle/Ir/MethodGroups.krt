@@ -1,8 +1,9 @@
 // A conversion snapshots its receiver once. Each evaluation owns a fresh cell;
 // a repeated evaluation releases the previous lexical owner before replacing it.
-bool KrtNativeLowerBoundMethodGroup(KrtAstNode expression,KrtAstNode ast,KrtNativeModule module,int64 source) {
-    KrtAstNode snapshot=expression.left;KrtAstNode callable=expression.right;
-    return snapshot!=null&&callable!=null&&snapshot.native_capture_boxed&&
-        KrtNativeLowerReleaseCell(module,snapshot.native_cell_slot)&&
-        KrtNativeLowerCellInitialize(snapshot,ast,module,source)&&KrtNativeLowerClosure(callable,module);
+bool KrtNativeLowerBoundMethodGroup(KrtAstNode expression, KrtAstNode ast, KrtNativeModule module, int64 source) {
+    KrtAstNode snapshot = expression.left;
+    KrtAstNode callable = expression.right;
+    return snapshot != null && callable != null && snapshot.native_capture_boxed &&
+        KrtNativeLowerReleaseCell(module, snapshot.native_cell_slot) &&
+        KrtNativeLowerCellInitialize(snapshot, ast, module, source) && KrtNativeLowerClosure(callable, module);
 }

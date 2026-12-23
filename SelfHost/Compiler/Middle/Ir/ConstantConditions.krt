@@ -2,37 +2,74 @@
 // Source type annotations alone do not justify evaluating widened, unsigned
 // or trapping operations as signed int64 arithmetic. Decline such proofs and
 // keep their ordinary runtime control flow.
-bool KrtIrBoundConstantTree(KrtAstNode node,int32 depth) {
-    if(node==null||depth>64||node.native_wide||node.native_float!=0){return false;}
-    if(node.kind==KrtAstKind.Integer||node.kind==KrtAstKind.Boolean||node.kind==KrtAstKind.Null){return true;}
-    if(node.kind==KrtAstKind.Call){return node.op==303&&node.right==null;}
-    if(node.kind==KrtAstKind.Unary){
-        if(node.op!=43&&node.op!=45&&node.op!=126&&node.op!=33){return false;}
-        if(!KrtIrBoundConstantTree(node.left,depth+1)){return false;}
-    }else if(node.kind==KrtAstKind.Binary){
-        if(!KrtIrBoundConstantTree(node.left,depth+1)){return false;}
-        if(node.op==104||node.op==105){
-            int64 condition=0;if(!KrtIrTryEvaluateConstant(node.left,ref condition)){return false;}
-            if((node.op==104&&condition==0)||(node.op==105&&condition!=0)){return true;}
+bool KrtIrBoundConstantTree(KrtAstNode node, int32 depth) {
+    if (node == null || depth > 64 || node.native_wide || node.native_float != 0) {
+        return false;
+    }
+    if (node.kind == KrtAstKind.Integer || node.kind == KrtAstKind.Boolean || node.kind == KrtAstKind.Null) {
+        return true;
+    }
+    if (node.kind == KrtAstKind.Call) {
+        return node.op == 303 && node.right == null;
+    }
+    if (node.kind == KrtAstKind.Unary) {
+        if (node.op != 43 && node.op != 45 && node.op != 126 && node.op != 33) {
+            return false;
         }
-        if(!KrtIrBoundConstantTree(node.right,depth+1)){return false;}
-        bool unsigned_word=(node.left.native_unsigned&&node.left.native_width==8)||
-            (node.right.native_unsigned&&node.right.native_width==8);
-        if(unsigned_word&&(node.op==47||node.op==37||node.op==60||node.op==62||node.op==102||node.op==103)){return false;}
-        if(node.op==47||node.op==37){
-            int64 left=0;int64 right=0;
-            if(!KrtIrTryEvaluateConstant(node.left,ref left)||!KrtIrTryEvaluateConstant(node.right,ref right)||
-                right==0||(left==(int64)0x8000000000000000&&right== -1)){return false;}
+        if (!KrtIrBoundConstantTree(node.left, depth + 1)) {
+            return false;
         }
-    }else if(node.kind==KrtAstKind.Ternary){
-        if(!KrtIrBoundConstantTree(node.left,depth+1)){return false;}
-        int64 condition=0;if(!KrtIrTryEvaluateConstant(node.left,ref condition)){return false;}
-        if(!KrtIrBoundConstantTree(condition!=0?node.right:node.alternate,depth+1)){return false;}
-    }else{return false;}
-    int64 value=0;if(!KrtIrTryEvaluateConstant(node,ref value)){return false;}
-    return KrtSsaIntegerConstantFits(value,KrtNativeValueWidth(node));
+    } else if (node.kind == KrtAstKind.Binary) {
+        if (!KrtIrBoundConstantTree(node.left, depth + 1)) {
+            return false;
+        }
+        if (node.op == 104 || node.op == 105) {
+            int64 condition = 0;
+            if (!KrtIrTryEvaluateConstant(node.left, ref condition)) {
+                return false;
+            }
+            if ((node.op == 104 && condition == 0) || (node.op == 105 && condition != 0)) {
+                return true;
+            }
+        }
+        if (!KrtIrBoundConstantTree(node.right, depth + 1)) {
+            return false;
+        }
+        bool unsigned_word = (node.left.native_unsigned && node.left.native_width == 8) ||
+            (node.right.native_unsigned && node.right.native_width == 8);
+        if (unsigned_word &&
+            (node.op == 47 || node.op == 37 || node.op == 60 || node.op == 62 || node.op == 102 || node.op == 103)) {
+            return false;
+        }
+        if (node.op == 47 || node.op == 37) {
+            int64 left = 0;
+            int64 right = 0;
+            if (!KrtIrTryEvaluateConstant(node.left, ref left) || !KrtIrTryEvaluateConstant(node.right, ref right) ||
+                right == 0 || (left == (int64)0x8000000000000000 && right == -1)) {
+                return false;
+            }
+        }
+    } else if (node.kind == KrtAstKind.Ternary) {
+        if (!KrtIrBoundConstantTree(node.left, depth + 1)) {
+            return false;
+        }
+        int64 condition = 0;
+        if (!KrtIrTryEvaluateConstant(node.left, ref condition)) {
+            return false;
+        }
+        if (!KrtIrBoundConstantTree(condition != 0 ? node.right : node.alternate, depth + 1)) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    int64 value = 0;
+    if (!KrtIrTryEvaluateConstant(node, ref value)) {
+        return false;
+    }
+    return KrtSsaIntegerConstantFits(value, KrtNativeValueWidth(node));
 }
 
-bool KrtIrTryEvaluateBoundConstant(KrtAstNode node,ref int64 value) {
-    return KrtIrBoundConstantTree(node,0)&&KrtIrTryEvaluateConstant(node,ref value);
+bool KrtIrTryEvaluateBoundConstant(KrtAstNode node, ref int64 value) {
+    return KrtIrBoundConstantTree(node, 0) && KrtIrTryEvaluateConstant(node, ref value);
 }
