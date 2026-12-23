@@ -421,6 +421,11 @@ void codegen_set_temp_in_register(CodegenContext* ctx, int temp_idx, const char*
     if (!ctx || temp_idx < 0 || temp_idx >= ctx->temp_locations.capacity) {
         return;
     }
+    if (!reg) {
+        ctx->temp_locations.locations[temp_idx].type = TEMP_LOC_NONE;
+        ctx->temp_locations.locations[temp_idx].reg = NULL;
+        return;
+    }
     ctx->temp_locations.locations[temp_idx].type = TEMP_LOC_REGISTER;
     ctx->temp_locations.locations[temp_idx].reg = reg;
 }
@@ -458,6 +463,9 @@ static void emit_store_local_slot(FILE* output, CodegenContext* ctx, const char*
 }
 
 void codegen_emit_load_temp(FILE* output, CodegenContext* ctx, int temp_idx, const char* target_reg) {
+    if (!output || !ctx || !target_reg) {
+        return;
+    }
     TempLocation* loc = codegen_get_temp_location(ctx, temp_idx);
     if (!loc) {
         KrtError("X86 backend: invalid temporary index %d", temp_idx);
@@ -466,6 +474,11 @@ void codegen_emit_load_temp(FILE* output, CodegenContext* ctx, int temp_idx, con
     }
     switch (loc->type) {
     case TEMP_LOC_REGISTER:
+        if (!loc->reg) {
+            KrtError("X86 backend: temporary %d has no register name", temp_idx);
+            ctx->failed = 1;
+            break;
+        }
         if (strcmp(loc->reg, target_reg) != 0) {
             fprintf(output, "    mov %s, %s\n", target_reg, loc->reg);
         }
@@ -482,6 +495,9 @@ void codegen_emit_load_temp(FILE* output, CodegenContext* ctx, int temp_idx, con
 }
 
 void codegen_emit_store_temp(FILE* output, CodegenContext* ctx, int temp_idx, const char* source_reg) {
+    if (!output || !ctx || !source_reg) {
+        return;
+    }
     TempLocation* loc = codegen_get_temp_location(ctx, temp_idx);
     if (!loc) {
         KrtError("X86 backend: invalid temporary index %d", temp_idx);
@@ -490,6 +506,11 @@ void codegen_emit_store_temp(FILE* output, CodegenContext* ctx, int temp_idx, co
     }
     switch (loc->type) {
     case TEMP_LOC_REGISTER:
+        if (!loc->reg) {
+            KrtError("X86 backend: temporary %d has no register name", temp_idx);
+            ctx->failed = 1;
+            break;
+        }
         if (strcmp(loc->reg, source_reg) != 0) {
             fprintf(output, "    mov %s, %s\n", loc->reg, source_reg);
         }
@@ -612,7 +633,8 @@ static void emit_load_value(Emitter* em, KrtIRValue* value, const char* target_r
     }
     case KRT_IR_VALUE_STRING_CONST: {
         int str_id = value->data.string_const_id;
-        if (str_id < 0) {
+        int const_count = em->ctx->current_module ? em->ctx->current_module->string_const_count : 0;
+        if (str_id < 0 || str_id >= const_count) {
             KrtError("X86 backend: invalid string constant id %d", str_id);
             em->ctx->failed = 1;
             break;
@@ -1411,10 +1433,10 @@ static int x86_symbol_is_known(CodegenContext* ctx, const char* name) {
     if (!ctx || !name) {
         return 0;
     }
-    if (x86_runtime_extern_known(name)) {
+    if (x86_runtime_extern_known(name) || x86_module_has_function(ctx->current_module, name)) {
         return 1;
     }
-    return x86_module_has_function(ctx->current_module, name);
+    return KrtIrModuleFindGlobal(ctx->current_module, name) != NULL;
 }
 
 static void emit_referenced_function_externs(FILE* output, KrtIRModule* module) {
@@ -1468,7 +1490,8 @@ static void emit_referenced_function_externs(FILE* output, KrtIRModule* module) 
                 break;
             }
         }
-        if (seen || x86_module_has_function(module, name) || x86_runtime_extern_known(name)) {
+        if (seen || x86_module_has_function(module, name) || x86_runtime_extern_known(name) ||
+            KrtIrModuleFindGlobal(module, name)) {
             continue;
         }
         fprintf(output, "extern %s\n", name);
