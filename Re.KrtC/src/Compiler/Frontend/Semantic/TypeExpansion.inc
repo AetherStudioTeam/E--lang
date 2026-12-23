@@ -5,11 +5,19 @@
 #include "Core/Utils/KrtCommon.h"
 
 typedef struct {
+    const char* alias;
+    const char* target;
+} ExpansionAlias;
+
+typedef struct {
     SemanticAnalyzer* analyzer;
     ASTNode** nodes;
     int count;
     int capacity;
     int instances;
+    ExpansionAlias* aliases;
+    int alias_count;
+    int alias_capacity;
 } TypeExpansion;
 
 static void* expansion_alloc(TypeExpansion* context, size_t size) {
@@ -35,6 +43,71 @@ static char* expansion_join(TypeExpansion* context, const char* scope, const cha
     char* result = expansion_alloc(context, size);
     snprintf(result, size, "%s.%s", scope, name);
     return result;
+}
+
+static void expansion_add_alias(TypeExpansion* context, const char* alias, const char* target) {
+    if (!context || !alias || !target || !*alias || !*target) {
+        return;
+    }
+    for (int i = 0; i < context->alias_count; i++) {
+        if (strcmp(context->aliases[i].alias, alias) == 0) {
+            return;
+        }
+    }
+    if (context->alias_count == context->alias_capacity) {
+        int capacity = context->alias_capacity ? context->alias_capacity * 2 : 8;
+        ExpansionAlias* aliases = KRT_REALLOC(context->aliases, (size_t)capacity * sizeof(*aliases));
+        if (!aliases) {
+            KRT_COMPILE_ERROR("Out of memory while collecting using aliases");
+        }
+        context->aliases = aliases;
+        context->alias_capacity = capacity;
+    }
+    context->aliases[context->alias_count].alias = alias;
+    context->aliases[context->alias_count].target = target;
+    context->alias_count++;
+}
+
+static const char* expansion_alias_substitute(TypeExpansion* context, const char* name) {
+    if (!context || !name) {
+        return NULL;
+    }
+    for (int i = 0; i < context->alias_count; i++) {
+        const char* alias = context->aliases[i].alias;
+        size_t length = strlen(alias);
+        if (strncmp(name, alias, length) != 0) {
+            continue;
+        }
+        if (name[length] == '\0') {
+            return context->aliases[i].target;
+        }
+        if (name[length] == '.') {
+            return expansion_join(context, context->aliases[i].target, name + length + 1);
+        }
+    }
+    return NULL;
+}
+
+static void expansion_collect_alias(TypeExpansion* context, ASTNode* node) {
+    if (!node || node->type != AST_USING_DIRECTIVE || !node->data.using_directive.is_alias ||
+        !node->data.using_directive.alias || !node->data.using_directive.namespace_path ||
+        node->data.using_directive.path_length <= 0) {
+        return;
+    }
+    char* target = expansion_string(context, "");
+    for (int i = 0; i < node->data.using_directive.path_length; i++) {
+        const char* part = node->data.using_directive.namespace_path[i];
+        if (!part) {
+            return;
+        }
+        target = expansion_join(context, target, part);
+    }
+    expansion_add_alias(context, node->data.using_directive.alias, target);
+}
+
+static bool expansion_collect_alias_node(ASTNode* node, void* data) {
+    expansion_collect_alias(data, node);
+    return true;
 }
 
 static void expansion_append(TypeExpansion* context, ASTNode* node) {
@@ -79,6 +152,11 @@ static ASTNode* expansion_find(TypeExpansion* context, const char* name) {
 }
 
 static char* expansion_resolve(TypeExpansion* context, const char* scope, const char* name) {
+    const char* substituted = expansion_alias_substitute(context, name);
+    if (substituted && (expansion_find(context, substituted) ||
+                        generics_lookup_type(context->analyzer->generic_registry, substituted))) {
+        name = substituted;
+    }
     char* parent = expansion_string(context, scope ? scope : "");
     while (*parent) {
         char* candidate = expansion_join(context, parent, name);
@@ -607,6 +685,25 @@ static bool expansion_resolve_node(ASTNode* node, void* data) {
         if (!shadowed) {
             char* path = expansion_expression_name(context, object);
             if (path) {
+                const char* substituted = expansion_alias_substitute(context, path);
+                if (substituted) {
+                    bool resolved = expansion_find(context, substituted) ||
+                                    generics_lookup_type(context->analyzer->generic_registry, substituted);
+                    if (!resolved && node->type == AST_CALL && node->data.call.name) {
+                        char* qualified = expansion_join(context, substituted, node->data.call.name);
+                        resolved = expansion_find(context, qualified) != NULL;
+                    }
+                    if (resolved) {
+                        path = (char*)substituted;
+                    } else if (strchr(path, '.')) {
+                        const char* last = strrchr(substituted, '.');
+                        if (last && object) {
+                            object->type = AST_IDENTIFIER;
+                            object->data.identifier_name = expansion_string(context, last + 1);
+                            path = object->data.identifier_name;
+                        }
+                    }
+                }
                 path = expansion_resolve(context, node->lexical_namespace, path);
                 ASTNode* declaration = expansion_find(context, path);
                 if (declaration && declaration->type == AST_CLASS_DECLARATION) {
@@ -688,6 +785,7 @@ static bool semantic_expand_types(SemanticAnalyzer* analyzer, ASTNode* ast) {
         return true;
     }
     TypeExpansion context = {.analyzer = analyzer};
+    KrtAstVisit(ast, expansion_collect_alias_node, &context);
     for (int i = 0; i < ast->data.block.statement_count; i++) {
         expansion_collect(&context, ast->data.block.statements[i], "");
     }
@@ -702,6 +800,7 @@ static bool semantic_expand_types(SemanticAnalyzer* analyzer, ASTNode* ast) {
     if (!ast->is_arena_allocated) {
         KRT_FREE(ast->data.block.statements);
         ast->data.block.statements = context.nodes;
+        KRT_FREE(context.aliases);
         return expansion_ok;
     }
     ast->data.block.statements = expansion_alloc(&context, context.count * sizeof(*context.nodes));
@@ -709,5 +808,6 @@ static bool semantic_expand_types(SemanticAnalyzer* analyzer, ASTNode* ast) {
         memcpy(ast->data.block.statements, context.nodes, context.count * sizeof(*context.nodes));
     }
     KRT_FREE(context.nodes);
+    KRT_FREE(context.aliases);
     return expansion_ok;
 }

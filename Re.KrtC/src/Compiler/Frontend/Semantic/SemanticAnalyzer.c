@@ -710,6 +710,8 @@ static SymbolEntry* semantic_analyzer_lookup_namespace(SemanticAnalyzer* analyze
     return current;
 }
 
+#include "SemanticAliases.inc"
+
 static SymbolEntry* semantic_analyzer_lookup_with_usings(SemanticAnalyzer* analyzer, const char* name) {
     if (!analyzer || !name) {
         return NULL;
@@ -719,10 +721,14 @@ static SymbolEntry* semantic_analyzer_lookup_with_usings(SemanticAnalyzer* analy
     if (result) {
         return result;
     }
+    result = semantic_lookup_alias_symbol(analyzer, name);
+    if (result) {
+        return result;
+    }
 
     for (int i = 0; i < analyzer->using_count; i++) {
         UsingDirective* directive = analyzer->using_directives[i];
-        if (!directive || directive->path_length <= 0) {
+        if (!directive || directive->path_length <= 0 || directive->is_alias) {
             continue;
         }
 
@@ -817,6 +823,13 @@ static SymbolEntry* semantic_analyzer_lookup_class(SemanticAnalyzer* analyzer, c
             if (!fallback && result->nested_table) {
                 fallback = result;
             }
+        }
+    }
+
+    if (!fallback) {
+        SymbolEntry* alias = semantic_lookup_alias_symbol(analyzer, class_name);
+        if (alias && alias->type == SYMBOL_CLASS) {
+            return alias;
         }
     }
 
@@ -1551,6 +1564,9 @@ static bool semantic_analyze_member_access(SemanticAnalyzer* analyzer, ASTNode* 
         const char* class_name = object->data.identifier_name;
         SymbolEntry* class_symbol = semantic_analyzer_lookup_class(analyzer, class_name);
         if (class_symbol && class_symbol->type == SYMBOL_CLASS) {
+            if (class_symbol->name) {
+                class_name = class_symbol->name;
+            }
             char* mangled_name = name_mangle_simple(class_name, member_name);
             SymbolEntry* member = NULL;
             if (class_symbol->nested_table && mangled_name) {
@@ -3151,6 +3167,13 @@ static bool semantic_analyze_stmt_using_directive(SemanticAnalyzer* analyzer, AS
             semantic_analyzer_add_error(analyzer, "Using alias must have an alias name");
             return false;
         }
+        for (int i = 0; i < stmt->data.using_directive.path_length; i++) {
+            if (stmt->data.using_directive.namespace_path && stmt->data.using_directive.namespace_path[i] &&
+                strcmp(stmt->data.using_directive.namespace_path[i], "*") == 0) {
+                semantic_analyzer_add_error(analyzer, "Using alias cannot target a wildcard namespace");
+                return false;
+            }
+        }
     }
 
     semantic_analyzer_add_using_directive(analyzer, stmt);
@@ -4703,7 +4726,8 @@ static bool semantic_analyzer_using_is_project_namespace(const SemanticAnalyzer*
         return false;
     }
     for (int i = 0; i < analyzer->project_namespace_count; i++) {
-        if (namespace_matches_using(analyzer->project_namespace_names[i], directive)) {
+        if (namespace_matches_using(analyzer->project_namespace_names[i], directive) ||
+            (directive->is_alias && using_path_has_project_prefix(analyzer->project_namespace_names[i], directive))) {
             return true;
         }
     }
