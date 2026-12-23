@@ -195,17 +195,20 @@ bool KrtCompilerCompile(KrtCompiler* compiler, ASTNode* ast, void* semantic_anal
 
     ir_builder->module->optimization_level = compiler->optimization_level;
     IROptimizer* optimizer = ir_optimizer_create();
-    if (optimizer) {
-        OptimizationFlags opt_flags = OPT_CONSTANT_FOLDING | OPT_DEAD_CODE_ELIMINATION | OPT_STRENGTH_REDUCTION;
-        if (compiler->optimization_level == 0) {
-            opt_flags = 0;
-        }
-        if (compiler->optimization_level >= 3) {
-            opt_flags |= OPT_FUNCTION_INLINING;
-        }
-        ir_optimize_module(optimizer, ir_builder->module, opt_flags);
-        ir_optimizer_destroy(optimizer);
+    if (!optimizer) {
+        KrtError("Failed to create IR optimizer");
+        KrtIrBuilderDestroy(ir_builder);
+        return false;
     }
+    OptimizationFlags opt_flags = OPT_CONSTANT_FOLDING | OPT_DEAD_CODE_ELIMINATION | OPT_STRENGTH_REDUCTION;
+    if (compiler->optimization_level == 0) {
+        opt_flags = 0;
+    }
+    if (compiler->optimization_level >= 3) {
+        opt_flags |= OPT_FUNCTION_INLINING;
+    }
+    ir_optimize_module(optimizer, ir_builder->module, opt_flags);
+    ir_optimizer_destroy(optimizer);
 
     /* SSA 优化在流水线层统一执行一次，后端不再改写共享 IR。 */
     if (compiler->target == KRT_TARGET_X86_ASM) {

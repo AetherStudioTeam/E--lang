@@ -404,14 +404,18 @@ static int krt_proj_add_sources(KrtProjEval* ev, char*** list, int* count, int* 
         char* item = trim(tok);
         if (*item) {
             char* exp = krt_proj_expand(ev, item);
-            if (exp) {
-                if (krt_glob_append(ev, ev->cfg->base_dir, exp, list, count, cap) < 0) {
-                    KRT_FREE(exp);
-                    KRT_FREE(copy);
-                    return -1;
-                }
-                KRT_FREE(exp);
+            if (!exp) {
+                KrtError("project.krt: out of memory expanding entry");
+                ev->has_error = true;
+                KRT_FREE(copy);
+                return -1;
             }
+            if (krt_glob_append(ev, ev->cfg->base_dir, exp, list, count, cap) < 0) {
+                KRT_FREE(exp);
+                KRT_FREE(copy);
+                return -1;
+            }
+            KRT_FREE(exp);
         }
         tok = strtok_r(NULL, " \t", &save);
     }
@@ -441,14 +445,18 @@ static int krt_proj_add_libraries(KrtProjEval* ev, char*** list, int* count, int
         char* item = trim(tok);
         if (*item) {
             char* exp = krt_proj_expand(ev, item);
-            if (exp) {
-                if (krt_glob_append(ev, ev->cfg->base_dir, exp, list, count, cap) < 0) {
-                    KRT_FREE(exp);
-                    KRT_FREE(copy);
-                    return -1;
-                }
-                KRT_FREE(exp);
+            if (!exp) {
+                KrtError("project.krt: out of memory expanding entry");
+                ev->has_error = true;
+                KRT_FREE(copy);
+                return -1;
             }
+            if (krt_glob_append(ev, ev->cfg->base_dir, exp, list, count, cap) < 0) {
+                KRT_FREE(exp);
+                KRT_FREE(copy);
+                return -1;
+            }
+            KRT_FREE(exp);
         }
         tok = strtok_r(NULL, " \t", &save);
     }
@@ -516,10 +524,13 @@ static int krt_proj_eval_condition(KrtProjEval* ev, ASTNode* cond) {
     }
 
     KrtTokenType op = cond->data.binary_op.operator;
-    if (op == TOKEN_AND || op == TOKEN_OR) {
-        int left = krt_proj_eval_condition(ev, cond->data.binary_op.left);
-        int right = krt_proj_eval_condition(ev, cond->data.binary_op.right);
-        return op == TOKEN_AND ? (left && right) : (left || right);
+    if (op == TOKEN_AND) {
+        return krt_proj_eval_condition(ev, cond->data.binary_op.left) &&
+               krt_proj_eval_condition(ev, cond->data.binary_op.right);
+    }
+    if (op == TOKEN_OR) {
+        return krt_proj_eval_condition(ev, cond->data.binary_op.left) ||
+               krt_proj_eval_condition(ev, cond->data.binary_op.right);
     }
     if (op != TOKEN_EQUAL && op != TOKEN_NOT_EQUAL && op != TOKEN_LESS && op != TOKEN_LESS_EQUAL &&
         op != TOKEN_GREATER && op != TOKEN_GREATER_EQUAL) {
@@ -616,7 +627,13 @@ static int krt_proj_eval_call(KrtProjEval* ev, ASTNode* c) {
             char* alloc = NULL;
             const char* v = krt_proj_str_arg(ev, c->data.call.arguments[0], &alloc);
             if (v) {
-                set_string(&ev->cfg->project_name, KRT_STRDUP(v));
+                char* copy = KRT_STRDUP(v);
+                if (!copy) {
+                    KrtError("project.krt: out of memory setting project name");
+                    ev->has_error = true;
+                } else {
+                    set_string(&ev->cfg->project_name, copy);
+                }
             }
             if (alloc) {
                 KRT_FREE(alloc);
@@ -645,7 +662,13 @@ static int krt_proj_eval_call(KrtProjEval* ev, ASTNode* c) {
             char* alloc = NULL;
             const char* v = krt_proj_str_arg(ev, c->data.call.arguments[0], &alloc);
             if (v) {
-                set_string(&ev->cfg->output_name, KRT_STRDUP(v));
+                char* copy = KRT_STRDUP(v);
+                if (!copy) {
+                    KrtError("project.krt: out of memory setting output name");
+                    ev->has_error = true;
+                } else {
+                    set_string(&ev->cfg->output_name, copy);
+                }
             }
             if (alloc) {
                 KRT_FREE(alloc);
@@ -886,9 +909,19 @@ KrtProjectKrtConfig* KrtProjectKrtLoad(const char* path) {
 
     if (!config->project_name) {
         config->project_name = KRT_STRDUP("Untitled");
+        if (!config->project_name) {
+            KrtError("project.krt: out of memory setting default project name");
+            KrtProjectKrtDestroy(config);
+            return NULL;
+        }
     }
     if (!config->output_name) {
         config->output_name = KRT_STRDUP(config->project_name ? config->project_name : "output");
+        if (!config->output_name) {
+            KrtError("project.krt: out of memory setting default output name");
+            KrtProjectKrtDestroy(config);
+            return NULL;
+        }
     }
 
 #if KRT_DEBUG_ENABLED
@@ -927,38 +960,55 @@ void KrtProjectKrtDestroy(KrtProjectKrtConfig* config) {
     KRT_FREE(config);
 }
 
-static void write_krt_string_literal(FILE* fp, const char* text) {
-    fputc('"', fp);
+static int write_krt_string_literal(FILE* fp, const char* text) {
+    if (fputc('"', fp) == EOF) {
+        return -1;
+    }
     for (const unsigned char* p = (const unsigned char*)(text ? text : ""); *p; p++) {
         switch (*p) {
         case '"':
-            fputs("\\\"", fp);
+            if (fputs("\\\"", fp) == EOF) {
+                return -1;
+            }
             break;
         case '\\':
-            fputs("\\\\", fp);
+            if (fputs("\\\\", fp) == EOF) {
+                return -1;
+            }
             break;
         case '\n':
-            fputs("\\n", fp);
+            if (fputs("\\n", fp) == EOF) {
+                return -1;
+            }
             break;
         case '\r':
-            fputs("\\r", fp);
+            if (fputs("\\r", fp) == EOF) {
+                return -1;
+            }
             break;
         case '\t':
-            fputs("\\t", fp);
+            if (fputs("\\t", fp) == EOF) {
+                return -1;
+            }
             break;
         default:
-            fputc(*p, fp);
+            if (fputc(*p, fp) == EOF) {
+                return -1;
+            }
+            break;
         }
     }
-    fputc('"', fp);
+    return fputc('"', fp) == EOF ? -1 : 0;
 }
 
-static void write_krt_call_arguments(FILE* fp, char* const* items, int count) {
+static int write_krt_call_arguments(FILE* fp, char* const* items, int count) {
     for (int i = 0; i < count; i++) {
-        fprintf(fp, "        ");
-        write_krt_string_literal(fp, items[i] ? items[i] : "");
-        fprintf(fp, "%s\n", i + 1 < count ? "," : "");
+        if (fprintf(fp, "        ") < 0 || write_krt_string_literal(fp, items[i] ? items[i] : "") != 0 ||
+            fprintf(fp, "%s\n", i + 1 < count ? "," : "") < 0) {
+            return -1;
+        }
     }
+    return 0;
 }
 
 int KrtProjectKrtSave(const KrtProjectKrtConfig* config, const char* path) {
@@ -973,45 +1023,64 @@ int KrtProjectKrtSave(const KrtProjectKrtConfig* config, const char* path) {
     }
 
     static const char* const type_names[] = {"console", "library", "web", "system"};
+    int type_index = (int)config->type;
+    if (type_index < KRT_PROJ_TYPE_CONSOLE || type_index > KRT_PROJ_TYPE_SYSTEM) {
+        type_index = KRT_PROJ_TYPE_CONSOLE;
+    }
 
-    fprintf(fp, "# Kairote Lang project file\n");
-    fprintf(fp, "function Configure(Project p) {\n");
-    fprintf(fp, "    p.Name(");
-    write_krt_string_literal(fp, config->project_name ? config->project_name : "Untitled");
-    fprintf(fp, ");\n");
-    fprintf(fp, "    p.Type(");
-    write_krt_string_literal(fp,
-                             type_names[config->type <= KRT_PROJ_TYPE_SYSTEM ? config->type : KRT_PROJ_TYPE_CONSOLE]);
-    fprintf(fp, ");\n");
-    fprintf(fp, "    p.CompileTogether(%s);\n", config->compile_together ? "true" : "false");
+    int ok = 1;
+    ok &= fprintf(fp, "// Kairote Lang project file\n") >= 0;
+    ok &= fprintf(fp, "function Configure(Project p) {\n") >= 0;
+    ok &= fprintf(fp, "    p.Name(") >= 0;
+    ok &= write_krt_string_literal(fp, config->project_name ? config->project_name : "Untitled") == 0;
+    ok &= fprintf(fp, ");\n") >= 0;
+    ok &= fprintf(fp, "    p.Type(") >= 0;
+    ok &= write_krt_string_literal(fp, type_names[type_index]) == 0;
+    ok &= fprintf(fp, ");\n") >= 0;
+    ok &= fprintf(fp, "    p.CompileTogether(%s);\n", config->compile_together ? "true" : "false") >= 0;
     if (config->source_count > 0) {
-        fprintf(fp, "    p.Sources(\n");
-        write_krt_call_arguments(fp, config->sources, config->source_count);
-        fprintf(fp, "    );\n");
+        ok &= fprintf(fp, "    p.Sources(\n") >= 0;
+        ok &= write_krt_call_arguments(fp, config->sources, config->source_count) == 0;
+        ok &= fprintf(fp, "    );\n") >= 0;
     }
     if (config->library_count > 0) {
-        fprintf(fp, "    p.Libraries(\n");
-        write_krt_call_arguments(fp, config->libraries, config->library_count);
-        fprintf(fp, "    );\n");
+        ok &= fprintf(fp, "    p.Libraries(\n") >= 0;
+        ok &= write_krt_call_arguments(fp, config->libraries, config->library_count) == 0;
+        ok &= fprintf(fp, "    );\n") >= 0;
     }
-    fprintf(fp, "    p.Output(");
-    write_krt_string_literal(fp, config->output_name ? config->output_name : "output");
-    fprintf(fp, ");\n");
-    fprintf(fp, "}\n");
+    ok &= fprintf(fp, "    p.Output(") >= 0;
+    ok &= write_krt_string_literal(fp, config->output_name ? config->output_name : "output") == 0;
+    ok &= fprintf(fp, ");\n") >= 0;
+    ok &= fprintf(fp, "}\n") >= 0;
 
     if (fclose(fp) != 0) {
+        ok = 0;
+    }
+    if (!ok) {
         KrtError("project.krt: cannot write '%s': %s", path, strerror(errno));
         return -1;
     }
     return 0;
 }
 
+static int krt_proj_join_path(char* out, size_t out_size, const char* base, const char* part) {
+    int written;
+    if (base && base[0] != '\0') {
+        written = snprintf(out, out_size, "%s%c%s", base, KRT_PATH_SEPARATOR, part);
+    } else {
+        written = snprintf(out, out_size, "%s", part);
+    }
+    if (written < 0 || (size_t)written >= out_size) {
+        KrtError("project.krt: path is too long");
+        return 0;
+    }
+    return 1;
+}
+
 char* KrtProjectKrtResolveProjectFile(const char* base_dir) {
     char path[KRT_MAX_PATH];
-    if (base_dir && base_dir[0] != '\0') {
-        snprintf(path, sizeof(path), "%s%cproject.krt", base_dir, KRT_PATH_SEPARATOR);
-    } else {
-        snprintf(path, sizeof(path), "project.krt");
+    if (!krt_proj_join_path(path, sizeof(path), base_dir, "project.krt")) {
+        return NULL;
     }
     if (KrtPathExists(path)) {
         return KRT_STRDUP(path);
@@ -1022,19 +1091,22 @@ char* KrtProjectKrtResolveProjectFile(const char* base_dir) {
 static int probe_flat(const char* base, const char* prefix, const char* lib_name, char* out, size_t out_size) {
     size_t lib_len = strlen(lib_name);
     const char* suffix = (lib_len >= 4 && strcmp(lib_name + lib_len - 4, ".kro") == 0) ? "" : ".kro";
-    if (base && base[0] != '\0') {
-        if (prefix && prefix[0] != '\0') {
-            snprintf(out, out_size, "%s%c%s%c%s%s", base, KRT_PATH_SEPARATOR, prefix, KRT_PATH_SEPARATOR, lib_name,
-                     suffix);
-        } else {
-            snprintf(out, out_size, "%s%c%s%s", base, KRT_PATH_SEPARATOR, lib_name, suffix);
+    char filename[KRT_MAX_PATH];
+    int written = snprintf(filename, sizeof(filename), "%s%s", lib_name, suffix);
+    if (written < 0 || (size_t)written >= sizeof(filename)) {
+        KrtError("project.krt: library path is too long");
+        return 0;
+    }
+    char relative[KRT_MAX_PATH];
+    if (prefix && prefix[0] != '\0') {
+        if (!krt_proj_join_path(relative, sizeof(relative), prefix, filename)) {
+            return 0;
         }
     } else {
-        if (prefix && prefix[0] != '\0') {
-            snprintf(out, out_size, "%s%c%s%s", prefix, KRT_PATH_SEPARATOR, lib_name, suffix);
-        } else {
-            snprintf(out, out_size, "%s%s", lib_name, suffix);
-        }
+        KRT_STRNCPY(relative, filename, sizeof(relative));
+    }
+    if (!krt_proj_join_path(out, out_size, base, relative)) {
+        return 0;
     }
     return KrtPathExists(out);
 }
@@ -1046,12 +1118,16 @@ char* KrtProjectKrtFindLibrary(const char* base_dir, const char* lib_name) {
 
     char out[KRT_MAX_PATH];
 
-    snprintf(out, sizeof(out), "%s", lib_name);
+    if (!krt_proj_join_path(out, sizeof(out), NULL, lib_name)) {
+        return NULL;
+    }
     if (KrtPathExists(out)) {
         return KRT_STRDUP(out);
     }
     if (base_dir && base_dir[0] != '\0') {
-        snprintf(out, sizeof(out), "%s%c%s", base_dir, KRT_PATH_SEPARATOR, lib_name);
+        if (!krt_proj_join_path(out, sizeof(out), base_dir, lib_name)) {
+            return NULL;
+        }
         if (KrtPathExists(out)) {
             return KRT_STRDUP(out);
         }

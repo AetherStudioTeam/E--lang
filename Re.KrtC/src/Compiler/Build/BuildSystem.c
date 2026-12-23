@@ -29,6 +29,7 @@ int KrtBuildExecute(KrtBuildContext* ctx, const char* input_file, const char* ou
     if (!ctx) {
         return 0;
     }
+    ctx->error_message[0] = '\0';
 
     if (!input_file || !input_file[0] || !output_file || !output_file[0]) {
         snprintf(ctx->error_message, sizeof(ctx->error_message), "Invalid build arguments");

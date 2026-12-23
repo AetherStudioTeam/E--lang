@@ -68,10 +68,13 @@ static int win32_supports_color(void) {
         return 0;
     }
 
-    if (!(mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING)) {
-        SetConsoleMode(hOut, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    int supports = (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
+    if (!supports && SetConsoleMode(hOut, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) {
+        supports = 1;
     }
-    return 1;
+    /* Probing must not leave the console in a different mode. */
+    SetConsoleMode(hOut, mode);
+    return supports;
 #else
     return 0;
 #endif
@@ -195,11 +198,6 @@ void KrtPlatformPathJoin(KrtPlatform* platform, char* buffer, size_t buffer_size
     if (!buffer || buffer_size == 0) {
         return;
     }
-    if (!platform) {
-        snprintf(buffer, buffer_size, "%s", part ? part : "");
-        return;
-    }
-
     if (!base || base[0] == '\0') {
         snprintf(buffer, buffer_size, "%s", part ? part : "");
         return;
@@ -209,8 +207,11 @@ void KrtPlatformPathJoin(KrtPlatform* platform, char* buffer, size_t buffer_size
         return;
     }
 
-    if (platform && platform->is_absolute_path && platform->is_absolute_path(part)) {
-        if (snprintf(buffer, buffer_size, "%s", part) >= (int)buffer_size) {
+    char separator = platform ? platform->path_separator : '/';
+    int part_is_absolute = platform && platform->is_absolute_path ? platform->is_absolute_path(part) : (part[0] == '/');
+    if (part_is_absolute) {
+        int written = snprintf(buffer, buffer_size, "%s", part);
+        if (written < 0 || (size_t)written >= buffer_size) {
             KrtError("平台路径拼接结果过长");
         }
         return;
@@ -218,7 +219,7 @@ void KrtPlatformPathJoin(KrtPlatform* platform, char* buffer, size_t buffer_size
 
     size_t base_len = strlen(base);
     int need_sep = base_len > 0 && base[base_len - 1] != '/' && base[base_len - 1] != '\\';
-    int written = need_sep ? snprintf(buffer, buffer_size, "%s%c%s", base, platform->path_separator, part)
+    int written = need_sep ? snprintf(buffer, buffer_size, "%s%c%s", base, separator, part)
                            : snprintf(buffer, buffer_size, "%s%s", base, part);
     if (written < 0 || (size_t)written >= buffer_size) {
         KrtError("平台路径拼接结果过长");

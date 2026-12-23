@@ -279,6 +279,82 @@ static int write_file_checked(const char* path, const char* content) {
     return result;
 }
 
+static int directory_exists(const char* path) {
+    if (!path || path[0] == '\0') {
+        return 0;
+    }
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static int remove_directory_recursive(const char* path, int depth) {
+    if (!path || path[0] == '\0') {
+        return 0;
+    }
+    if (depth > 64) {
+        KrtError("删除目录层级过深: %s", path);
+        return -1;
+    }
+#ifdef _WIN32
+    char search_path[KRT_MAX_PATH];
+    int search_length = snprintf(search_path, sizeof(search_path), "%s\\*", path);
+    if (search_length < 0 || (size_t)search_length >= sizeof(search_path)) {
+        return -1;
+    }
+    WIN32_FIND_DATAA find_data;
+    HANDLE find_handle = FindFirstFileA(search_path, &find_data);
+    if (find_handle != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(find_data.cFileName, ".") == 0 || strcmp(find_data.cFileName, "..") == 0) {
+                continue;
+            }
+            char child[KRT_MAX_PATH];
+            int child_length = snprintf(child, sizeof(child), "%s\\%s", path, find_data.cFileName);
+            if (child_length < 0 || (size_t)child_length >= sizeof(child)) {
+                FindClose(find_handle);
+                return -1;
+            }
+            if (find_data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                KrtDeleteFile(child);
+            } else if (find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                remove_directory_recursive(child, depth + 1);
+            } else {
+                KrtDeleteFile(child);
+            }
+        } while (FindNextFileA(find_handle, &find_data));
+        FindClose(find_handle);
+    }
+    return KrtRemoveDirectory(path);
+#else
+    DIR* dir = opendir(path);
+    if (dir) {
+        struct dirent* entry;
+        while ((entry = readdir(dir)) != NULL) {
+            if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+                continue;
+            }
+            char child[KRT_MAX_PATH];
+            int child_length = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+            if (child_length < 0 || (size_t)child_length >= sizeof(child)) {
+                closedir(dir);
+                return -1;
+            }
+            struct stat st;
+            if (lstat(child, &st) != 0) {
+                continue;
+            }
+            if (S_ISDIR(st.st_mode)) {
+                remove_directory_recursive(child, depth + 1);
+            } else {
+                KrtDeleteFile(child);
+            }
+        }
+        closedir(dir);
+    }
+    return KrtRemoveDirectory(path);
+#endif
+}
+
 static int write_krt_string_literal(FILE* fp, const char* value) {
     if (!fp || !value || fputc('"', fp) == EOF) {
         return -1;
@@ -584,6 +660,9 @@ int KrtProjCreateTemplate(KrtProject* project, const char* output_dir) {
     int created_count = 0;
     char stdlib_dst[KRT_MAX_PATH] = {0};
     char project_libs[KRT_MAX_PATH] = {0};
+    int created_output_dir = 0;
+    int created_project_libs = 0;
+    int created_stdlib_dst = 0;
 
     if (!project->project_root) {
         project->project_root = KRT_STRDUP(output_dir);
@@ -661,6 +740,7 @@ int KrtProjCreateTemplate(KrtProject* project, const char* output_dir) {
         break;
     }
 
+    created_output_dir = !directory_exists(output_dir);
     if (create_directory_recursive(output_dir) != 0) {
         KrtError("无法创建项目目录: %s", output_dir);
         goto fail;
@@ -679,11 +759,12 @@ int KrtProjCreateTemplate(KrtProject* project, const char* output_dir) {
             KrtError("项目模板文件路径过长: %s", tpl->name);
             goto fail;
         }
+        int file_existed = KrtPathExists(file_path);
         if (write_file_checked(file_path, tpl->content) != 0) {
             KrtError("无法写入项目模板文件: %s", file_path);
             goto fail;
         }
-        if (created_count < 8) {
+        if (!file_existed && created_count < 8) {
             KRT_STRNCPY(created_files[created_count], file_path, KRT_MAX_PATH);
             created_count++;
         }
@@ -705,10 +786,15 @@ int KrtProjCreateTemplate(KrtProject* project, const char* output_dir) {
         goto fail;
     }
     {
+        int project_krt_existed = KrtPathExists(project_krt_path);
         FILE* pk = fopen(project_krt_path, "w");
         if (!pk) {
             KrtError("无法创建项目配置文件: %s", project_krt_path);
             goto fail;
+        }
+        if (!project_krt_existed && created_count < 8) {
+            KRT_STRNCPY(created_files[created_count], project_krt_path, KRT_MAX_PATH);
+            created_count++;
         }
 
         const char* proj_name = project->name ? project->name : output_dir;
@@ -765,10 +851,6 @@ int KrtProjCreateTemplate(KrtProject* project, const char* output_dir) {
             KrtError("写入项目配置文件失败: %s", project_krt_path);
             goto fail;
         }
-        if (created_count < 8) {
-            KRT_STRNCPY(created_files[created_count], project_krt_path, KRT_MAX_PATH);
-            created_count++;
-        }
     }
 
     if (!join_path(project_libs, sizeof(project_libs), output_dir, "libs") ||
@@ -776,6 +858,8 @@ int KrtProjCreateTemplate(KrtProject* project, const char* output_dir) {
         KrtError("标准库目标路径过长");
         goto fail;
     }
+    created_project_libs = !directory_exists(project_libs);
+    created_stdlib_dst = !directory_exists(stdlib_dst);
     if (create_directory_recursive(stdlib_dst) != 0 || copy_directory_recursive(stdlib_src, stdlib_dst, 0) != 0) {
         KrtError("无法复制标准库到项目目录: %s", stdlib_dst);
         goto fail;
@@ -787,9 +871,15 @@ fail:
     for (int i = 0; i < created_count; i++) {
         KrtDeleteFile(created_files[i]);
     }
-    KrtRemoveDirectory(stdlib_dst);
-    KrtRemoveDirectory(project_libs);
-    KrtRemoveDirectory(output_dir);
+    if (created_stdlib_dst) {
+        remove_directory_recursive(stdlib_dst, 0);
+    }
+    if (created_project_libs) {
+        KrtRemoveDirectory(project_libs);
+    }
+    if (created_output_dir) {
+        KrtRemoveDirectory(output_dir);
+    }
     return 0;
 }
 
