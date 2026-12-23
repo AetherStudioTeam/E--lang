@@ -69,7 +69,7 @@
     do {                                                                                                               \
         KRT_IR_ASSERT_NOT_NULL(func);                                                                                  \
         KRT_IR_ASSERT_NOT_NULL((func)->name);                                                                          \
-        KRT_IR_ASSERT((func)->param_count >= 0);                                                                       \
+        KRT_IR_ASSERT((func)->param_count >= -1);                                                                      \
     } while (0)
 
 #define KRT_IR_ASSERT_VALID_BLOCK(block)                                                                               \
@@ -586,7 +586,7 @@ KRT_IR_INLINE bool KrtIrBuilderIsValid(KrtIRBuilder* builder) {
 }
 
 KRT_IR_INLINE bool KrtIrFunctionIsValid(KrtIRFunction* func) {
-    return func && func->name && func->param_count >= 0;
+    return func && func->name && func->param_count >= -1;
 }
 
 KRT_IR_INLINE bool KrtIrBlockIsValid(KrtIRBasicBlock* block) {

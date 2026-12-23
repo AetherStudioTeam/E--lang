@@ -110,11 +110,11 @@ typedef struct {
 
 void KrtIrLazyInit(KrtLazyAllocManager* manager);
 void KrtIrLazyDestroy(KrtLazyAllocManager* manager);
-void KrtIrLazyRecordAlloc(KrtLazyAllocManager* manager, void** target, size_t size);
-void KrtIrLazyRecordCopy(KrtLazyAllocManager* manager, void** target, void* source, size_t size);
-void KrtIrLazyRecordInit(KrtLazyAllocManager* manager, void* target, size_t size);
-void KrtIrLazyFlush(KrtLazyAllocManager* manager);
-void KrtIrLazyFlushBatch(KrtLazyAllocManager* manager, int max_ops);
+bool KrtIrLazyRecordAlloc(KrtLazyAllocManager* manager, void** target, size_t size);
+bool KrtIrLazyRecordCopy(KrtLazyAllocManager* manager, void** target, void* source, size_t size);
+bool KrtIrLazyRecordInit(KrtLazyAllocManager* manager, void* target, size_t size);
+bool KrtIrLazyFlush(KrtLazyAllocManager* manager);
+bool KrtIrLazyFlushBatch(KrtLazyAllocManager* manager, int max_ops);
 bool KrtIrLazyHasPending(KrtLazyAllocManager* manager);
 int KrtIrLazyPendingCount(KrtLazyAllocManager* manager);
 void KrtIrLazyPrintStats(KrtLazyAllocManager* manager);
@@ -181,15 +181,26 @@ void KrtIrCountersPrint(void);
 #define KRT_IR_PROFILE_END(phase) KrtIrProfileEnd(phase)
 #define KRT_IR_TRACK_ALLOC(size) KrtIrMemoryTrackAlloc(size)
 #define KRT_IR_TRACK_FREE(size) KrtIrMemoryTrackFree(size)
+#define KRT_IR_PROFILE_SCOPE_BEGIN(phase) KrtIrProfileBegin(phase)
+#define KRT_IR_PROFILE_SCOPE_END(phase) KrtIrProfileEnd(phase)
 #else
 #define KRT_IR_PROFILE_BEGIN(phase) ((void)0)
 #define KRT_IR_PROFILE_END(phase) ((void)0)
 #define KRT_IR_TRACK_ALLOC(size) ((void)0)
 #define KRT_IR_TRACK_FREE(size) ((void)0)
+#define KRT_IR_PROFILE_SCOPE_BEGIN(phase) ((void)(phase))
+#define KRT_IR_PROFILE_SCOPE_END(phase) ((void)(phase))
 #endif
 
+#define KRT_IR_PROFILE_SCOPE_CAT_(a, b) a##b
+#define KRT_IR_PROFILE_SCOPE_CAT(a, b) KRT_IR_PROFILE_SCOPE_CAT_(a, b)
+#define KRT_IR_PROFILE_SCOPE_PHASE KRT_IR_PROFILE_SCOPE_CAT(krt_ir_profile_phase_, __LINE__)
+#define KRT_IR_PROFILE_SCOPE_DONE KRT_IR_PROFILE_SCOPE_CAT(krt_ir_profile_done_, __LINE__)
+
 #define KRT_IR_PROFILE_SCOPE(phase)                                                                                    \
-    int _ir_profile_scope_done = (KrtIrProfileBegin(phase), 0);                                                        \
-    for (; _ir_profile_scope_done == 0; KrtIrProfileEnd(phase), _ir_profile_scope_done = 1)
+    for (KrtProfilePhase KRT_IR_PROFILE_SCOPE_PHASE = (phase); KRT_IR_PROFILE_SCOPE_PHASE != (KrtProfilePhase) - 1;    \
+         KRT_IR_PROFILE_SCOPE_END(KRT_IR_PROFILE_SCOPE_PHASE), KRT_IR_PROFILE_SCOPE_PHASE = (KrtProfilePhase) - 1)     \
+        for (int KRT_IR_PROFILE_SCOPE_DONE = (KRT_IR_PROFILE_SCOPE_BEGIN(KRT_IR_PROFILE_SCOPE_PHASE), 0);              \
+             KRT_IR_PROFILE_SCOPE_DONE == 0; KRT_IR_PROFILE_SCOPE_DONE = 1)
 
 #endif

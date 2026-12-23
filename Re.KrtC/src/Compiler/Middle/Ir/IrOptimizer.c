@@ -296,6 +296,37 @@ bool ir_optimize_constant_folding(KrtIRModule* module, IROptimizer* stats) {
     return changed;
 }
 
+static bool constant_table_set(ConstantTable* table, int temp_id, KrtIRValue value) {
+    for (int i = 0; i < table->count; i++) {
+        if (table->entries[i].temp_id == temp_id) {
+            table->entries[i].constant_value = value;
+            table->entries[i].is_constant = true;
+            return true;
+        }
+    }
+    if (table->count >= table->capacity) {
+        if (table->capacity > INT_MAX / 2) {
+            return false;
+        }
+        int new_capacity = table->capacity > 0 ? table->capacity * 2 : 64;
+        if ((size_t)new_capacity > SIZE_MAX / sizeof(ConstantEntry)) {
+            return false;
+        }
+        ConstantEntry* grown =
+            (ConstantEntry*)KRT_REALLOC(table->entries, (size_t)new_capacity * sizeof(ConstantEntry));
+        if (!grown) {
+            return false;
+        }
+        table->entries = grown;
+        table->capacity = new_capacity;
+    }
+    table->entries[table->count].temp_id = temp_id;
+    table->entries[table->count].constant_value = value;
+    table->entries[table->count].is_constant = true;
+    table->count++;
+    return true;
+}
+
 bool ir_optimize_constant_propagation(KrtIRModule* module, IROptimizer* stats) {
     if (!module) {
         return false;
@@ -309,7 +340,7 @@ bool ir_optimize_constant_propagation(KrtIRModule* module, IROptimizer* stats) {
         ConstantTable constants = {0};
         constants.count = 0;
         constants.capacity = 256;
-        constants.entries = (ConstantEntry*)KRT_CALLOC(constants.capacity, sizeof(ConstantEntry));
+        constants.entries = (ConstantEntry*)KRT_CALLOC((size_t)constants.capacity, sizeof(ConstantEntry));
         if (!constants.entries) {
             func = func->next;
             continue;
@@ -319,22 +350,8 @@ bool ir_optimize_constant_propagation(KrtIRModule* module, IROptimizer* stats) {
         while (block) {
             KrtIRInst* inst = block->first_inst;
             while (inst) {
-                if (inst->opcode == KRT_IR_IMM && inst->result.type == KRT_IR_VALUE_TEMP) {
-                    int found = 0;
-                    for (int i = 0; i < constants.count; i++) {
-                        if (constants.entries[i].temp_id == inst->result.data.index) {
-                            constants.entries[i].constant_value = inst->operands[0];
-                            constants.entries[i].is_constant = true;
-                            found = 1;
-                            break;
-                        }
-                    }
-                    if (!found && constants.count < constants.capacity) {
-                        constants.entries[constants.count].temp_id = inst->result.data.index;
-                        constants.entries[constants.count].constant_value = inst->operands[0];
-                        constants.entries[constants.count].is_constant = true;
-                        constants.count++;
-                    }
+                if (inst->opcode == KRT_IR_IMM && inst->result.type == KRT_IR_VALUE_TEMP && inst->operand_count >= 1) {
+                    constant_table_set(&constants, inst->result.data.index, inst->operands[0]);
                 }
 
                 for (int i = 0; i < inst->operand_count; i++) {
@@ -835,6 +852,9 @@ bool ir_optimize_control_flow(KrtIRModule* module, IROptimizer* stats) {
 #include "IrRecursiveInline.inc"
 
 bool ir_optimize_function_inlining(KrtIRModule* module, IROptimizer* stats) {
+    if (!module) {
+        return false;
+    }
     bool changed = inline_small_functions(module, stats);
     changed |= eliminate_pure_expressions(module, stats);
     changed |= inline_recursive_functions(module, stats);

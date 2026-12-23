@@ -447,14 +447,14 @@ void KrtIrLazyDestroy(KrtLazyAllocManager* manager) {
     memset(manager, 0, sizeof(KrtLazyAllocManager));
 }
 
-void KrtIrLazyRecordAlloc(KrtLazyAllocManager* manager, void** target, size_t size) {
+bool KrtIrLazyRecordAlloc(KrtLazyAllocManager* manager, void** target, size_t size) {
     if (!manager || !target) {
-        return;
+        return false;
     }
 
     KrtLazyOp* op = lazy_create_op(manager);
     if (!op) {
-        return;
+        return false;
     }
 
     op->type = KRT_LAZY_OP_ALLOC;
@@ -465,16 +465,17 @@ void KrtIrLazyRecordAlloc(KrtLazyAllocManager* manager, void** target, size_t si
     op->next = manager->pending;
     manager->pending = op;
     manager->pending_count++;
+    return true;
 }
 
-void KrtIrLazyRecordCopy(KrtLazyAllocManager* manager, void** target, void* source, size_t size) {
+bool KrtIrLazyRecordCopy(KrtLazyAllocManager* manager, void** target, void* source, size_t size) {
     if (!manager || !target) {
-        return;
+        return false;
     }
 
     KrtLazyOp* op = lazy_create_op(manager);
     if (!op) {
-        return;
+        return false;
     }
 
     op->type = KRT_LAZY_OP_COPY;
@@ -486,16 +487,17 @@ void KrtIrLazyRecordCopy(KrtLazyAllocManager* manager, void** target, void* sour
     op->next = manager->pending;
     manager->pending = op;
     manager->pending_count++;
+    return true;
 }
 
-void KrtIrLazyRecordInit(KrtLazyAllocManager* manager, void* target, size_t size) {
+bool KrtIrLazyRecordInit(KrtLazyAllocManager* manager, void* target, size_t size) {
     if (!manager || !target) {
-        return;
+        return false;
     }
 
     KrtLazyOp* op = lazy_create_op(manager);
     if (!op) {
-        return;
+        return false;
     }
 
     op->type = KRT_LAZY_OP_INIT;
@@ -506,11 +508,15 @@ void KrtIrLazyRecordInit(KrtLazyAllocManager* manager, void* target, size_t size
     op->next = manager->pending;
     manager->pending = op;
     manager->pending_count++;
+    return true;
 }
 
-static void lazy_execute_op(KrtLazyOp* op) {
-    if (!op || op->processed) {
-        return;
+static bool lazy_execute_op(KrtLazyOp* op) {
+    if (!op) {
+        return false;
+    }
+    if (op->processed) {
+        return true;
     }
 
     switch (op->type) {
@@ -518,9 +524,10 @@ static void lazy_execute_op(KrtLazyOp* op) {
         void** target = (void**)op->target;
         if (target && *target == NULL) {
             *target = KRT_MALLOC(op->size);
-            if (*target) {
-                memset(*target, 0, op->size);
+            if (!*target) {
+                return false;
             }
+            memset(*target, 0, op->size);
         }
         break;
     }
@@ -530,10 +537,11 @@ static void lazy_execute_op(KrtLazyOp* op) {
         if (target && op->source && op->size > 0) {
             if (*target == NULL) {
                 *target = KRT_MALLOC(op->size);
+                if (!*target) {
+                    return false;
+                }
             }
-            if (*target) {
-                memcpy(*target, op->source, op->size);
-            }
+            memcpy(*target, op->source, op->size);
         }
         break;
     }
@@ -551,13 +559,15 @@ static void lazy_execute_op(KrtLazyOp* op) {
     }
 
     op->processed = 1;
+    return true;
 }
 
-void KrtIrLazyFlush(KrtLazyAllocManager* manager) {
+bool KrtIrLazyFlush(KrtLazyAllocManager* manager) {
     if (!manager) {
-        return;
+        return false;
     }
 
+    bool ok = true;
     KrtLazyOp* op = manager->pending;
     KrtLazyOp* prev = NULL;
 
@@ -565,8 +575,11 @@ void KrtIrLazyFlush(KrtLazyAllocManager* manager) {
         KrtLazyOp* next = op->next;
 
         if (!op->processed) {
-            lazy_execute_op(op);
-            manager->processed_count++;
+            if (lazy_execute_op(op)) {
+                manager->processed_count++;
+            } else {
+                ok = false;
+            }
         }
 
         if (op->processed) {
@@ -583,13 +596,15 @@ void KrtIrLazyFlush(KrtLazyAllocManager* manager) {
             op = next;
         }
     }
+    return ok;
 }
 
-void KrtIrLazyFlushBatch(KrtLazyAllocManager* manager, int max_ops) {
+bool KrtIrLazyFlushBatch(KrtLazyAllocManager* manager, int max_ops) {
     if (!manager || max_ops <= 0) {
-        return;
+        return false;
     }
 
+    bool ok = true;
     int count = 0;
     KrtLazyOp* op = manager->pending;
     KrtLazyOp* prev = NULL;
@@ -597,8 +612,11 @@ void KrtIrLazyFlushBatch(KrtLazyAllocManager* manager, int max_ops) {
     while (op) {
         KrtLazyOp* next = op->next;
         if (!op->processed && count < max_ops) {
-            lazy_execute_op(op);
-            manager->processed_count++;
+            if (lazy_execute_op(op)) {
+                manager->processed_count++;
+            } else {
+                ok = false;
+            }
             count++;
         }
         if (op->processed) {
@@ -614,6 +632,7 @@ void KrtIrLazyFlushBatch(KrtLazyAllocManager* manager, int max_ops) {
         }
         op = next;
     }
+    return ok;
 }
 
 bool KrtIrLazyHasPending(KrtLazyAllocManager* manager) {
@@ -699,7 +718,7 @@ void KrtIrProfilerPrint(void) {
     printf("╠══════════════════════════════════════════════════╣\n");
 
     double total = 0;
-    for (int i = 0; i < KRT_PROFILE_PHASE_COUNT; i++) {
+    for (int i = 0; i < KRT_PROFILE_TOTAL; i++) {
         if (g_ir_profiler.times[i] > 0) {
             double avg = g_ir_profiler.counts[i] > 0 ? g_ir_profiler.times[i] / g_ir_profiler.counts[i] : 0;
             printf("║ %s  %8.3f    %5d   %8.3f    ║\n", profile_phase_name(i), g_ir_profiler.times[i],
@@ -741,8 +760,16 @@ void KrtIrProfileEnd(KrtProfilePhase phase) {
 }
 
 void KrtIrMemoryTrackAlloc(size_t size) {
-    g_ir_memory_stats.total_allocated += size;
-    g_ir_memory_stats.current_used += size;
+    if (size > SIZE_MAX - g_ir_memory_stats.total_allocated) {
+        g_ir_memory_stats.total_allocated = SIZE_MAX;
+    } else {
+        g_ir_memory_stats.total_allocated += size;
+    }
+    if (size > SIZE_MAX - g_ir_memory_stats.current_used) {
+        g_ir_memory_stats.current_used = SIZE_MAX;
+    } else {
+        g_ir_memory_stats.current_used += size;
+    }
     g_ir_memory_stats.allocation_count++;
 
     if (g_ir_memory_stats.current_used > g_ir_memory_stats.peak_used) {
@@ -751,8 +778,18 @@ void KrtIrMemoryTrackAlloc(size_t size) {
 }
 
 void KrtIrMemoryTrackFree(size_t size) {
-    g_ir_memory_stats.total_freed += size;
-    g_ir_memory_stats.current_used -= size;
+    if (size > SIZE_MAX - g_ir_memory_stats.total_freed) {
+        g_ir_memory_stats.total_freed = SIZE_MAX;
+    } else {
+        g_ir_memory_stats.total_freed += size;
+    }
+    if (size > g_ir_memory_stats.current_used) {
+        KRT_WARNING("IR memory stats underflow: freeing %zu bytes with %zu bytes tracked", size,
+                    g_ir_memory_stats.current_used);
+        g_ir_memory_stats.current_used = 0;
+    } else {
+        g_ir_memory_stats.current_used -= size;
+    }
     g_ir_memory_stats.free_count++;
 }
 
