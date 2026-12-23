@@ -62,7 +62,6 @@ ASTNode* parser_parse_call(Parser* parser, ASTNode* callee) {
                     parser_advance(parser);
                     arg = parser_parse_expression(parser);
                     if (KRT_PARSER_UNLIKELY(!arg)) {
-                        KRT_FREE(param_name);
                         goto cleanup_error;
                     }
                 } else {
@@ -83,7 +82,6 @@ ASTNode* parser_parse_call(Parser* parser, ASTNode* callee) {
                 ASTNode** new_arguments = (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, capacity * sizeof(ASTNode*));
                 char** new_argument_names = (char**)KRT_PARSER_ALLOC_FROM_ARENA(parser, capacity * sizeof(char*));
                 if (KRT_PARSER_UNLIKELY(!new_arguments || !new_argument_names)) {
-                    KRT_FREE(param_name);
                     ast_destroy_node(arg);
                     goto cleanup_error;
                 }
@@ -141,9 +139,6 @@ cleanup_error:
     KrtParserFail(parser, parser->current_token.line, parser->current_token.column, "malformed call argument list");
     for (int i = 0; i < argument_count; i++) {
         ast_destroy_node(arguments[i]);
-        if (argument_names && argument_names[i]) {
-            KRT_FREE(argument_names[i]);
-        }
     }
     ast_destroy_node(callee);
     return NULL;

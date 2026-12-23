@@ -137,9 +137,22 @@ static Keyword keywords[] = {{"function", TOKEN_FUNCTION},
                              {"extern", TOKEN_EXTERN},
                              {NULL, 0}};
 
+/* Recognize print without changing keywords[], which mirrors the SelfHost lexer vocabulary. */
+static Keyword print_keyword = {"print", TOKEN_PRINT};
 static Keyword* keyword_table[KRT_KEYWORD_TABLE_SIZE] = {NULL};
 static int keyword_table_initialized = 0;
 static pthread_once_t keyword_table_once = PTHREAD_ONCE_INIT;
+
+static void register_keyword(Keyword* keyword) {
+    uint32_t hash = accelerator_hash_string(keyword->word);
+    int index = hash % KRT_KEYWORD_TABLE_SIZE;
+
+    while (keyword_table[index] != NULL) {
+        index = (index + 1) % KRT_KEYWORD_TABLE_SIZE;
+    }
+
+    keyword_table[index] = keyword;
+}
 
 static void init_keyword_table(void) {
     if (keyword_table_initialized) {
@@ -147,15 +160,9 @@ static void init_keyword_table(void) {
     }
 
     for (int i = 0; keywords[i].word != NULL; i++) {
-        uint32_t hash = accelerator_hash_string(keywords[i].word);
-        int index = hash % KRT_KEYWORD_TABLE_SIZE;
-
-        while (keyword_table[index] != NULL) {
-            index = (index + 1) % KRT_KEYWORD_TABLE_SIZE;
-        }
-
-        keyword_table[index] = &keywords[i];
+        register_keyword(&keywords[i]);
     }
+    register_keyword(&print_keyword);
 
     keyword_table_initialized = 1;
 }
@@ -357,49 +364,53 @@ static Token lexer_read_char(Lexer* lexer) {
     if (lexer->source[lexer->position] == '\\') {
         lexer_advance(lexer);
         char escape = lexer->source[lexer->position];
-        switch (escape) {
-        case 'n':
-            value[0] = '\n';
-            break;
-        case 't':
-            value[0] = '\t';
-            break;
-        case 'r':
-            value[0] = '\r';
-            break;
-        case '\\':
-            value[0] = '\\';
-            break;
-        case '\'':
-            value[0] = '\'';
-            break;
-        case '0':
-            value[0] = '\0';
-            break;
-        case 'b':
-            value[0] = '\b';
-            break;
-        case 'f':
-            value[0] = '\f';
-            break;
-        case 'a':
-            value[0] = '\a';
-            break;
-        default:
-            if (escape == 'x' || escape == 'X') {
-                lexer_advance(lexer);
-                int hex_val = 0;
-                for (int i = 0; i < 2 && accelerator_is_hex_digit(lexer->source[lexer->position]); i++) {
-                    hex_val = hex_val * 16 + accelerator_hex_to_int(lexer->source[lexer->position]);
-                    lexer_advance(lexer);
-                }
-                value[0] = (char)hex_val;
-            } else {
-                value[0] = escape;
-            }
-            break;
+        if (escape == '\0') {
+            lexer_report_error(lexer, line, "unterminated character literal");
+            return lexer_create_token(TOKEN_EOF, "", line, column);
         }
-        lexer_advance(lexer);
+        if (escape == 'x' || escape == 'X') {
+            lexer_advance(lexer);
+            int hex_val = 0;
+            for (int i = 0; i < 2 && accelerator_is_hex_digit(lexer->source[lexer->position]); i++) {
+                hex_val = hex_val * 16 + accelerator_hex_to_int(lexer->source[lexer->position]);
+                lexer_advance(lexer);
+            }
+            value[0] = (char)hex_val;
+        } else {
+            switch (escape) {
+            case 'n':
+                value[0] = '\n';
+                break;
+            case 't':
+                value[0] = '\t';
+                break;
+            case 'r':
+                value[0] = '\r';
+                break;
+            case '\\':
+                value[0] = '\\';
+                break;
+            case '\'':
+                value[0] = '\'';
+                break;
+            case '0':
+                value[0] = '\0';
+                break;
+            case 'b':
+                value[0] = '\b';
+                break;
+            case 'f':
+                value[0] = '\f';
+                break;
+            case 'a':
+                value[0] = '\a';
+                break;
+            default:
+                value[0] = escape;
+                break;
+            }
+            lexer_advance(lexer);
+        }
     } else if (lexer->source[lexer->position] != '\'' && lexer->source[lexer->position] != '\0') {
         value[0] = lexer->source[lexer->position];
         lexer_advance(lexer);
@@ -439,9 +450,10 @@ static Token lexer_read_string(Lexer* lexer) {
     }
 
     while (lexer->source[lexer->position] != '"' && lexer->source[lexer->position] != '\0') {
-        if (length + 2 >= capacity) {
+        if (length + 4 >= capacity) {
+            int old_capacity = capacity;
             capacity *= 2;
-            char* new_value = (char*)KrtArenaRealloc(lexer->arena, value, capacity / 2, capacity);
+            char* new_value = (char*)KrtArenaRealloc(lexer->arena, value, (size_t)old_capacity, (size_t)capacity);
             if (!new_value) {
                 lexer_report_error(lexer, line, "out of memory while growing a string literal");
                 KrtMemoryReportError("ARENA_REALLOC_FAILED", NULL, __FILE__, __LINE__, "lexer string growth failed");
