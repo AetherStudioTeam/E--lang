@@ -124,6 +124,9 @@ static int elf_range_ok(uint64_t offset, uint64_t length, size_t size) {
 }
 
 static ElfContext* elf_context_create(const uint8_t* data, size_t size) {
+    if (!data || size < sizeof(Elf64_Ehdr_Loader)) {
+        return NULL;
+    }
     ElfContext* ctx = (ElfContext*)calloc(1, sizeof(ElfContext));
     if (!ctx) {
         return NULL;
@@ -182,6 +185,9 @@ static void elf_context_destroy(ElfContext* ctx) {
 
 static const char* elf_section_name(ElfContext* ctx, uint32_t sh_name) {
     if (!ctx->shstrtab || sh_name >= ctx->shstrtab_size) {
+        return "";
+    }
+    if (!memchr(ctx->shstrtab + sh_name, 0, ctx->shstrtab_size - sh_name)) {
         return "";
     }
     return ctx->shstrtab + sh_name;
@@ -269,8 +275,8 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
         free(raw_data);
         return ARK_LINK_ERR_FORMAT;
     }
-    /* Validate class/endianness before any 64-bit structure is interpreted. */
-    if (file_size < 6 || raw_data[4] != ELFCLASS64 || raw_data[5] != ELFDATA2LSB) {
+    /* Validate class/endianness and the full ELF64 header before interpreting it. */
+    if (file_size < (long)sizeof(Elf64_Ehdr_Loader) || raw_data[4] != ELFCLASS64 || raw_data[5] != ELFDATA2LSB) {
         free(raw_data);
         return ARK_LINK_ERR_FORMAT;
     }

@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define KRO_ARCH_X86_64 0x8664u
+
 /* Dynamic ELF uses eagerly resolved GOT slots. Its layout is fixed before
  * writing metadata; code addresses and relocations never depend on a later
  * dynsym or string-table resize. Shared images have load bias zero. */
@@ -61,7 +63,10 @@ static void dynamic_program(Elf64_Phdr* header, uint32_t type, uint32_t flags, u
 
 ArkLinkResult ark_backend_elf_dynamic_link(ArkLinkContext* ctx, ArkBackendInput* input, ArkBackendOutput* output) {
     (void)ctx;
-    if (!input || !output || input->section_count > UINT16_MAX - 16 ||
+    if (!input || !output) return ARK_LINK_ERR_INVALID_ARGUMENT;
+    /* Dynamic output emits x86-64 headers, relocations and import thunks. */
+    if (input->arch != 0 && input->arch != KRO_ARCH_X86_64) return ARK_LINK_ERR_UNSUPPORTED;
+    if (input->section_count > UINT16_MAX - 16 ||
         input->import_count > UINT32_MAX - 1 || input->export_count > UINT32_MAX - input->import_count - 1 ||
         input->reloc_count > (SIZE_MAX - input->import_count - 1) / 2 ||
         input->reloc_count * 2 + input->import_count + 1 > SIZE_MAX / sizeof(Elf64_Rela))
