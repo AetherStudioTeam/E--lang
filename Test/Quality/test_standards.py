@@ -1,5 +1,6 @@
 """Regression checks for declaration-aware DevStand auditing."""
 import unittest
+from unittest import mock
 
 if __package__:
     from . import CheckStandards as standards
@@ -202,6 +203,12 @@ static int (*choose_callback(void))(int) { return callback_variable; }
         self.assertEqual(standards.baseline_name("Re.KrtC/src/Compiler/Backend/Asm/X86/X86Codegen.h", original),
                          "Re.KrtC/src/Compiler/Backend/X86/X86Codegen.h")
         self.assertIsNone(standards.baseline_name("Re.KrtC/src/Compiler/Backend/New/X86Codegen.h", original))
+
+    def test_missing_clang_format_is_reported_clearly(self):
+        with mock.patch.object(standards.shutil, "which", return_value=None):
+            with self.assertRaises(SystemExit) as context:
+                standards.require_clang_format()
+        self.assertIn("clang-format not found", str(context.exception))
 
 
 if __name__ == "__main__":

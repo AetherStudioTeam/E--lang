@@ -1,7 +1,7 @@
 int add(int a, int b) { return a + b; }
 int*? find(int* buf) { return buf; }
 int main() {
-unsafe(using krt.mem, Acme.Ffi.Native;) {
+    unsafe(using krt.mem, Acme.Ffi.Native;) {
     var x = 42;
     let p = &x;
     *p = 7;
@@ -26,6 +26,6 @@ unsafe(using krt.mem, Acme.Ffi.Native;) {
     let maybe: int*? = find(buf);
     if (maybe is int* hit) { *hit = 0; }
     if (buf[0] != 0) { return 8; }
-}
-return 0;
+    }
+    return 0;
 }

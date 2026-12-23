@@ -63,10 +63,10 @@ def main():
     style = []
     for path in sources:
         content = path.read_text()
-        tabs = sum(bool(re.match(r"^[ \t]*\t", line)) for line in content.splitlines())
+        tabs = sum("\t" in line for line in content.splitlines())
         trailing = sum(line != line.rstrip() for line in content.splitlines())
         if tabs or trailing or not content.endswith("\n"):
-            style.append({"source": str(path.relative_to(ROOT)), "tab_indent_lines": tabs,
+            style.append({"source": str(path.relative_to(ROOT)), "tab_lines": tabs,
                           "trailing_whitespace_lines": trailing, "missing_final_newline": not content.endswith("\n")})
     # A declaration and a definition alone do not prove an exported API is safe to delete.
     strip = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')

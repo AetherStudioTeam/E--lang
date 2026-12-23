@@ -126,7 +126,9 @@ static void check_static_segments(const ArkBackendInput* input, const ArkBackend
             assert(!tls);
             tls = p;
         }
-        if (p->p_type != PT_LOAD) continue;
+        if (p->p_type != PT_LOAD) {
+            continue;
+        }
         assert(p->p_offset + p->p_filesz <= output->size && p->p_memsz >= p->p_filesz);
         assert(p->p_vaddr >= previous_end && p->p_vaddr % p->p_align == p->p_offset % p->p_align);
         assert((p->p_flags & (PF_W | PF_X)) != (PF_W | PF_X));
@@ -134,14 +136,17 @@ static void check_static_segments(const ArkBackendInput* input, const ArkBackend
     }
     for (size_t j = 0; j < input->section_count; j++) {
         const ArkSectionBuffer* s = &input->sections[j];
-        if (!s->size) continue;
+        if (!s->size) {
+            continue;
+        }
         const ArkSectionRvaMap* map = &output->section_maps[j];
         uint64_t address = output->image_base + map->rva;
         int covered = 0;
         for (size_t i = 0; i < header->e_phnum; i++) {
             const Elf64_Phdr* p = &programs[i];
-            if (p->p_type != PT_LOAD || address < p->p_vaddr || address + s->size > p->p_vaddr + p->p_memsz)
+            if (p->p_type != PT_LOAD || address < p->p_vaddr || address + s->size > p->p_vaddr + p->p_memsz) {
                 continue;
+            }
             if (!is_bss_kind(s->kind)) {
                 assert(map->file_offset == p->p_offset + address - p->p_vaddr);
                 assert(map->file_offset + s->size <= p->p_offset + p->p_filesz);
@@ -178,7 +183,9 @@ static void check_case(const char* name, ArkBackendInput* input, const char* dir
             }
             assert(output.size > 4 && !memcmp(output.data, "\177ELF", 4));
             assert(output.section_count == input->section_count);
-            if (!input->import_count) check_static_segments(input, &output);
+            if (!input->import_count) {
+                check_static_segments(input, &output);
+            }
         } else {
             assert(result == ARK_LINK_ERR_MEMORY);
             assert(!output.data && !output.section_maps && !output.size && !output.section_count);
@@ -191,33 +198,42 @@ static void check_case(const char* name, ArkBackendInput* input, const char* dir
 }
 
 static void check_full_width_relocation_addresses(void) {
-    uint8_t code[16]={0};uint8_t rodata[16]={0};
-    ArkSectionBuffer sections[]={
-        {.data=code,.size=sizeof(code),.kind=ARK_SECTION_CODE,.alignment=16},
-        {.data=rodata,.size=sizeof(rodata),.kind=ARK_SECTION_RODATA,.alignment=8},
+    uint8_t code[16] = {0};
+    uint8_t rodata[16] = {0};
+    ArkSectionBuffer sections[] = {
+        {.data = code, .size = sizeof(code), .kind = ARK_SECTION_CODE, .alignment = 16},
+        {.data = rodata, .size = sizeof(rodata), .kind = ARK_SECTION_RODATA, .alignment = 8},
     };
-    ArkResolverSymbol symbols[]={
-        {.section_index=0,.value=8,.defined=1},
-        {.section_index=1,.value=8,.defined=1},
+    ArkResolverSymbol symbols[] = {
+        {.section_index = 0, .value = 8, .defined = 1},
+        {.section_index = 1, .value = 8, .defined = 1},
     };
-    ArkResolverReloc relocations[]={
-        {.symbol=&symbols[0],.section_index=1,.offset=0,.type=ARK_RELOC_ABS64,.addend=17},
-        {.symbol=&symbols[1],.section_index=0,.offset=0,.type=ARK_RELOC_PC32,.addend=-5},
+    ArkResolverReloc relocations[] = {
+        {.symbol = &symbols[0], .section_index = 1, .offset = 0, .type = ARK_RELOC_ABS64, .addend = 17},
+        {.symbol = &symbols[1], .section_index = 0, .offset = 0, .type = ARK_RELOC_PC32, .addend = -5},
     };
-    ArkBackendInput input={.sections=sections,.section_count=2,.output_type=ARK_OUTPUT_EXECUTABLE,
-        .image_base=UINT64_C(0x140000000),.relocs=relocations,.reloc_count=2};
-    ArkBackendOutput output={0};failure_index=0;
-    assert(ark_backend_elf_link(NULL,&input,&output)==ARK_LINK_OK);
-    uint64_t absolute;int32_t relative;
-    memcpy(&absolute,output.data+output.section_maps[1].file_offset,8);
-    memcpy(&relative,output.data+output.section_maps[0].file_offset,4);
-    uint64_t code_address=output.image_base+output.section_maps[0].rva;
-    uint64_t data_address=output.image_base+output.section_maps[1].rva;
-    assert(code_address>UINT32_MAX&&data_address>UINT32_MAX);
-    assert(absolute==code_address+8+17);
-    assert(relative==(int64_t)(data_address+8-5)-(int64_t)(code_address+4));
-    assert(relocations[0].symbol_address_resolved&&relocations[0].symbol_address==code_address+8);
-    tracked_free(output.data);tracked_free(output.section_maps);assert(live_allocations==0);
+    ArkBackendInput input = {.sections = sections,
+                             .section_count = 2,
+                             .output_type = ARK_OUTPUT_EXECUTABLE,
+                             .image_base = UINT64_C(0x140000000),
+                             .relocs = relocations,
+                             .reloc_count = 2};
+    ArkBackendOutput output = {0};
+    failure_index = 0;
+    assert(ark_backend_elf_link(NULL, &input, &output) == ARK_LINK_OK);
+    uint64_t absolute;
+    int32_t relative;
+    memcpy(&absolute, output.data + output.section_maps[1].file_offset, 8);
+    memcpy(&relative, output.data + output.section_maps[0].file_offset, 4);
+    uint64_t code_address = output.image_base + output.section_maps[0].rva;
+    uint64_t data_address = output.image_base + output.section_maps[1].rva;
+    assert(code_address > UINT32_MAX && data_address > UINT32_MAX);
+    assert(absolute == code_address + 8 + 17);
+    assert(relative == (int64_t)(data_address + 8 - 5) - (int64_t)(code_address + 4));
+    assert(relocations[0].symbol_address_resolved && relocations[0].symbol_address == code_address + 8);
+    tracked_free(output.data);
+    tracked_free(output.section_maps);
+    assert(live_allocations == 0);
 }
 
 static void check_object_imports_unsupported(void) {

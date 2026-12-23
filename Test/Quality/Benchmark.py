@@ -9,6 +9,7 @@ import platform
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -23,13 +24,22 @@ def main():
     parser.add_argument("--cpu", type=int, default=0)
     args = parser.parse_args()
     if args.rounds < 1: parser.error("rounds must be positive")
-    os.sched_setaffinity(0, {args.cpu})
+    if hasattr(os, "sched_setaffinity"):
+        os.sched_setaffinity(0, {args.cpu})
+    else:
+        print(f"NOTE: os.sched_setaffinity is unavailable on {sys.platform}; CPU affinity not pinned", file=sys.stderr)
+    cpuinfo = Path("/proc/cpuinfo")
+    cpu_model = "unknown"
+    if cpuinfo.exists():
+        cpu_model = next((line.split(":", 1)[1].strip() for line in cpuinfo.read_text().splitlines()
+                          if line.startswith("model name")), "unknown")
+    elif platform.processor():
+        cpu_model = platform.processor()
     baseline = args.baseline.resolve()
     compilers = {"before": baseline / "KrtC", "after": ROOT / "Re.KrtC/build/KrtC"}
     report = {"date_utc": datetime.now(timezone.utc).isoformat(), "rounds": args.rounds, "cpu": args.cpu,
               "platform": platform.platform(),
-              "cpu_model": next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
-                                 if line.startswith("model name")), "unknown"),
+              "cpu_model": cpu_model,
               "policy": "serial alternating order, no warmup or excluded samples; verify every executable result",
               "compiler_sha256": {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in compilers.items()},
               "memory_sources_sha256": {

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -231,7 +232,13 @@ def check_rules(path, source, baseline, strict_lengths=False):
     return findings, notices
 
 
+def require_clang_format():
+    if not shutil.which("clang-format"):
+        raise SystemExit("clang-format not found in PATH; install clang-format or add it to PATH")
+
+
 def check_source(path, baseline, strict_lengths=False):
+    require_clang_format()
     source = path.read_text()
     findings, notices = check_rules(path, source, baseline, strict_lengths)
     formatted = subprocess.run(
@@ -270,6 +277,7 @@ def main():
     parser.add_argument("--all", action="store_true", help="Check all production C sources, including unchanged files")
     parser.add_argument("--strict-lengths", action="store_true", help="Fail on existing functions over 500 lines too")
     args = parser.parse_args()
+    require_clang_format()
     git("rev-parse", "--verify", args.base + "^{commit}")
     changed = set(git("diff", "--name-only", "-z", args.base).decode().split("\0"))
     changed.update(git("ls-files", "--others", "--exclude-standard", "-z").decode().split("\0"))
