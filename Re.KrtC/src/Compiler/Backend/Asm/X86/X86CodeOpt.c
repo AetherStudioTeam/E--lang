@@ -7,3 +7,5 @@
  * Reintroduce a peephole pass only together with a use-count assertion and
  * regression tests.
  */
+
+typedef int KrtX86CodeOptTranslationUnit;
