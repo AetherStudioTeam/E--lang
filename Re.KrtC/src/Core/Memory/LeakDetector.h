@@ -7,7 +7,9 @@
 #include <string.h>
 #include <stdint.h>
 
+#ifndef KRT_LEAK_DETECTION_ENABLED
 #define KRT_LEAK_DETECTION_ENABLED 0
+#endif
 
 void KrtMemoryLeakDetectorInit(void);
 

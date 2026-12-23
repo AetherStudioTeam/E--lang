@@ -31,7 +31,6 @@ typedef struct MemoryBlock {
     size_t actual_size;
     uint32_t magic;
     MemoryProtectionFlags protection;
-    bool is_freed;
     bool has_canary;
     const char* file;
     int line;
@@ -74,6 +73,11 @@ void KrtSetCanary(MemoryBlock* block);
 bool KrtCheckCanary(const MemoryBlock* block);
 
 bool KrtMemoryPtrIsValid(const void* ptr);
+
+/* Debugging helper: returns the live block metadata for ptr after releasing
+ * the allocator lock. Callers must not dereference the result if another
+ * thread can free ptr concurrently; use KrtMemoryPtrIsValid for concurrent
+ * safety checks. */
 MemoryBlock* KrtPtrGetBlock(const void* ptr);
 
 void KrtMemoryDumpBlocks(void);

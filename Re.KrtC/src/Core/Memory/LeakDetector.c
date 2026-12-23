@@ -17,6 +17,8 @@ void KrtMemoryLeakDetectorInit(void) {
     g_memory_leak_detector.count = 0;
     g_memory_leak_detector.total_allocated = 0;
     g_memory_leak_detector.total_freed = 0;
+    g_memory_leak_detector.peak_allocated = 0;
+    g_memory_leak_detector.allocation_count = 0;
     g_memory_leak_detector.start_time = (uint64_t)time(NULL);
     g_memory_leak_detector.enabled = 1;
 
@@ -40,20 +42,31 @@ void KrtMemoryLeakDetectorCleanup(void) {
 
     g_memory_leak_detector.capacity = 0;
     g_memory_leak_detector.count = 0;
+    g_memory_leak_detector.total_allocated = 0;
+    g_memory_leak_detector.total_freed = 0;
+    g_memory_leak_detector.peak_allocated = 0;
+    g_memory_leak_detector.allocation_count = 0;
     g_memory_leak_detector.enabled = 0;
 }
 
-static void expand_allocation_array(void) {
+static bool expand_allocation_array(void) {
+    if (g_memory_leak_detector.capacity == 0 || g_memory_leak_detector.capacity > SIZE_MAX / 2) {
+        return false;
+    }
     size_t new_capacity = g_memory_leak_detector.capacity * 2;
+    if (new_capacity > SIZE_MAX / sizeof(MemoryAllocationInfo)) {
+        return false;
+    }
     MemoryAllocationInfo* new_allocations =
         KRT_REALLOC(g_memory_leak_detector.allocations, sizeof(MemoryAllocationInfo) * new_capacity);
 
     if (!new_allocations) {
-        return;
+        return false;
     }
 
     g_memory_leak_detector.allocations = new_allocations;
     g_memory_leak_detector.capacity = new_capacity;
+    return true;
 }
 
 void KrtRecordAllocation(void* ptr, size_t size, const char* file, int line, const char* function, const char* type) {
@@ -62,7 +75,9 @@ void KrtRecordAllocation(void* ptr, size_t size, const char* file, int line, con
     }
 
     if (g_memory_leak_detector.count >= g_memory_leak_detector.capacity) {
-        expand_allocation_array();
+        if (!expand_allocation_array()) {
+            return;
+        }
     }
 
     MemoryAllocationInfo* info = &g_memory_leak_detector.allocations[g_memory_leak_detector.count];
@@ -76,6 +91,11 @@ void KrtRecordAllocation(void* ptr, size_t size, const char* file, int line, con
 
     g_memory_leak_detector.count++;
     g_memory_leak_detector.total_allocated += size;
+    g_memory_leak_detector.allocation_count++;
+    size_t current = g_memory_leak_detector.total_allocated - g_memory_leak_detector.total_freed;
+    if (current > g_memory_leak_detector.peak_allocated) {
+        g_memory_leak_detector.peak_allocated = current;
+    }
 }
 
 void KrtRecordDeallocation(void* ptr, const char* file, int line, const char* function) {
@@ -141,10 +161,10 @@ void KrtGetMemoryStats(size_t* current_usage, size_t* peak_usage, size_t* total_
         *current_usage = g_memory_leak_detector.total_allocated - g_memory_leak_detector.total_freed;
     }
     if (peak_usage) {
-        *peak_usage = g_memory_leak_detector.total_allocated;
+        *peak_usage = g_memory_leak_detector.peak_allocated;
     }
     if (total_allocations) {
-        *total_allocations = g_memory_leak_detector.total_allocated;
+        *total_allocations = g_memory_leak_detector.allocation_count;
     }
     if (total_leaks) {
         *total_leaks = g_memory_leak_detector.count;
@@ -168,17 +188,19 @@ void* KrtCallocLeakDetected(size_t count, size_t size, const char* file, int lin
 }
 
 void* KrtReallocLeakDetected(void* ptr, size_t size, const char* file, int line) {
-
-    if (ptr) {
-        KrtRecordDeallocation(ptr, file, line, __func__);
-    }
-
     void* new_ptr = KRT_REALLOC(ptr, size);
     if (new_ptr) {
+        if (ptr) {
+            KrtRecordDeallocation(ptr, file, line, __func__);
+        }
         KrtRecordAllocation(new_ptr, size, file, line, __func__, "realloc");
+        return new_ptr;
     }
 
-    return new_ptr;
+    if (ptr && size == 0) {
+        KrtRecordDeallocation(ptr, file, line, __func__);
+    }
+    return NULL;
 }
 
 char* KrtStrdupLeakDetected(const char* str, const char* file, int line) {
@@ -195,7 +217,7 @@ char* KrtStrdupLeakDetected(const char* str, const char* file, int line) {
     return new_str;
 }
 
-void KRT_FREELeakDetected(void* ptr, const char* file, int line) {
+void KrtFreeLeakDetected(void* ptr, const char* file, int line) {
     if (ptr) {
         KrtRecordDeallocation(ptr, file, line, __func__);
     }

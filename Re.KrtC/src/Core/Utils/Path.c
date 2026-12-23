@@ -21,17 +21,7 @@
 #endif
 
 double KrtTimeNowSeconds(void) {
-#ifdef _WIN32
-    LARGE_INTEGER frequency;
-    LARGE_INTEGER counter;
-    QueryPerformanceFrequency(&frequency);
-    QueryPerformanceCounter(&counter);
-    return (double)counter.QuadPart / (double)frequency.QuadPart;
-#else
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + ts.tv_nsec / 1000000000.0;
-#endif
+    return KrtGetTime();
 }
 
 int KrtPathExists(const char* path) {
@@ -182,26 +172,21 @@ int KrtPathRemoveExtension(const char* path, char* result, size_t size) {
         return -1;
     }
 
-    const char* dot = NULL;
-
+    const char* basename = path;
     for (const char* p = path; *p; p++) {
+        if (*p == '/' || *p == '\\') {
+            basename = p + 1;
+        }
+    }
+
+    const char* dot = NULL;
+    for (const char* p = basename; *p; p++) {
         if (*p == '.') {
             dot = p;
         }
     }
-    const char* slash = NULL;
-    const char* backslash = NULL;
 
-    for (const char* p = path; *p; p++) {
-        if (*p == '/') {
-            slash = p;
-        } else if (*p == '\\') {
-            backslash = p;
-        }
-    }
-    const char* last_sep = (slash && backslash) ? (slash > backslash ? slash : backslash) : (slash ? slash : backslash);
-
-    if (dot && (!last_sep || dot > last_sep)) {
+    if (dot && dot > basename && strcmp(basename, "..") != 0) {
         size_t len = dot - path;
         if (len >= size) {
             return -1;

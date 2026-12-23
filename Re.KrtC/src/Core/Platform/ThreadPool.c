@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include <stdio.h>
 
+/* POSIX pthread implementation; Windows/MSVC builds are not supported. */
+
 static void* thread_pool_worker(void* arg) {
     ThreadPool* pool = (ThreadPool*)arg;
 

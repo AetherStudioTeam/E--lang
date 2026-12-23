@@ -1,6 +1,9 @@
 #ifndef KRT_PLATFORM_H
 #define KRT_PLATFORM_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 #ifdef _WIN32
 #define KRT_PLATFORM_WINDOWS 1
 #define KRT_PLATFORM_LINUX 0
@@ -54,26 +57,34 @@ typedef unsigned short KrtWordT;
 #ifdef _WIN32
 #define KrtWriteConsole(handle, buffer, count, written)                                                                \
     do {                                                                                                               \
-        DWORD _written;                                                                                                \
-        WriteConsole(handle, buffer, count, &_written, NULL);                                                          \
+        DWORD _written = 0;                                                                                            \
+        if (!WriteConsole(handle, buffer, count, &_written, NULL)) {                                                   \
+            _written = 0;                                                                                              \
+        }                                                                                                              \
         *(written) = _written;                                                                                         \
     } while (0)
 #define KrtReadConsole(handle, buffer, count, read, ctrl)                                                              \
     do {                                                                                                               \
-        DWORD _read;                                                                                                   \
-        ReadConsole(handle, buffer, count, &_read, ctrl);                                                              \
+        DWORD _read = 0;                                                                                               \
+        if (!ReadConsole(handle, buffer, count, &_read, ctrl)) {                                                       \
+            _read = 0;                                                                                                 \
+        }                                                                                                              \
         *(read) = _read;                                                                                               \
     } while (0)
 #define KrtWriteFileWin32(handle, buffer, count, written, overlapped)                                                  \
     do {                                                                                                               \
-        DWORD _written;                                                                                                \
-        WriteFile(handle, buffer, count, &_written, overlapped);                                                       \
+        DWORD _written = 0;                                                                                            \
+        if (!WriteFile(handle, buffer, count, &_written, overlapped)) {                                                \
+            _written = 0;                                                                                              \
+        }                                                                                                              \
         *(written) = _written;                                                                                         \
     } while (0)
 #define KrtReadFileWin32(handle, buffer, count, read, overlapped)                                                      \
     do {                                                                                                               \
-        DWORD _read;                                                                                                   \
-        ReadFile(handle, buffer, count, &_read, overlapped);                                                           \
+        DWORD _read = 0;                                                                                               \
+        if (!ReadFile(handle, buffer, count, &_read, overlapped)) {                                                    \
+            _read = 0;                                                                                                 \
+        }                                                                                                              \
         *(read) = _read;                                                                                               \
     } while (0)
 #else
@@ -88,10 +99,24 @@ typedef unsigned short KrtWordT;
 #ifndef _WINDOWS_
 #include <windows.h>
 #endif
+static inline void* krt_win32_calloc(size_t num, size_t size) {
+    if (num != 0 && size > SIZE_MAX / num) {
+        return NULL;
+    }
+    return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, num * size);
+}
+
+static inline void* krt_win32_realloc(void* ptr, size_t size) {
+    if (!ptr) {
+        return HeapAlloc(GetProcessHeap(), 0, size);
+    }
+    return HeapReAlloc(GetProcessHeap(), 0, ptr, size);
+}
+
 #define KrtMallocImpl(size) HeapAlloc(GetProcessHeap(), 0, size)
 #define KrtFreeImpl(ptr) HeapFree(GetProcessHeap(), 0, ptr)
-#define KrtReallocImpl(ptr, size) HeapReAlloc(GetProcessHeap(), 0, ptr, size)
-#define KrtCallocImpl(num, size) HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (num) * (size))
+#define KrtReallocImpl(ptr, size) krt_win32_realloc((ptr), (size))
+#define KrtCallocImpl(num, size) krt_win32_calloc((num), (size))
 #else
 #include <unistd.h>
 #include <sys/mman.h>
@@ -149,6 +174,7 @@ static inline unsigned long long KrtTimeMs(void) {
 #define KrtFileExists(path) (GetFileAttributes(path) != INVALID_FILE_ATTRIBUTES)
 #define KrtDirectoryExists(path)                                                                                       \
     (GetFileAttributes(path) != INVALID_FILE_ATTRIBUTES && GetFileAttributes(path) & FILE_ATTRIBUTE_DIRECTORY)
+#define KrtPlatformCreateDirectory(path) CreateDirectory(path, NULL)
 #define KrtRemoveDirectory(path) RemoveDirectory(path)
 #define KrtDeleteFile(path) DeleteFile(path)
 #define KRT_PATH_SEPARATOR '\\'
@@ -194,10 +220,14 @@ typedef void* KrtLibHandleT;
 #include <stdatomic.h>
 #define KrtAtomicInc(ptr) __atomic_add_fetch(ptr, 1, __ATOMIC_SEQ_CST)
 #define KrtAtomicDec(ptr) __atomic_sub_fetch(ptr, 1, __ATOMIC_SEQ_CST)
-#define KrtAtomicAdd(ptr, val) __atomic_add_fetch(ptr, val, __ATOMIC_SEQ_CST)
+#define KrtAtomicAdd(ptr, val) __atomic_fetch_add(ptr, val, __ATOMIC_SEQ_CST)
 #define KrtAtomicXchg(ptr, val) __atomic_exchange_n(ptr, val, __ATOMIC_SEQ_CST)
 #define KrtAtomicCmpXchg(ptr, cmp, xchg)                                                                               \
-    __atomic_compare_exchange_n(ptr, cmp, xchg, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+    __extension__({                                                                                                    \
+        __typeof__(*(ptr)) _krt_expected = (cmp);                                                                      \
+        __atomic_compare_exchange_n((ptr), &_krt_expected, (xchg), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);             \
+        _krt_expected;                                                                                                 \
+    })
 #endif
 
 #ifdef _WIN32
@@ -235,17 +265,17 @@ typedef void* KrtLibHandleT;
 
 #ifdef _WIN32
 #define KRT_LINKER_OUTPUT_FLAG "-o"
-#define KRT_LINKER_CONSOLE_FLAG "-subsystem:console"
-#define KRT_LINKER_ENTRY_FLAG "-entry:main"
-#define KRT_LINKER_LIB_PATH_FLAG "-libpath:"
-#define KRT_LINKER_RUNTIME_LIBS "kernel32.lib user32.lib msvcrt.lib"
+#define KRT_LINKER_CONSOLE_FLAG "--subsystem=console"
+#define KRT_LINKER_ENTRY_FLAG "-e"
+#define KRT_LINKER_LIB_PATH_FLAG "-L"
+#define KRT_LINKER_RUNTIME_LIBS "-lkernel32 -luser32 -lmsvcrt"
 #define KRT_LINKER_CMD "ld.exe"
 #else
 #define KRT_LINKER_OUTPUT_FLAG "-o"
 #define KRT_LINKER_CONSOLE_FLAG
 #define KRT_LINKER_ENTRY_FLAG "-e"
 #define KRT_LINKER_LIB_PATH_FLAG "-L"
-#define KRT_LINKER_RUNTIME_LIBS "-lc -lm"
+#define KRT_LINKER_RUNTIME_LIBS "-lc -lm -lpthread"
 #define KRT_LINKER_CMD "ld"
 #endif
 

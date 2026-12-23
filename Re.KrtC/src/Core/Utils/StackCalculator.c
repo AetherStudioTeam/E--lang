@@ -7,6 +7,24 @@
 
 static KrtStackAnalyzer* g_stack_analyzer = NULL;
 
+#ifdef _WIN32
+static INIT_ONCE g_stack_analyzer_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK initialize_global_stack_analyzer(PINIT_ONCE once, PVOID parameter, PVOID* context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    g_stack_analyzer = KrtStackAnalyzerInit();
+    return TRUE;
+}
+#else
+static pthread_once_t g_stack_analyzer_once = PTHREAD_ONCE_INIT;
+
+static void initialize_global_stack_analyzer(void) {
+    g_stack_analyzer = KrtStackAnalyzerInit();
+}
+#endif
+
 KrtStackAnalyzer* KrtStackAnalyzerInit(void) {
     KrtStackAnalyzer* analyzer = KRT_MALLOC(sizeof(KrtStackAnalyzer));
     if (!analyzer) {
@@ -54,7 +72,16 @@ KrtStackFrame* KrtStackAnalyzerBeginFunction(KrtStackAnalyzer* analyzer, const c
         return NULL;
     }
 
+    if (analyzer->current_depth >= KRT_MAX_STACK_DEPTH) {
+        KrtError("Maximum stack analysis depth exceeded");
+        return NULL;
+    }
+
     if (analyzer->frame_count >= analyzer->frame_capacity) {
+        if (analyzer->frame_capacity > SIZE_MAX / 2 / sizeof(KrtStackFrame)) {
+            KrtError("Failed to expand stack frames array");
+            return NULL;
+        }
         size_t new_capacity = analyzer->frame_capacity * 2;
         KrtStackFrame* new_frames = KRT_REALLOC(analyzer->frames, sizeof(KrtStackFrame) * new_capacity);
         if (!new_frames) {
@@ -65,18 +92,19 @@ KrtStackFrame* KrtStackAnalyzerBeginFunction(KrtStackAnalyzer* analyzer, const c
         analyzer->frame_capacity = new_capacity;
     }
 
+    KrtStackUsage* usages = KRT_MALLOC(sizeof(KrtStackUsage) * 16);
+    if (!usages) {
+        KrtError("Failed to allocate stack usage array");
+        return NULL;
+    }
+
     KrtStackFrame* frame = &analyzer->frames[analyzer->frame_count++];
     frame->total_size = 0;
     frame->used_size = 0;
     frame->max_usage = 0;
     frame->usage_count = 0;
     frame->usage_capacity = 16;
-    frame->usages = KRT_MALLOC(sizeof(KrtStackUsage) * frame->usage_capacity);
-
-    if (!frame->usages) {
-        KrtError("Failed to allocate stack usage array");
-        return NULL;
-    }
+    frame->usages = usages;
 
     analyzer->current_depth++;
     if (analyzer->current_depth > analyzer->max_depth) {
@@ -162,6 +190,16 @@ void KrtStackFrameGenerateReport(const KrtStackFrame* frame) {
     if (!frame) {
         return;
     }
+
+    size_t total_size = KrtStackFrameGetTotalSize(frame);
+    fprintf(stderr, "[KrtStack] frame total=%zu used=%zu max_usage=%zu usages=%zu\n", total_size, frame->used_size,
+            frame->max_usage, frame->usage_count);
+    for (size_t i = 0; i < frame->usage_count && frame->usages; i++) {
+        const KrtStackUsage* usage = &frame->usages[i];
+        fprintf(stderr, "[KrtStack]   offset=%zu size=%zu type=%d at %s:%d (%s)\n", usage->offset, usage->size,
+                (int)usage->type, usage->file ? usage->file : "unknown", usage->line,
+                usage->description ? usage->description : "unknown");
+    }
 }
 
 int KrtStackFrameCheckOverflow(const KrtStackFrame* frame, size_t stack_limit) {
@@ -174,9 +212,6 @@ int KrtStackFrameCheckOverflow(const KrtStackFrame* frame, size_t stack_limit) {
     if (required_size > stack_limit) {
         return 1;
     }
-
-    double usage_ratio = (double)frame->max_usage / stack_limit;
-    (void)usage_ratio;
 
     return 0;
 }
@@ -230,9 +265,11 @@ size_t KrtPredictStackUsage(const char* function_signature __attribute__((unused
 }
 
 KrtStackAnalyzer* KrtGetGlobalStackAnalyzer(void) {
-    if (!g_stack_analyzer) {
-        g_stack_analyzer = KrtStackAnalyzerInit();
-    }
+#ifdef _WIN32
+    InitOnceExecuteOnce(&g_stack_analyzer_once, initialize_global_stack_analyzer, NULL, NULL);
+#else
+    pthread_once(&g_stack_analyzer_once, initialize_global_stack_analyzer);
+#endif
     return g_stack_analyzer;
 }
 

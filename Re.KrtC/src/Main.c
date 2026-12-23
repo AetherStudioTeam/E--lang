@@ -513,6 +513,7 @@ static int compile_single_file(const char* input_file, const char* output_file, 
 
     const char* compile_output = output_file;
     char temp_kro[KRT_MAX_PATH];
+    bool generated_temp_kro = false;
     if (target_type == KRT_TARGET_CMD_EXE || target_type == KRT_TARGET_CMD_BUILD || target_type == KRT_TARGET_CMD_KRO ||
         target_type == KRT_TARGET_CMD_ARM64) {
         if (compiler_output_name(input_file, ".kro", temp_kro, sizeof(temp_kro)) != 0) {
@@ -522,6 +523,7 @@ static int compile_single_file(const char* input_file, const char* output_file, 
             return 1;
         }
         compile_output = temp_kro;
+        generated_temp_kro = true;
     }
 
     int result = KrtCompilePipelineExecute(pipeline, input_file, compile_output);
@@ -561,6 +563,9 @@ static int compile_single_file(const char* input_file, const char* output_file, 
     KrtCompilePipelineDestroy(pipeline);
     KrtPlatformDestroy(platform);
     KrtConfigDestroy(config);
+    if (generated_temp_kro && !keep_temp) {
+        remove(temp_kro);
+    }
 
     return result ? 0 : 1;
 }
@@ -643,7 +648,7 @@ static int compile_multiple_files(const char** input_files, int input_count, con
 
     int parsed_count = 0;
     for (int i = 0; i < input_count; i++) {
-        FILE* fp = fopen(input_files[i], "r");
+        FILE* fp = fopen(input_files[i], "rb");
         if (!fp) {
             KrtError("Cannot open file: %s", input_files[i]);
             continue;
@@ -1278,26 +1283,63 @@ static int remove_directory_recursive(const char* path) {
 #endif
 }
 
+static bool path_is_directory(const char* path) {
+    struct stat st;
+    if (!path || stat(path, &st) != 0) {
+        return false;
+    }
+#ifdef _WIN32
+    return (st.st_mode & _S_IFDIR) != 0;
+#else
+    return S_ISDIR(st.st_mode);
+#endif
+}
+
+static bool is_clean_root_path(const char* path) {
+    if (!path || path[0] == '\0') {
+        return true;
+    }
+    if (strcmp(path, "/") == 0 || strcmp(path, "\\") == 0) {
+        return true;
+    }
+    if (path[1] == ':' && path[2] == '\0') {
+        return true;
+    }
+    return false;
+}
+
 static int run_clean(const char* path) {
     char root[KRT_MAX_PATH];
     if (path && path[0] != '\0') {
-        const char* slash = strrchr(path, '/');
-        if (!slash) {
-            slash = strrchr(path, '\\');
+        size_t length = strlen(path);
+        if (length >= sizeof(root)) {
+            KrtError("清理目录路径过长");
+            return 1;
         }
-        if (slash) {
-            size_t length = (size_t)(slash - path);
-            if (length == 0) {
-                length = 1;
-            }
-            if (length >= sizeof(root)) {
+        memcpy(root, path, length + 1);
+        bool trailing_separator = false;
+        while (length > 0 && (root[length - 1] == '/' || root[length - 1] == '\\')) {
+            trailing_separator = true;
+            root[--length] = '\0';
+        }
+        if (!trailing_separator && !path_is_directory(path)) {
+            char* directory = KrtGetDirectory(path);
+            if (!directory) {
                 KrtError("清理目录路径过长");
                 return 1;
             }
-            memcpy(root, path, length);
-            root[length] = '\0';
-        } else {
-            snprintf(root, sizeof(root), ".");
+            size_t directory_length = strlen(directory);
+            if (directory_length >= sizeof(root)) {
+                KRT_FREE(directory);
+                KrtError("清理目录路径过长");
+                return 1;
+            }
+            memcpy(root, directory, directory_length + 1);
+            KRT_FREE(directory);
+        }
+        if (is_clean_root_path(root)) {
+            KrtError("拒绝清理根目录或盘符根目录: %s", path);
+            return 1;
         }
     } else {
         snprintf(root, sizeof(root), ".");

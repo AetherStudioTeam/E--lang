@@ -15,8 +15,8 @@
             memcpy(dest, src, copy_len);                                                                               \
             (dest)[copy_len] = '\0';                                                                                   \
             if (src_len > copy_len) {                                                                                  \
-                KrtMemoryReportError("STRING_TRUNCATION", (dest), __FILE__, __LINE__,                                   \
-                                     "String of %zu bytes truncated to %zu bytes", src_len, copy_len);                  \
+                KrtMemoryReportError("STRING_TRUNCATION", (dest), __FILE__, __LINE__,                                  \
+                                     "String of %zu bytes truncated to %zu bytes", src_len, copy_len);                 \
             }                                                                                                          \
         }                                                                                                              \
     } while (0)
@@ -26,7 +26,7 @@
         if ((dest) != NULL && (dest_size) > 0 && (src) != NULL) {                                                      \
             size_t dest_len = strlen(dest);                                                                            \
             if (dest_len >= (dest_size) - 1) {                                                                         \
-                KrtMemoryReportError("STRING_TRUNCATION", (dest), __FILE__, __LINE__,                                   \
+                KrtMemoryReportError("STRING_TRUNCATION", (dest), __FILE__, __LINE__,                                  \
                                      "Append to a full buffer of %zu bytes dropped", (size_t)(dest_size));             \
             } else {                                                                                                   \
                 size_t src_len = strlen(src);                                                                          \
@@ -35,15 +35,20 @@
                 memcpy((dest) + dest_len, src, copy_len);                                                              \
                 (dest)[dest_len + copy_len] = '\0';                                                                    \
                 if (src_len > copy_len) {                                                                              \
-                    KrtMemoryReportError("STRING_TRUNCATION", (dest), __FILE__, __LINE__,                               \
-                                         "String of %zu bytes truncated to %zu bytes", src_len, copy_len);              \
+                    KrtMemoryReportError("STRING_TRUNCATION", (dest), __FILE__, __LINE__,                              \
+                                         "String of %zu bytes truncated to %zu bytes", src_len, copy_len);             \
                 }                                                                                                      \
             }                                                                                                          \
         }                                                                                                              \
     } while (0)
 
-#define KRT_SPRINTF_S(buffer, buffer_size, format, ...)                                                                \
-    KrtSprintfSafe((buffer), (buffer_size), (format), ##__VA_ARGS__)
+#define KRT_SPRINTF_S(buffer, buffer_size, format, ...) KrtSprintfSafe((buffer), (buffer_size), (format), ##__VA_ARGS__)
+
+/** Copy src into dest, truncating to dest_size - 1 characters; return dest or NULL on invalid arguments. */
+char* KrtStrcpySafe(char* dest, size_t dest_size, const char* src);
+
+/** Append src to dest, truncating to fit dest_size; return dest or NULL on invalid arguments. */
+char* KrtStrcatSafe(char* dest, size_t dest_size, const char* src);
 
 size_t KrtStrlcpy(char* dest, const char* src, size_t dest_size);
 size_t KrtStrlcat(char* dest, const char* src, size_t dest_size);

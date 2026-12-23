@@ -1,6 +1,7 @@
-#ifndef THREAD_POOL_H
-#define THREAD_POOL_H
+#ifndef KRT_THREAD_POOL_H
+#define KRT_THREAD_POOL_H
 
+/* POSIX pthread-based thread pool. Windows/MSVC builds are not supported. */
 #include "../Utils/KrtCommon.h"
 #include <pthread.h>
 
