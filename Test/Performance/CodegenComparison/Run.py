@@ -170,6 +170,8 @@ def main():
     parser.add_argument("--cpu", type=int, default=0)
     parser.add_argument("--prepare-only", action="store_true")
     args = parser.parse_args()
+    if platform.system() != "Linux" or not hasattr(os, "sched_getaffinity") or not hasattr(os, "sched_setaffinity"):
+        parser.error("requires Linux with CPU affinity support")
     if args.rounds < 1 or args.cpu not in os.sched_getaffinity(0):
         parser.error("Positive rounds and an available logical CPU are required")
     os.sched_setaffinity(0, {args.cpu})
@@ -190,8 +192,8 @@ def main():
         build([gcc, *flags, *extra, "-DFIB_NAME=Fib", "-S", "-masm=intel", "-fverbose-asm", source, "-o", assembly])
         build([gcc, "-c", assembly, "-o", obj])
     report = {"date_utc": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(),
-              "cpu_model": next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
-                                if line.startswith("model name")),
+              "cpu_model": next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                                 if line.startswith("model name")), "unknown"),
               "cpu": args.cpu, "rounds": args.rounds, "gcc": checked([gcc, "--version"]).splitlines()[0],
               "krtc": str(KRTC), "krtc_sha256": hashlib.sha256(KRTC.read_bytes()).hexdigest(),
               "flags": flags, "variant_extra_flags": variants,

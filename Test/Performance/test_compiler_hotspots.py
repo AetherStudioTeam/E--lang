@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 COMPILER = Path(os.environ.get("KRTC", ROOT / "Re.KrtC/build/KrtC")).resolve()
 
 
-def build_harness(output, replacements=None):
+def build_harness(output, replacements=None, extra_sources=None, extra_flags=None):
     project = ROOT / "Re.KrtC"
     sources = re.findall(r'"([^"]+\.c)"', (project / "build.zig").read_text())
     sources = [str(project / source) for source in sources if source != "src/Main.c"]
@@ -28,8 +28,10 @@ def build_harness(output, replacements=None):
     if not (library_dir / "libarklink.a").is_file():
         library_dir = ROOT / "ArkLink/build"
     command += [str(ROOT / "Test/Performance/test_compiler_hotspots.c"), *sources,
+                *(str(path) for path in (extra_sources or [])),
                 "-L" + str(library_dir), "-larklink", "-lm", "-lpthread",
-                "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections", "-o", str(output)]
+                "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections",
+                *(extra_flags or []), "-o", str(output)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=120)
     if result.returncode:
         raise RuntimeError(result.stdout + result.stderr)
@@ -71,6 +73,72 @@ class CompilerHotspots(unittest.TestCase):
 
     def test_large_files_use_parallel_batches(self):
         self.check_mode("parallel_large")
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "pthread/clock wrapping requires GNU ld")
+class FailurePathCleanup(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.build_directory = tempfile.TemporaryDirectory(prefix="kairote-hotspot-failure-")
+        work = Path(cls.build_directory.name)
+        wrapper = work / "wrap_failures.c"
+        wrapper.write_text(
+            "#include <errno.h>\n"
+            "#include <pthread.h>\n"
+            "#include <stdio.h>\n"
+            "#include <stdlib.h>\n"
+            "#include <time.h>\n"
+            "int __real_pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);\n"
+            "int __real_pthread_join(pthread_t, void**);\n"
+            "int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*start)(void*), void* arg) {\n"
+            "    static int calls;\n"
+            "    if (++calls == 3) {\n"
+            "        return EAGAIN;\n"
+            "    }\n"
+            "    return __real_pthread_create(thread, attr, start, arg);\n"
+            "}\n"
+            "int __wrap_pthread_join(pthread_t thread, void** result) {\n"
+            "    int status = __real_pthread_join(thread, result);\n"
+            "    const char* path = getenv(\"KRT_JOIN_LOG\");\n"
+            "    if (path) {\n"
+            "        FILE* file = fopen(path, \"a\");\n"
+            "        if (file) {\n"
+            "            fprintf(file, \"joined\\n\");\n"
+            "            fclose(file);\n"
+            "        }\n"
+            "    }\n"
+            "    return status;\n"
+            "}\n"
+            "int __wrap_clock_gettime(clockid_t clock, struct timespec* time) {\n"
+            "    (void)clock;\n"
+            "    (void)time;\n"
+            "    return -1;\n"
+            "}\n")
+        cls.harness = work / "checks"
+        build_harness(cls.harness, extra_sources=[wrapper],
+                      extra_flags=["-Wl,--wrap=pthread_create", "-Wl,--wrap=pthread_join",
+                                   "-Wl,--wrap=clock_gettime"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.build_directory.cleanup()
+
+    def test_partial_thread_creation_joins_created_threads(self):
+        with tempfile.TemporaryDirectory(prefix="kairote-hotspot-thread-case-") as directory:
+            path = Path(directory) / "library"
+            path.mkdir()
+            join_log = Path(directory) / "joins.log"
+            result = subprocess.run([str(self.harness), "cache", str(path)],
+                                    capture_output=True, text=True, timeout=30,
+                                    env=dict(os.environ, KRT_JOIN_LOG=str(join_log)))
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("pthread_create", result.stderr)
+            self.assertEqual(len(join_log.read_text().splitlines()), 2)
+
+    def test_clock_gettime_failure_is_reported(self):
+        result = subprocess.run([str(self.harness), "bench_symbols"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("clock_gettime failed", result.stderr)
 
 
 @unittest.skipUnless(shutil.which("objdump"), "objdump is required for machine-code checks")

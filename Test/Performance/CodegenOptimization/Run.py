@@ -65,8 +65,8 @@ def prepare(args):
     flags = ["-O2", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fwrapv", "-fno-lto", "-fno-pie"]
     variants = {"GccRecursive": ["-fno-optimize-sibling-calls"], "GccO2": []}
     report = {"date_utc": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(),
-              "cpu_model": next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
-                                if line.startswith("model name")),
+              "cpu_model": next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                                 if line.startswith("model name")), "unknown"),
               "compilers": {name: {"path": str(path), "sha256": digest(path)} for name, path in compilers.items()},
               "gcc": NATIVE.checked([gcc, "--version"]).splitlines()[0], "flags": flags,
               "variant_extra_flags": variants, "commands": [], "binaries": {}, "machine_code": {},
@@ -126,11 +126,15 @@ def main():
     parser.add_argument("--baseline", type=Path, default=ROOT / "Re.KrtC/build/CodegenBaseline/KrtC")
     parser.add_argument("--compiler", type=Path, default=Path(os.environ.get("KRTC", ROOT / "Re.KrtC/build/KrtC")))
     parser.add_argument("--rounds", type=int, default=10)
-    parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
+    parser.add_argument("--cpu", type=int, default=None)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only", action="store_true")
     mode.add_argument("--measure-only", action="store_true")
     args = parser.parse_args()
+    if platform.system() != "Linux" or not hasattr(os, "sched_getaffinity") or not hasattr(os, "sched_setaffinity"):
+        parser.error("requires Linux with CPU affinity support")
+    if args.cpu is None:
+        args.cpu = min(os.sched_getaffinity(0))
     if args.rounds < 1 or args.cpu not in os.sched_getaffinity(0):
         parser.error("Positive rounds and an available logical CPU are required")
     output = HERE / "Results.json"

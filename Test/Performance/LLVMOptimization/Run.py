@@ -142,8 +142,8 @@ def prepare(args):
     gcc = os.environ.get("CC", "gcc")
     flags = ["-O3", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fwrapv", "-fno-lto", "-fno-pie"]
     report = {"prepared_utc": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(),
-              "cpu_model": next(row.split(":",1)[1].strip() for row in Path("/proc/cpuinfo").read_text().splitlines()
-                                if row.startswith("model name")),
+              "cpu_model": next((row.split(":",1)[1].strip() for row in Path("/proc/cpuinfo").read_text().splitlines()
+                                 if row.startswith("model name")), "unknown"),
               "compilers": {name: {"path": str(path), "sha256": digest(path)} for name,path in compilers.items()},
               "gcc": checked([gcc,"--version"]).splitlines()[0], "gcc_flags": flags, "krtc_flags": {"Before": ["-O3"], "O2": ["-O2"], "O3": ["-O3"]},
               "source_sha256": {}, "commands": [], "workloads": {}, "cases": {}, "completed": False,
@@ -205,11 +205,14 @@ def main():
     parser.add_argument("--baseline",type=Path,default=ROOT/"Re.KrtC/build/BeforeLLVMOptimization/KrtC")
     parser.add_argument("--compiler",type=Path,default=ROOT/"Re.KrtC/build/KrtC")
     parser.add_argument("--rounds",type=int,default=10)
-    parser.add_argument("--cpu",type=int,default=min(os.sched_getaffinity(0)))
+    parser.add_argument("--cpu",type=int,default=None)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only",action="store_true")
     mode.add_argument("--measure-only",action="store_true")
     args = parser.parse_args()
+    if platform.system() != "Linux" or not hasattr(os,"sched_getaffinity") or not hasattr(os,"sched_setaffinity"):
+        parser.error("requires Linux with CPU affinity support")
+    if args.cpu is None: args.cpu = min(os.sched_getaffinity(0))
     if args.rounds < 1 or args.cpu not in os.sched_getaffinity(0):
         parser.error("Positive rounds and an available CPU are required")
     output = HERE/"Results.json"

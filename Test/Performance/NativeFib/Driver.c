@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     }
     char* end;
     long n = strtol(argv[2], &end, 10);
-    if (*end || n < 0 || n > 40) {
+    if (end == argv[2] || *end || n < 0 || n > 40) {
         return 2;
     }
     int32_t (*fib)(int32_t) = NULL;
