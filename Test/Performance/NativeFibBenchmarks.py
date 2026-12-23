@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import statistics
 import subprocess
 import tempfile
@@ -27,19 +28,23 @@ def checked(command, **kwargs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rounds', type=int, default=10)
-    parser.add_argument('--cpu', type=int, default=min(os.sched_getaffinity(0)))
+    parser.add_argument('--cpu', type=int, default=None)
     parser.add_argument('--output', type=Path, default=HERE / 'NativeFibResults.json')
     args = parser.parse_args()
+    if platform.machine() != 'x86_64' or platform.system() != 'Linux' or not hasattr(os, 'sched_getaffinity'):
+        parser.error('requires Linux x86-64')
+    if args.cpu is None:
+        args.cpu = min(os.sched_getaffinity(0))
     if args.rounds < 1 or args.cpu not in os.sched_getaffinity(0):
         parser.error('positive rounds and an available logical CPU are required')
-    if platform.machine() != 'x86_64' or platform.system() != 'Linux':
-        parser.error('requires Linux x86-64')
+    if not shutil.which('taskset'):
+        parser.error('taskset is required')
     cc = os.environ.get('CC', 'cc')
     flags = ['-O2', '-std=c11', '-Wall', '-Wextra', '-Werror', '-fno-lto']
     report = {
         'date_utc': datetime.now(timezone.utc).isoformat(),
-        'cpu': next(line.split(':', 1)[1].strip() for line in
-                    Path('/proc/cpuinfo').read_text().splitlines() if line.startswith('model name')),
+        'cpu': next((line.split(':', 1)[1].strip() for line in
+                     Path('/proc/cpuinfo').read_text().splitlines() if line.startswith('model name')), 'unknown'),
         'platform': platform.platform(), 'logical_cpu': args.cpu,
         'compiler': checked([cc, '--version']).splitlines()[0],
         'assembler': checked(['as', '--version']).splitlines()[0],

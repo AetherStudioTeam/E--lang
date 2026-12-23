@@ -28,13 +28,16 @@ int __wrap_stat(const char* path, struct stat* info) {
     do {                                                                                                               \
         if (!(value)) {                                                                                                \
             fprintf(stderr, "check failed at line %d: %s\n", __LINE__, #value);                                        \
-            return 1;                                                                                                  \
+            goto cleanup;                                                                                              \
         }                                                                                                              \
     } while (0)
 
 static double now_seconds(void) {
     struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        fprintf(stderr, "clock_gettime failed\n");
+        exit(1);
+    }
     return now.tv_sec + now.tv_nsec / 1e9;
 }
 
@@ -49,7 +52,10 @@ static int write_source(const char* path, const char* source) {
 }
 
 static int preprocessor_test(int benchmark) {
+    int status = 1;
     Preprocessor* pp = PreprocessorCreate();
+    char* buffer = NULL;
+    char* actual = NULL;
     CHECK(pp);
     CHECK(PreprocessorAddMacro(pp, "print", "Write"));
     CHECK(PreprocessorAddMacro(pp, "println", "WriteLine"));
@@ -64,36 +70,49 @@ static int preprocessor_test(int benchmark) {
                             "println */ print";
         const char* expected = "Write WriteLine footprint print_int 999 123 M255x\n\"print M255\" 'M255' // print "
                                "M255\n/* println */ Write";
-        char* actual = PreprocessorProcess(pp, input);
+        actual = PreprocessorProcess(pp, input);
         CHECK(actual && strcmp(actual, expected) == 0);
         KRT_FREE(actual);
+        actual = NULL;
         CHECK(PreprocessorAddMacro(pp, "M0", ""));
         actual = PreprocessorProcess(pp, "M0 M1");
         CHECK(actual && strcmp(actual, " 123") == 0);
         KRT_FREE(actual);
+        actual = NULL;
     } else {
         const char* line = "ordinary_identifier + M63 + ordinary_identifier;\n";
         size_t width = strlen(line), count = 18000;
-        char* input = malloc(width * count + 1);
-        CHECK(input);
+        buffer = malloc(width * count + 1);
+        CHECK(buffer);
         for (size_t i = 0; i < count; i++) {
-            memcpy(input + i * width, line, width);
+            memcpy(buffer + i * width, line, width);
         }
-        input[width * count] = 0;
+        buffer[width * count] = 0;
         double start = now_seconds();
-        char* result = PreprocessorProcess(pp, input);
+        actual = PreprocessorProcess(pp, buffer);
         double duration = now_seconds() - start;
-        CHECK(result && strstr(result, "+ 123 +"));
+        CHECK(actual && strstr(actual, "+ 123 +"));
         printf("{\"preprocess_seconds\":%.9f,\"input_bytes\":%zu,\"macros\":%d}\n", duration, width * count,
                pp->macro_count);
-        KRT_FREE(result);
-        free(input);
+        KRT_FREE(actual);
+        actual = NULL;
+        free(buffer);
+        buffer = NULL;
     }
-    PreprocessorDestroy(pp);
-    return 0;
+    status = 0;
+cleanup:
+    if (actual) {
+        KRT_FREE(actual);
+    }
+    free(buffer);
+    if (pp) {
+        PreprocessorDestroy(pp);
+    }
+    return status;
 }
 
 static int symbols_test(int benchmark) {
+    int status = 1;
     size_t baseline = KrtMemoryGetBlockCount();
     SymbolTable* table = symbol_table_create();
     CHECK(table);
@@ -155,6 +174,7 @@ static int symbols_test(int benchmark) {
     local->class_type_name = KRT_STRDUP("SomeType");
     CHECK(symbol_table_enter_nested_scope(table, ns));
     symbol_table_destroy(table);
+    table = NULL;
     CHECK(KrtMemoryGetBlockCount() == baseline);
 
     table = symbol_table_create();
@@ -162,8 +182,14 @@ static int symbols_test(int benchmark) {
     symbol_table_push_scope(table);
     CHECK(symbol_table_define(table, "incomplete", SYMBOL_VARIABLE, 0, NULL));
     symbol_table_destroy(table);
+    table = NULL;
     CHECK(KrtMemoryGetBlockCount() == baseline);
-    return 0;
+    status = 0;
+cleanup:
+    if (table) {
+        symbol_table_destroy(table);
+    }
+    return status;
 }
 
 static int parse_main(KrtCompilePipeline* pipeline, const char* input) {
@@ -174,7 +200,10 @@ static int parse_main(KrtCompilePipeline* pipeline, const char* input) {
 }
 
 static int output_test(const char* directory) {
+    int status = 1;
     char input[1024], folder[1024], output[1024];
+    int targets[] = {KRT_TARGET_KRO, KRT_TARGET_ARM64};
+    KrtCompilePipeline* pipeline = NULL;
     CHECK(!strcmp(KrtConfigGetLinkerConfig(KRT_CONFIG_PLATFORM_WINDOWS)->entry_point, "_start"));
     snprintf(input, sizeof(input), "%s/Main.krt", directory);
     CHECK(write_source(input, "int main() { return 42; }"));
@@ -182,11 +211,10 @@ static int output_test(const char* directory) {
     CHECK(mkdir(folder, 0700) == 0);
     snprintf(folder, sizeof(folder), "%s/%0120d/%0120d", directory, 1, 2);
     CHECK(mkdir(folder, 0700) == 0);
-    int targets[] = {KRT_TARGET_KRO, KRT_TARGET_ARM64};
     for (int i = 0; i < 2; i++) {
         KrtConfig config = {0};
         config.target_type = targets[i];
-        KrtCompilePipeline* pipeline = KrtCompilePipelineCreate(&config, NULL);
+        pipeline = KrtCompilePipelineCreate(&config, NULL);
         CHECK(pipeline);
         snprintf(output, sizeof(output), "%s/%0120d/%0120d/object%d.kro", directory, 1, 2, i);
         CHECK(strlen(output) > 255);
@@ -204,8 +232,14 @@ static int output_test(const char* directory) {
         }
 #endif
         KrtCompilePipelineDestroy(pipeline);
+        pipeline = NULL;
     }
-    return 0;
+    status = 0;
+cleanup:
+    if (pipeline) {
+        KrtCompilePipelineDestroy(pipeline);
+    }
+    return status;
 }
 
 typedef struct {
@@ -236,25 +270,59 @@ static void* cache_worker(void* pointer) {
     return NULL;
 }
 
+static int run_cache_workers(const char* input, const char* directory, int clear) {
+    pthread_t threads[4];
+    CacheWorker workers[4];
+    int created = 0;
+    int status = 0;
+    for (int i = 0; i < 4; i++) {
+        workers[i] = (CacheWorker){input, directory, 0, clear};
+        if (pthread_create(&threads[i], NULL, cache_worker, &workers[i]) != 0) {
+            fprintf(stderr, "check failed at line %d: pthread_create\n", __LINE__);
+            status = 1;
+            break;
+        }
+        created++;
+    }
+    for (int i = 0; i < created; i++) {
+        if (pthread_join(threads[i], NULL) != 0) {
+            fprintf(stderr, "check failed at line %d: pthread_join\n", __LINE__);
+            status = 1;
+        }
+    }
+    for (int i = 0; i < created; i++) {
+        if (!workers[i].result) {
+            fprintf(stderr, "check failed at line %d: workers[%d].result\n", __LINE__, i);
+            status = 1;
+        }
+    }
+    return status;
+}
+
 static int cache_test(const char* directory, int benchmark) {
+    int status = 1;
     char library[1024], input[1024], output[1024];
+    KrtConfig config = {0};
+    KrtCompilePipeline* pipeline = NULL;
+    KrtArena* raw_arena = NULL;
+    FILE* file = NULL;
     snprintf(library, sizeof(library), "%s/Library.krt", directory);
     snprintf(input, sizeof(input), "%s/../Main.krt", directory);
     snprintf(output, sizeof(output), "%s/../Main.ir", directory);
     CHECK(write_source(input, "int32 main() { return 0; }"));
     CHECK(write_source(library, "int32 CachedValue(int32 input) { return 7; }"));
-    KrtConfig config = {0};
     config.target_type = KRT_TARGET_IR;
-    KrtCompilePipeline* pipeline = KrtCompilePipelineCreate(&config, NULL);
+    pipeline = KrtCompilePipelineCreate(&config, NULL);
     CHECK(pipeline);
     KrtStdlibCacheClear();
     if (benchmark) {
-        FILE* file = fopen(library, "wb");
+        file = fopen(library, "wb");
         CHECK(file);
         for (int i = 0; i < 1200; i++) {
             fprintf(file, "int32 Cached%d(int32 v) { return (v + %d) * 3; }\n", i, i);
         }
         fclose(file);
+        file = NULL;
         CHECK(parse_main(pipeline, input));
         double start = now_seconds();
         CHECK(KrtCompilePipelineLoadStandardLibrary(pipeline, directory));
@@ -294,20 +362,11 @@ static int cache_test(const char* directory, int benchmark) {
         CHECK(KrtCompilePipelineLoadStandardLibrary(pipeline, directory));
         function = pipeline->ast->data.block.statements[1];
         CHECK(function->data.function_decl.body->data.block.statements[0]->data.return_stmt.value->integer_value == 8);
-        pthread_t threads[4];
-        CacheWorker workers[4];
-        for (int i = 0; i < 4; i++) {
-            workers[i] = (CacheWorker){input, directory, 0, 0};
-            CHECK(pthread_create(&threads[i], NULL, cache_worker, &workers[i]) == 0);
-        }
-        for (int i = 0; i < 4; i++) {
-            pthread_join(threads[i], NULL);
-            CHECK(workers[i].result);
-        }
+        CHECK(run_cache_workers(input, directory, 0) == 0);
         unsigned long long hits, misses;
         KrtStdlibCacheGetStats(&hits, &misses);
         CHECK(hits >= 49 && misses == 2);
-        KrtArena* raw_arena = KrtArenaCreateLocal(KRT_ARENA_DEFAULT_BLOCK_SIZE);
+        raw_arena = KrtArenaCreateLocal(KRT_ARENA_DEFAULT_BLOCK_SIZE);
         CHECK(raw_arena);
         CHECK(KrtStdlibCacheClone(library, raw_arena, false));
         CHECK(KrtStdlibCacheClone(library, raw_arena, false));
@@ -328,14 +387,7 @@ static int cache_test(const char* directory, int benchmark) {
         CHECK(hits == previous_hits + 1);
         CHECK(!KrtStdlibCacheClone(NULL, raw_arena, false));
         CHECK(KrtStdlibCacheLastError());
-        for (int i = 0; i < 4; i++) {
-            workers[i] = (CacheWorker){input, directory, 0, 1};
-            CHECK(pthread_create(&threads[i], NULL, cache_worker, &workers[i]) == 0);
-        }
-        for (int i = 0; i < 4; i++) {
-            pthread_join(threads[i], NULL);
-            CHECK(workers[i].result);
-        }
+        CHECK(run_cache_workers(input, directory, 1) == 0);
         CHECK(KrtStdlibCacheLastError());
         CHECK(KrtStdlibCacheClone(library, raw_arena, false));
         CHECK(!KrtStdlibCacheLastError());
@@ -353,6 +405,7 @@ static int cache_test(const char* directory, int benchmark) {
         KrtStdlibCacheClear();
         CHECK(!strcmp(lambda->data.lambda_expr.parameter_types[0].type_name, "Box"));
         KrtArenaDestroy(raw_arena);
+        raw_arena = NULL;
         CHECK(write_source(library, "int*? CachedPointer(fn(int*) -> int*? callback, int* p) { "
                                     "unsafe(using krt.mem;) { let q: int*? = callback(p); "
                                     "if (q is int* hit) { *hit = 7; } } return p; }"));
@@ -369,6 +422,7 @@ static int cache_test(const char* directory, int benchmark) {
         ASTNode* pattern = unsafe_node->data.unsafe_call.expression->data.block.statements[1]->data.if_stmt.condition;
         pattern->data.is_expr.binding_name[0] = 'X';
         KrtArenaDestroy(raw_arena);
+        raw_arena = NULL;
         raw_arena = KrtArenaCreateLocal(KRT_ARENA_DEFAULT_BLOCK_SIZE);
         CHECK(raw_arena);
         pointer_ast = KrtStdlibCacheClone(library, raw_arena, false);
@@ -380,6 +434,7 @@ static int cache_test(const char* directory, int benchmark) {
         pattern = unsafe_node->data.unsafe_call.expression->data.block.statements[1]->data.if_stmt.condition;
         CHECK(strcmp(pattern->data.is_expr.binding_name, "hit") == 0);
         KrtArenaDestroy(raw_arena);
+        raw_arena = NULL;
         CHECK(
             write_source(library, "int32 Broken() { uint128 n = 340282366920938463463374607431768211456; return 0; }"));
         CHECK(parse_main(pipeline, input));
@@ -389,22 +444,34 @@ static int cache_test(const char* directory, int benchmark) {
         CHECK(KrtCompilePipelineLoadStandardLibrary(pipeline, directory));
         CHECK(pipeline->ast->data.block.statement_count == 1);
     }
-    KrtCompilePipelineDestroy(pipeline);
+    status = 0;
+cleanup:
+    if (file) {
+        fclose(file);
+    }
+    if (raw_arena) {
+        KrtArenaDestroy(raw_arena);
+    }
+    if (pipeline) {
+        KrtCompilePipelineDestroy(pipeline);
+    }
     KrtStdlibCacheClear();
-    return 0;
+    return status;
 }
 
 static int parallel_test(const char* directory, int large, int workers) {
+    int status = 1;
     KrtConfig config = {0};
     config.target_type = KRT_TARGET_IR;
     config.platform = KRT_CONFIG_PLATFORM_LINUX;
     ParallelCompiler* compiler = ParallelCompilerCreate(workers, &config);
+    FILE* file = NULL;
     CHECK(compiler && !compiler->thread_pool);
     for (int i = 0; i < 8; i++) {
         char input[1024], output[1024];
         snprintf(input, sizeof(input), "%s/input%d.krt", directory, i);
         snprintf(output, sizeof(output), "%s/output%d.ir", directory, i);
-        FILE* file = fopen(input, "wb");
+        file = fopen(input, "wb");
         CHECK(file);
         fprintf(file, "int32 main() { return %d; }\n", i + 40);
         if (large) {
@@ -413,6 +480,7 @@ static int parallel_test(const char* directory, int large, int workers) {
             }
         }
         fclose(file);
+        file = NULL;
         CHECK(ParallelCompilerAddFile(compiler, input, output, NULL, KRT_TARGET_IR, 0) == 0);
     }
     CHECK(ParallelCompilerExecute(compiler) == 0);
@@ -422,29 +490,42 @@ static int parallel_test(const char* directory, int large, int workers) {
         char path[1024], expected[64], data[4096];
         snprintf(path, sizeof(path), "%s/output%d.ir", directory, i);
         snprintf(expected, sizeof(expected), "return %d\n", i + 40);
-        FILE* file = fopen(path, "rb");
+        file = fopen(path, "rb");
         CHECK(file);
         size_t length = fread(data, 1, sizeof(data) - 1, file);
         data[length] = 0;
         fclose(file);
+        file = NULL;
         CHECK(strstr(data, expected));
     }
     ParallelCompilerDestroy(compiler);
-    return 0;
+    compiler = NULL;
+    status = 0;
+cleanup:
+    if (file) {
+        fclose(file);
+    }
+    if (compiler) {
+        ParallelCompilerDestroy(compiler);
+    }
+    return status;
 }
 
 static int parallel_benchmark(const char* directory) {
+    int status = 1;
     char inputs[64][1024], outputs[64][1024];
+    KrtConfig config = {0};
+    ParallelCompiler* compiler = NULL;
+    double start;
     for (int i = 0; i < 64; i++) {
         snprintf(inputs[i], sizeof(inputs[i]), "%s/input%d.krt", directory, i);
         snprintf(outputs[i], sizeof(outputs[i]), "%s/output%d.ir", directory, i);
         CHECK(write_source(inputs[i], "int32 main() { return 42; }\n"));
     }
-    KrtConfig config = {0};
     config.target_type = KRT_TARGET_IR;
     config.platform = KRT_CONFIG_PLATFORM_LINUX;
-    double start = now_seconds();
-    ParallelCompiler* compiler = ParallelCompilerCreate(4, &config);
+    start = now_seconds();
+    compiler = ParallelCompilerCreate(4, &config);
     CHECK(compiler);
     for (int i = 0; i < 64; i++) {
         CHECK(ParallelCompilerAddFile(compiler, inputs[i], outputs[i], NULL, KRT_TARGET_IR, 0) == 0);
@@ -452,11 +533,18 @@ static int parallel_benchmark(const char* directory) {
     CHECK(ParallelCompilerExecute(compiler) == 0);
     CHECK(compiler->stats.succeeded == 64);
     ParallelCompilerDestroy(compiler);
+    compiler = NULL;
     printf("{\"batch_seconds\":%.9f,\"files\":64}\n", now_seconds() - start);
-    return 0;
+    status = 0;
+cleanup:
+    if (compiler) {
+        ParallelCompilerDestroy(compiler);
+    }
+    return status;
 }
 
 int main(int argc, char** argv) {
+    int status = 1;
     KrtMemorySafetyInit();
     if (argc < 2) {
         return 2;
@@ -490,10 +578,13 @@ int main(int argc, char** argv) {
     }
     if (strcmp(argv[1], "parallel_small") == 0) {
         CHECK(parallel_test(argv[2], 0, 1) == 0);
-        return parallel_test(argv[2], 0, 4);
+        status = parallel_test(argv[2], 0, 4);
+        goto cleanup;
     }
     if (strcmp(argv[1], "parallel_large") == 0) {
         return parallel_test(argv[2], 1, 4);
     }
     return 2;
+cleanup:
+    return status;
 }

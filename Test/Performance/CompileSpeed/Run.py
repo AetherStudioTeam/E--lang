@@ -62,9 +62,12 @@ def main():
     parser.add_argument("--after",type=Path,default=ROOT/"Re.KrtC/build/KrtC")
     parser.add_argument("--after-flag",action="append",default=[])
     parser.add_argument("--rounds",type=int,default=10)
-    parser.add_argument("--cpu",type=int,default=min(os.sched_getaffinity(0)))
+    parser.add_argument("--cpu",type=int,default=None)
     parser.add_argument("--output",type=Path,default=HERE/"Results.json")
     args = parser.parse_args()
+    if platform.system() != "Linux" or not hasattr(os,"sched_getaffinity") or not hasattr(os,"sched_setaffinity"):
+        parser.error("requires Linux with CPU affinity support")
+    if args.cpu is None: args.cpu = min(os.sched_getaffinity(0))
     if args.rounds < 1 or args.cpu not in os.sched_getaffinity(0): parser.error("Invalid rounds or CPU")
     os.sched_setaffinity(0,{args.cpu})
     compilers = {"Before":args.before.resolve(),"After":args.after.resolve()}
@@ -80,7 +83,7 @@ def main():
     for name,(source,_) in programs.items(): (inputs/(name+".krt")).write_text(source)
     report = {"date_utc":datetime.now(timezone.utc).isoformat(),"rounds":args.rounds,"cpu":args.cpu,
               "platform":platform.platform(), "compiler_flags":{"Before":[],"After":args.after_flag},
-              "cpu_model":next(row.split(":",1)[1].strip() for row in Path("/proc/cpuinfo").read_text().splitlines() if row.startswith("model name")),
+              "cpu_model":next((row.split(":",1)[1].strip() for row in Path("/proc/cpuinfo").read_text().splitlines() if row.startswith("model name")),"unknown"),
               "compilers":{name:{"path":str(path),"sha256":digest(path)} for name,path in compilers.items()},
               "source_sha256":{str(path.relative_to(ROOT)):digest(path) for path in sorted(inputs.rglob("*.krt"))},
               "script_sha256":digest(Path(__file__)),"completed":False,"cases":{},
@@ -97,6 +100,7 @@ def main():
                 folder = work/version
                 folder.mkdir(exist_ok=True)
                 output = folder/(key+(".elf" if target == "exe" else ".ir"))
+                output.unlink(missing_ok=True)
                 command = [str(compilers[version]),str(inputs/(name+".krt")),"target",target,"output",str(output)]
                 if version == "After": command += args.after_flag
                 before = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -105,8 +109,11 @@ def main():
                 duration = (time.perf_counter_ns()-started)/1e6
                 after = resource.getrusage(resource.RUSAGE_CHILDREN)
                 if result.returncode or not output.is_file():
-                    failures[version] = {"command":command,"exit_code":result.returncode,
-                                         "stdout":result.stdout.decode(),"stderr":result.stderr.decode()}
+                    failure = {"command":command,"exit_code":result.returncode,
+                               "stdout":result.stdout.decode(),"stderr":result.stderr.decode()}
+                    if result.returncode == 0:
+                        failure["error"] = "compiler reported success but did not create output"
+                    failures[version] = failure
                     continue
                 if index:
                     rows[version].append({"run":index,"wall_ms":duration,

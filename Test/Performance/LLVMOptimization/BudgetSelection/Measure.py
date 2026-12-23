@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import statistics
 import struct
 import subprocess
@@ -15,11 +16,17 @@ HERE = Path(__file__).resolve().parent
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
+    parser.add_argument("--cpu", type=int, default=None)
     parser.add_argument("--output", type=Path, default=HERE / "Rerun.json")
     args = parser.parse_args()
+    if platform.system() != "Linux" or not hasattr(os, "sched_getaffinity") or not hasattr(os, "sched_setaffinity"):
+        parser.error("requires Linux with CPU affinity support")
+    if args.cpu is None:
+        args.cpu = min(os.sched_getaffinity(0))
     if args.rounds < 1:
         parser.error("--rounds must be positive")
+    if args.cpu not in os.sched_getaffinity(0):
+        parser.error("--cpu must be an available logical CPU")
     original = json.loads((HERE / "Results.json").read_text())
     os.sched_setaffinity(0, {args.cpu})
     for case in original["workloads"].values():
