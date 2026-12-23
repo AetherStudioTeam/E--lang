@@ -36,12 +36,20 @@ public class CompletedTask:Task {
     public Task DisposeAsync(){return this;}
 }
 
-/** Await outside a coroutine drives the same resumable protocol. */
+/**
+ * Await outside a coroutine drives the same resumable protocol.
+ * Run only drives tasks that complete on their own or are already ready:
+ * it spins until completion and does not wait for external readiness, so
+ * futures backed by AsyncSocket fail with EAGAIN and burn CPU here. Use
+ * EventLoop (WaitUntil/Run) with AsyncSocket.WaitReady for socket and other
+ * external-event tasks instead.
+ */
 public T Run<T>(Task<T> task) {
     while (!task.IsCompleted()) { task.Resume(); }
     return task.GetResult();
 }
 
+/** Spins until completion; for externally gated futures use EventLoop.WaitUntil/Run instead. */
 public void Run(Task task) {
     while (!task.IsCompleted()) { task.Resume(); }
     task.GetResult();

@@ -20,15 +20,16 @@ public static class StringBuilder
     }
 
     // 追加字符串到缓冲区
-    // 返回: 新长度, 如果容量不足返回 -1
+    // 返回: 新长度, 如果容量不足或参数无效返回 -1
     public static int32 AppendString(int64 buffer, int32 bufferSize, int32 currentLength, string value)
     {
+        if (buffer <= 0 || bufferSize < 0 || currentLength < 0 || currentLength > bufferSize) return -1;
         if (value == null) return currentLength;
 
-        int32 valueLen = (int32)Sys.InternalStringLength(value);
-        if (valueLen == 0) return currentLength;
-
-        if (currentLength + valueLen > bufferSize) return -1;
+        int64 valueLen64 = Sys.InternalStringLength(value);
+        if (valueLen64 < 0 || valueLen64 > (int64)(bufferSize - currentLength)) return -1;
+        if (valueLen64 == 0) return currentLength;
+        int32 valueLen = (int32)valueLen64;
 
         int64 valuePtr = Sys.InternalStringPtr(value);
         char[] src = (char[])valuePtr;
@@ -47,7 +48,8 @@ public static class StringBuilder
     // 追加字符到缓冲区
     public static int32 AppendChar(int64 buffer, int32 bufferSize, int32 currentLength, char value)
     {
-        if (currentLength + 1 > bufferSize) return -1;
+        if (buffer <= 0 || bufferSize < 0 || currentLength < 0 || currentLength > bufferSize) return -1;
+        if (currentLength == bufferSize) return -1;
 
         char[] dst = (char[])buffer;
         dst[currentLength] = value;
@@ -91,14 +93,15 @@ public static class StringBuilder
     // 插入字符串
     public static int32 Insert(int64 buffer, int32 bufferSize, int32 currentLength, int32 index, string value)
     {
+        if (buffer <= 0 || bufferSize < 0 || currentLength < 0 || currentLength > bufferSize) return -1;
         if (value == null) return currentLength;
         if (index < 0) index = 0;
         if (index > currentLength) index = currentLength;
 
-        int32 valueLen = (int32)Sys.InternalStringLength(value);
-        if (valueLen == 0) return currentLength;
-
-        if (currentLength + valueLen > bufferSize) return -1;
+        int64 valueLen64 = Sys.InternalStringLength(value);
+        if (valueLen64 < 0 || valueLen64 > (int64)(bufferSize - currentLength)) return -1;
+        if (valueLen64 == 0) return currentLength;
+        int32 valueLen = (int32)valueLen64;
 
         char[] buf = (char[])buffer;
         int32 i = currentLength - 1;
@@ -149,6 +152,7 @@ public static class StringBuilder
     }
 
     // 从缓冲区创建字符串
+    // 返回独立分配的副本（包括空串），调用方按 length + 1 字节释放
     public static string BufferToString(int64 buffer, int32 length)
     {
         if (length < 0) return null;

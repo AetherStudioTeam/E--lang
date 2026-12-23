@@ -289,6 +289,28 @@ class Strings(LibraryTestCase):
             StringBuilder.FreeBuffer(outer, 32);
         ''')
 
+    def test_builder_insert_source_in_unused_capacity_preserves_bytes(self):
+        self.run_body('''
+            int64 buffer = StringBuilder.AllocateBuffer(16);
+            int32 length = StringBuilder.AppendString(buffer, 16, 0, "abcd");
+            byte* data = (byte*)buffer;
+            data[4] = 87; data[5] = 88; data[6] = 89; data[7] = 90; data[8] = 0;
+            length = StringBuilder.Insert(buffer, 16, length, 0, (string)(buffer + 4));
+            if (length != 8 || !buffer_text(buffer, length, "WXYZabcd")) { return 1; }
+            data[8] = 81; data[9] = 82; data[10] = 83; data[11] = 84; data[12] = 0;
+            length = StringBuilder.Insert(buffer, 16, length, 0, (string)(buffer + 8));
+            if (length != 12 || !buffer_text(buffer, length, "QRSTWXYZabcd")) { return 2; }
+            StringBuilder.FreeBuffer(buffer, 16);
+            int64 outside = StringBuilder.AllocateBuffer(20);
+            int32 outside_length = StringBuilder.AppendString(outside, 20, 0, "abcd");
+            byte* outside_data = (byte*)outside;
+            outside_data[16] = 87; outside_data[17] = 88; outside_data[18] = 89;
+            outside_data[19] = 90; outside_data[20] = 0;
+            outside_length = StringBuilder.Insert(outside, 20, outside_length, 0, (string)(outside + 16));
+            if (outside_length != 8 || !buffer_text(outside, outside_length, "WXYZabcd")) { return 3; }
+            StringBuilder.FreeBuffer(outside, 20);
+        ''')
+
     def test_builder_append_overlap_null_empty_and_embedded_zero(self):
         self.run_body('''
             int64 buffer = StringBuilder.AllocateBuffer(32);
