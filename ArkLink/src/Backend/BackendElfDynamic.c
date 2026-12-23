@@ -6,6 +6,7 @@
 #include <string.h>
 
 #define KRO_ARCH_X86_64 0x8664u
+#define PT_PHDR 6
 
 /* Dynamic ELF uses eagerly resolved GOT slots. Its layout is fixed before
  * writing metadata; code addresses and relocations never depend on a later
@@ -92,7 +93,7 @@ ArkLinkResult ark_backend_elf_dynamic_link(ArkLinkContext* ctx, ArkBackendInput*
     const size_t thunk = n + 1, interp = n + 2, dynsym = n + 3, dynstr = n + 4, hash = n + 5;
     const size_t rela = n + 6, got = n + 7, dynamic = n + 8, shstr = n + 9, section_count = n + 10;
     const size_t symbol_count = 1 + input->import_count + input->export_count;
-    const size_t program_count = shared ? 6 : 7;
+    const size_t program_count = shared ? 7 : 8;
     ArkLinkResult status = ARK_LINK_ERR_MEMORY;
     ElfDynamicSection* sections = calloc(section_count, sizeof(*sections));
     Elf64_Sym* symbols = calloc(symbol_count, sizeof(*symbols));
@@ -148,7 +149,7 @@ ArkLinkResult ark_backend_elf_dynamic_link(ArkLinkContext* ctx, ArkBackendInput*
         sections[1 + i].bytes = source->data;
     }
     if (!dynamic_place(&sections[thunk], &cursor, base, 16, input->import_count * 16, SHT_PROGBITS,
-                       SHF_ALLOC | SHF_EXECINSTR)) goto done;
+                       SHF_ALLOC | SHF_EXECINSTR)) { status = ARK_LINK_ERR_FORMAT; goto done; }
     const uint64_t rx_end = cursor;
     cursor = ark_backend_align_up(cursor, 4096);
     const uint64_t ro_start = cursor;
@@ -167,7 +168,9 @@ ArkLinkResult ark_backend_elf_dynamic_link(ArkLinkContext* ctx, ArkBackendInput*
         !dynamic_place(&sections[dynstr], &cursor, base, 1, strings->size, SHT_STRTAB, SHF_ALLOC) ||
         !dynamic_place(&sections[hash], &cursor, base, 4, (3 + symbol_count) * 4, SHT_HASH, SHF_ALLOC) ||
         !dynamic_place(&sections[rela], &cursor, base, 8,
-          (input->reloc_count * 2 + input->import_count + 1) * sizeof(Elf64_Rela), SHT_RELA, SHF_ALLOC)) goto done;
+          (input->reloc_count * 2 + input->import_count + 1) * sizeof(Elf64_Rela), SHT_RELA, SHF_ALLOC)) {
+        status = ARK_LINK_ERR_FORMAT; goto done;
+    }
     const uint64_t ro_end = cursor;
     cursor = ark_backend_align_up(cursor, 4096);
     const uint64_t rw_start = cursor;
@@ -175,7 +178,9 @@ ArkLinkResult ark_backend_elf_dynamic_link(ArkLinkContext* ctx, ArkBackendInput*
      * starts on the following page so the loader never freezes user globals. */
     if (!dynamic_place(&sections[got], &cursor, base, 8, (input->import_count+local_got_count) * 8, SHT_PROGBITS, SHF_ALLOC | SHF_WRITE) ||
         !dynamic_place(&sections[dynamic], &cursor, base, 8,
-                       (16 + input->import_count) * sizeof(Elf64_Dyn), SHT_DYNAMIC, SHF_ALLOC | SHF_WRITE)) goto done;
+                       (16 + input->import_count) * sizeof(Elf64_Dyn), SHT_DYNAMIC, SHF_ALLOC | SHF_WRITE)) {
+        status = ARK_LINK_ERR_FORMAT; goto done;
+    }
     const uint64_t relro_end = cursor;
     cursor = ark_backend_align_up(cursor, 4096);
     for (size_t i = 0; i < n; ++i) {
@@ -193,10 +198,13 @@ ArkLinkResult ark_backend_elf_dynamic_link(ArkLinkContext* ctx, ArkBackendInput*
         uint64_t alignment = source->alignment ? source->alignment : 8;
         if (!ark_backend_is_power_of_2(alignment) || !dynamic_place(&sections[1 + i], &cursor, base, alignment,
               source->size, SHT_NOBITS, SHF_ALLOC | SHF_WRITE)) { status = ARK_LINK_ERR_FORMAT; goto done; }
+        sections[1 + i].header.sh_offset = rw_file_end;
     }
     const uint64_t rw_memory_end = cursor;
     cursor = rw_file_end;
-    if (!dynamic_place(&sections[shstr], &cursor, base, 1, names->size, SHT_STRTAB, 0)) goto done;
+    if (!dynamic_place(&sections[shstr], &cursor, base, 1, names->size, SHT_STRTAB, 0)) {
+        status = ARK_LINK_ERR_FORMAT; goto done;
+    }
     const uint64_t shoff = ark_backend_align_up(cursor, 8);
     if (shoff > UINT32_MAX - section_count * sizeof(Elf64_Shdr)) { status = ARK_LINK_ERR_FORMAT; goto done; }
     const size_t file_size = (size_t)(shoff + section_count * sizeof(Elf64_Shdr));
@@ -331,14 +339,16 @@ ArkLinkResult ark_backend_elf_dynamic_link(ArkLinkContext* ctx, ArkBackendInput*
     header->e_shentsize = sizeof(Elf64_Shdr); header->e_shnum = (uint16_t)section_count; header->e_shstrndx = (uint16_t)shstr;
     if (input->entry_section < n) header->e_entry = sections[1 + input->entry_section].header.sh_addr + input->entry_offset;
     Elf64_Phdr* programs = (Elf64_Phdr*)(bytes + header->e_phoff);
-    dynamic_program(&programs[0], PT_LOAD, PF_R | PF_X, 0, base, rx_end, rx_end, 4096);
-    dynamic_program(&programs[1], PT_LOAD, PF_R, ro_start, base, ro_end - ro_start, ro_end - ro_start, 4096);
-    dynamic_program(&programs[2], PT_LOAD, PF_R | PF_W, rw_start, base, rw_file_end - rw_start, rw_memory_end - rw_start, 4096);
-    dynamic_program(&programs[3], PT_DYNAMIC, PF_R | PF_W, sections[dynamic].header.sh_offset, base,
+    dynamic_program(&programs[0], PT_PHDR, PF_R, sizeof(Elf64_Ehdr), base, program_count * sizeof(Elf64_Phdr),
+                    program_count * sizeof(Elf64_Phdr), 8);
+    dynamic_program(&programs[1], PT_LOAD, PF_R | PF_X, 0, base, rx_end, rx_end, 4096);
+    dynamic_program(&programs[2], PT_LOAD, PF_R, ro_start, base, ro_end - ro_start, ro_end - ro_start, 4096);
+    dynamic_program(&programs[3], PT_LOAD, PF_R | PF_W, rw_start, base, rw_file_end - rw_start, rw_memory_end - rw_start, 4096);
+    dynamic_program(&programs[4], PT_DYNAMIC, PF_R | PF_W, sections[dynamic].header.sh_offset, base,
                     sections[dynamic].header.sh_size, sections[dynamic].header.sh_size, 8);
-    dynamic_program(&programs[4], PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0, 16);
-    dynamic_program(&programs[5], PT_GNU_RELRO, PF_R, rw_start, base, relro_end - rw_start, relro_end - rw_start, 1);
-    if (!shared) dynamic_program(&programs[6], PT_INTERP, PF_R, sections[interp].header.sh_offset, base, sizeof(loader), sizeof(loader), 1);
+    dynamic_program(&programs[5], PT_GNU_STACK, PF_R | PF_W, 0, 0, 0, 0, 16);
+    dynamic_program(&programs[6], PT_GNU_RELRO, PF_R, rw_start, base, relro_end - rw_start, relro_end - rw_start, 1);
+    if (!shared) dynamic_program(&programs[7], PT_INTERP, PF_R, sections[interp].header.sh_offset, base, sizeof(loader), sizeof(loader), 1);
     for (size_t i = 0; i < section_count; ++i)
         memcpy(bytes + shoff + i * sizeof(Elf64_Shdr), &sections[i].header, sizeof(Elf64_Shdr));
     output->section_maps = calloc(n ? n : 1, sizeof(*output->section_maps));

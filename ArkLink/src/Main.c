@@ -122,7 +122,15 @@ static int ark_main(int argc, char** argv) {
     arklink_session_set_logger(session, logger_callback, NULL);
     arklink_session_set_output_kind(session, output_kind);
     if (minios_target) arklink_session_set_image_base(session, 0x400000ull);
-    if (entry_point) arklink_session_set_entry_point(session, entry_point);
+    ArkLinkResult result;
+    if (entry_point) {
+        result = arklink_session_set_entry_point(session, entry_point);
+        if (result != ARK_LINK_OK) {
+            fprintf(stderr, "%s\n", arklink_session_get_error(session));
+            arklink_session_destroy(session);
+            return 1;
+        }
+    }
     for (int i = 0; i < import_count; ++i) {
         const char* specification = import_specs[i];
         int is_function = import_functions[i];
@@ -149,7 +157,7 @@ static int ark_main(int argc, char** argv) {
         }
     }
 
-    ArkLinkResult result = arklink_session_set_output(session, output_path);
+    result = arklink_session_set_output(session, output_path);
     if (result != ARK_LINK_OK) {
         fprintf(stderr, "%s\n", arklink_session_get_error(session));
         arklink_session_destroy(session);

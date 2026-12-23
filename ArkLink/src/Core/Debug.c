@@ -71,7 +71,7 @@ static int unit_read(DebugUnit* u,const uint8_t* data,size_t size,size_t code_si
     for(uint32_t i=0;i<u->type_count&&r.ok;i++) {
         Type* t=&u->types[i];t->id=read_word(&r);t->kind=read_word(&r);t->size=read_word(&r);t->encoding=read_word(&r);
         t->element=read_word(&r);t->count=read_word(&r);t->name=read_text(&r);t->field_count=read_word(&r);
-        if(t->id!=i+1 || t->kind<1 || t->kind>4 || t->element>u->type_count || t->field_count>(r.size-r.position)/12) {r.ok=0;break;}
+        if(t->id!=i+1 || t->kind<1 || t->kind>4 || t->element>u->type_count || (t->kind==4 && !t->element) || t->field_count>(r.size-r.position)/12) {r.ok=0;break;}
         t->fields=calloc(t->field_count?t->field_count:1,sizeof(*t->fields));if(!t->fields)return -1;
         for(uint32_t j=0;j<t->field_count&&r.ok;j++) { Field* f=&t->fields[j];f->name=read_text(&r);f->offset=read_word(&r);f->type=read_word(&r);
             if(!f->type||f->type>u->type_count||f->offset>t->size)r.ok=0; }
@@ -138,12 +138,13 @@ static void make_lines(Writer* w,DebugUnit* u) {
 static void type_reference(Writer* w,TypeReference* refs,size_t* count,uint32_t type) {
     refs[*count].offset=w->buffer->size;refs[*count].type=type;(*count)++;write_number(w,0,4);
 }
-static int make_information(Writer* w,DebugUnit* u,size_t line_offset) {
+static ArkLinkResult make_information(Writer* w,DebugUnit* u,size_t line_offset) {
     size_t reference_count=0,reference_capacity=u->type_count+u->function_count;
     for(uint32_t i=0;i<u->type_count;i++)reference_capacity+=u->types[i].field_count;
     for(uint32_t i=0;i<u->function_count;i++)reference_capacity+=u->functions[i].variable_count;
     TypeReference* refs=calloc(reference_capacity?reference_capacity:1,sizeof(*refs));uint32_t* type_offsets=calloc((size_t)u->type_count+1,sizeof(*type_offsets));
-    if(!refs||!type_offsets){free(refs);free(type_offsets);return 0;}
+    if(!refs||!type_offsets){free(refs);free(type_offsets);return ARK_LINK_ERR_MEMORY;}
+    int format_error=0;
     size_t start=w->buffer->size;write_number(w,0,4);write_number(w,4,2);write_number(w,0,4);write_number(w,8,1);
     write_unsigned(w,1);write_string(w,"Kairote SelfHost native");write_number(w,0x0002,2);
     if(u->file_count)write_text(w,u->files[0]);else write_string(w,"<source>");
@@ -165,9 +166,10 @@ static int make_information(Writer* w,DebugUnit* u,size_t line_offset) {
         write_unsigned(w,0);
     }
     write_unsigned(w,0);
-    for(size_t i=0;i<reference_count;i++){if(!refs[i].type||refs[i].type>u->type_count){w->ok=0;break;}patch_word(w,refs[i].offset,type_offsets[refs[i].type]);}
-    if(w->buffer->size-start-4>UINT32_MAX)w->ok=0;else patch_word(w,start,(uint32_t)(w->buffer->size-start-4));
-    free(type_offsets);free(refs);return w->ok;
+    for(size_t i=0;i<reference_count;i++){if(!refs[i].type||refs[i].type>u->type_count){format_error=1;w->ok=0;break;}patch_word(w,refs[i].offset,type_offsets[refs[i].type]);}
+    if(w->buffer->size-start-4>UINT32_MAX){format_error=1;w->ok=0;}else patch_word(w,start,(uint32_t)(w->buffer->size-start-4));
+    ArkLinkResult result=w->ok?ARK_LINK_OK:(format_error?ARK_LINK_ERR_FORMAT:ARK_LINK_ERR_MEMORY);
+    free(type_offsets);free(refs);return result;
 }
 
 static ArkLinkResult append_sections(ArkBackendOutput* output,Writer* abbrev,Writer* info,Writer* lines) {
@@ -187,7 +189,7 @@ static ArkLinkResult append_sections(ArkBackendOutput* output,Writer* abbrev,Wri
     for(size_t i=0;i<3;i++){Elf64_Shdr* s=&sections[header.e_shnum+i];s->sh_name=ark_buffer_add_string(strings,titles[i]);s->sh_type=SHT_PROGBITS;s->sh_addralign=1;
         s->sh_offset=merged.buffer->size;s->sh_size=payload[i]->buffer->size;write_bytes(&merged,payload[i]->buffer->data,payload[i]->buffer->size);if(s->sh_name==UINT32_MAX)merged.ok=0;}
     names->sh_offset=merged.buffer->size;names->sh_size=strings->size;write_bytes(&merged,strings->data,strings->size);ark_buffer_destroy(strings);
-    while(merged.buffer->size&7) { write_number(&merged,0,1); }
+    while(merged.buffer->size&7&&merged.ok) { write_number(&merged,0,1); }
     header.e_shoff=merged.buffer->size;header.e_shnum=(uint16_t)count;
     write_bytes(&merged,sections,count*sizeof(*sections));free(sections);
     if(!merged.ok){ark_buffer_destroy(merged.buffer);return ARK_LINK_ERR_MEMORY;}
@@ -217,10 +219,11 @@ static ArkLinkResult append_pe_sections(ArkBackendOutput* output,Writer* abbrev,
     size_t headers=(headers_end+file_align-1)&~(size_t)(file_align-1);
     if(headers<old_headers)headers=old_headers;
     size_t extra=headers-old_headers;
+    if(output->size>UINT32_MAX-extra)return ARK_LINK_ERR_FORMAT;
     Writer merged={ark_buffer_create(output->size+extra,0),1};
     if(!merged.buffer)return ARK_LINK_ERR_MEMORY;
     write_bytes(&merged,output->data,old_headers);
-    while(merged.buffer->size<headers)write_number(&merged,0,1);
+    while(merged.buffer->size<headers&&merged.ok)write_number(&merged,0,1);
     write_bytes(&merged,output->data+old_headers,output->size-old_headers);
     if(!merged.ok){ark_buffer_destroy(merged.buffer);return ARK_LINK_ERR_MEMORY;}
     for(size_t i=0;i<count;i++) {
@@ -232,12 +235,14 @@ static ArkLinkResult append_pe_sections(ArkBackendOutput* output,Writer* abbrev,
     const char* titles[]={".debug_abbrev",".debug_info",".debug_line"};Writer* payload[]={abbrev,info,lines};
     Writer names={ark_buffer_create(64,0),1};if(!names.buffer){ark_buffer_destroy(merged.buffer);return ARK_LINK_ERR_MEMORY;}
     write_number(&names,0,4);
+    int format_error=0;
     for(size_t i=0;i<3;i++) {
-        while(merged.buffer->size&(file_align-1))write_number(&merged,0,1);
+        while(merged.buffer->size&(file_align-1)&&merged.ok)write_number(&merged,0,1);
+        if(!merged.ok)break;
         size_t raw=merged.buffer->size,size=payload[i]->buffer->size;
         uint64_t raw_size=((uint64_t)size+file_align-1)&~(uint64_t)(file_align-1);
         virtual_end=(virtual_end+section_align-1)&~(uint64_t)(section_align-1);
-        if(raw>UINT32_MAX||size>UINT32_MAX||raw_size>UINT32_MAX||virtual_end>UINT32_MAX||virtual_end+size>UINT32_MAX){merged.ok=0;break;}
+        if(raw>UINT32_MAX||size>UINT32_MAX||raw_size>UINT32_MAX||virtual_end>UINT32_MAX||virtual_end+size>UINT32_MAX){merged.ok=0;format_error=1;break;}
         size_t name=names.buffer->size;write_string(&names,titles[i]);
         uint8_t section[40]={0};char label[9];snprintf(label,sizeof(label),"/%zu",name);memcpy(section,label,strlen(label));
         pe_put_word(section+8,(uint32_t)size);pe_put_word(section+12,(uint32_t)virtual_end);
@@ -245,20 +250,24 @@ static ArkLinkResult append_pe_sections(ArkBackendOutput* output,Writer* abbrev,
         pe_put_word(section+36,0x42000040); /* read, discardable, initialized data */
         memcpy(merged.buffer->data+table+((size_t)count+i)*40,section,40);
         write_bytes(&merged,payload[i]->buffer->data,size);
-        while(merged.buffer->size<raw+raw_size)write_number(&merged,0,1);
+        while(merged.buffer->size<raw+raw_size&&merged.ok)write_number(&merged,0,1);
+        if(!merged.ok)break;
         virtual_end+=size;
     }
     virtual_end=(virtual_end+section_align-1)&~(uint64_t)(section_align-1);
     size_t strings=merged.buffer->size;
-    if(strings>UINT32_MAX||virtual_end>UINT32_MAX||names.buffer->size>UINT32_MAX)merged.ok=0;
-    if(names.ok)patch_word(&names,0,(uint32_t)names.buffer->size);
+    if(strings>UINT32_MAX||virtual_end>UINT32_MAX||names.buffer->size>UINT32_MAX){merged.ok=0;format_error=1;}
+    if(!names.ok){ark_buffer_destroy(names.buffer);ark_buffer_destroy(merged.buffer);return ARK_LINK_ERR_MEMORY;}
+    if(!merged.ok){ark_buffer_destroy(names.buffer);ark_buffer_destroy(merged.buffer);return format_error?ARK_LINK_ERR_FORMAT:ARK_LINK_ERR_MEMORY;}
+    patch_word(&names,0,(uint32_t)names.buffer->size);
     write_bytes(&merged,names.buffer->data,names.buffer->size);ark_buffer_destroy(names.buffer);
-    if(!merged.ok){ark_buffer_destroy(merged.buffer);return ARK_LINK_ERR_FORMAT;}
+    if(!merged.ok){ark_buffer_destroy(merged.buffer);return ARK_LINK_ERR_MEMORY;}
     uint8_t* new_coff=merged.buffer->data+signature+4;
     pe_put_half(new_coff+2,count+3);pe_put_word(new_coff+8,(uint32_t)strings);
     pe_put_half(new_coff+18,pe_half(new_coff+18)&~(uint16_t)0x0200);
     pe_put_word(merged.buffer->data+optional+56,(uint32_t)virtual_end);
     pe_put_word(merged.buffer->data+optional+60,(uint32_t)headers);
+    for(size_t i=0;i<output->section_count;i++)if(output->section_maps[i].file_offset>UINT32_MAX-extra){ark_buffer_destroy(merged.buffer);return ARK_LINK_ERR_FORMAT;}
     for(size_t i=0;i<output->section_count;i++)if(output->section_maps[i].file_offset)output->section_maps[i].file_offset+=(uint32_t)extra;
     free(output->data);output->data=merged.buffer->data;output->size=merged.buffer->size;
     merged.buffer->data=NULL;ark_buffer_destroy(merged.buffer);return ARK_LINK_OK;
@@ -279,7 +288,10 @@ static ArkLinkResult append_native_debug(ArkLinkUnit* const* units,size_t count,
             DebugUnit debug={0};int parsed=unit_read(&debug,section->data+marker->value,marker->size,unit->sections[code_section].size,
                                                    output->image_base+output->section_maps[section_base+code_section].rva);
             if(parsed<=0){unit_destroy(&debug);status=parsed<0?ARK_LINK_ERR_MEMORY:ARK_LINK_ERR_FORMAT;break;}
-            size_t line_offset=lines.buffer->size;make_lines(&lines,&debug);if(!make_information(&info,&debug,line_offset))status=ARK_LINK_ERR_MEMORY;unit_destroy(&debug);found=1;
+            size_t line_offset=lines.buffer->size;make_lines(&lines,&debug);
+            ArkLinkResult info_status=make_information(&info,&debug,line_offset);
+            if(info_status!=ARK_LINK_OK)status=info_status;
+            unit_destroy(&debug);found=1;
         }
         section_base+=unit->section_count;
     }

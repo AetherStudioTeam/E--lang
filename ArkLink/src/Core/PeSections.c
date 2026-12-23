@@ -63,6 +63,9 @@ ArkLinkResult ark_pe_coalesce_sections(const ArkBackendInput* input,ArkBackendOu
         groups[i].raw=groups[i].raw_size?(uint32_t)file_size:0;groups[i].raw_size=(uint32_t)size;file_size+=size;
     }
     uint8_t* data=calloc(1,(size_t)file_size);if(!data){result=ARK_LINK_ERR_MEMORY;goto done;}
+    uint32_t* new_offsets=(uint32_t*)calloc(count,sizeof(*new_offsets));
+    if(!new_offsets){free(data);result=ARK_LINK_ERR_MEMORY;goto done;}
+    for(size_t i=0;i<count;i++)new_offsets[i]=output->section_maps[i].file_offset;
     memcpy(data,output->data,table);put_half(data+signature+6,(uint16_t)group_count);put_word(data+optional+60,(uint32_t)headers);
     uint64_t code=0,initialized=0,uninitialized=0;
     for(size_t i=0;i<group_count;i++){
@@ -71,27 +74,29 @@ ArkLinkResult ark_pe_coalesce_sections(const ArkBackendInput* input,ArkBackendOu
         put_word(header+20,group->raw);put_word(header+36,group->flags);
         if(group->flags&0x20)code+=group->raw_size;else if(group->flags&0x80)uninitialized+=group->size;else initialized+=group->raw_size;
     }
-    if(code>UINT32_MAX||initialized>UINT32_MAX||uninitialized>UINT32_MAX){free(data);goto done;}
+    if(code>UINT32_MAX||initialized>UINT32_MAX||uninitialized>UINT32_MAX){free(new_offsets);free(data);goto done;}
     put_word(data+optional+4,(uint32_t)code);put_word(data+optional+8,(uint32_t)initialized);put_word(data+optional+12,(uint32_t)uninitialized);
     for(size_t i=0;i<count;i++){
         Section* section=&sections[i];if(owners[section->original]==UINT32_MAX)continue;
         Section* group=&groups[section->group];uint64_t destination=(uint64_t)group->raw+section->rva-group->rva;
         if(section->raw_size)memcpy(data+destination,output->data+section->raw,section->raw_size);
-        output->section_maps[section->original].file_offset=section->raw_size?(uint32_t)destination:0;
+        new_offsets[section->original]=section->raw_size?(uint32_t)destination:0;
     }
     for(size_t i=0;i<input->reloc_count;i++){
         const ArkResolverReloc* relocation=&input->relocs[i];if(relocation->type!=ARK_RELOC_SECTION16&&relocation->type!=ARK_RELOC_SECREL32)continue;
-        if(relocation->section_index>=output->section_count){free(data);goto done;}
-        if(!relocation->symbol||relocation->symbol->section_index>=count||owners[relocation->symbol->section_index]==UINT32_MAX){free(data);goto done;}
+        if(relocation->section_index>=output->section_count){free(new_offsets);free(data);goto done;}
+        if(!relocation->symbol||relocation->symbol->section_index>=count||owners[relocation->symbol->section_index]==UINT32_MAX){free(new_offsets);free(data);goto done;}
         uint32_t owner=owners[relocation->symbol->section_index];
         int64_t value=relocation->type==ARK_RELOC_SECTION16?(int64_t)owner+1:
             (int64_t)output->section_maps[relocation->symbol->section_index].rva-groups[owner].rva+(int64_t)relocation->symbol->value;
         value+=relocation->addend;
-        uint64_t offset=(uint64_t)output->section_maps[relocation->section_index].file_offset+relocation->offset;
+        uint64_t offset=(uint64_t)new_offsets[relocation->section_index]+relocation->offset;
         size_t width=relocation->type==ARK_RELOC_SECTION16?2:4;
-        if(value<0||value>(int64_t)(width==2?UINT16_MAX:UINT32_MAX)||offset>file_size||file_size-offset<width){free(data);goto done;}
+        if(value<0||value>(int64_t)(width==2?UINT16_MAX:UINT32_MAX)||offset>file_size||file_size-offset<width){free(new_offsets);free(data);goto done;}
         if(width==2)put_half(data+offset,(uint16_t)value);else put_word(data+offset,(uint32_t)value);
     }
+    for(size_t i=0;i<count;i++)output->section_maps[i].file_offset=new_offsets[i];
+    free(new_offsets);
     free(output->data);output->data=data;output->size=(size_t)file_size;result=ARK_LINK_OK;
 done:
     free(sections);free(groups);free(owners);return result;

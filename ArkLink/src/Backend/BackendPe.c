@@ -747,6 +747,12 @@ static uint8_t* generate_export_table(ArkBackendInput* input, uint32_t edata_rva
             free(name_offsets);
             goto fail;
         }
+        if (ordinal_idx > UINT16_MAX) {
+            fprintf(stderr, "[KrtError] export ordinal index %llu exceeds 16 bits\n", (unsigned long long)ordinal_idx);
+            free(name_lens);
+            free(name_offsets);
+            goto fail;
+        }
         uint32_t name_rva = 0;
         if (export_builder_get_rva(builder, name_offsets[i], &name_rva) != 0) {
             free(name_lens);
@@ -833,6 +839,11 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
     if ((input->section_count > 0 && !input->sections) || (input->import_count > 0 && !input->imports) ||
         (input->export_count > 0 && !input->exports) || (input->reloc_count > 0 && !input->relocs)) {
         return ARK_LINK_ERR_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0; i < input->import_count; i++) {
+        if (!input->imports[i].module || !input->imports[i].symbol) {
+            return ARK_LINK_ERR_INVALID_ARGUMENT;
+        }
     }
 
     memset(output, 0, sizeof(ArkBackendOutput));
@@ -946,6 +957,14 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         return ARK_LINK_ERR_FORMAT;
     }
     uint32_t edata_rva = (uint32_t)(idata_rva64 + edata_aligned);
+    if (input->export_count > (size_t)UINT16_MAX + 1) {
+        fprintf(stderr, "[KrtError] export count exceeds 65536\n");
+        free(import_data);
+        free(reloc_data);
+        free(temp_maps);
+        ark_layout_destroy(layout);
+        return ARK_LINK_ERR_FORMAT;
+    }
     if (input->export_count > 0) {
         export_data = generate_export_table(input, edata_rva, &export_data_size, temp_maps);
         if (!export_data) {
@@ -1232,7 +1251,13 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
     for(size_t i=0;i<input->section_count;i++)if(input->sections[i].kind==ARK_SECTION_BSS)
         opt->SizeOfUninitializedData += (uint32_t)input->sections[i].size;
     opt->AddressOfEntryPoint = entry_point_rva;
-    opt->BaseOfCode = section_alignment;
+    opt->BaseOfCode = 0;
+    for (size_t i = 0; i < input->section_count; i++) {
+        if (input->sections[i].kind == ARK_SECTION_CODE) {
+            opt->BaseOfCode = temp_maps[i].rva;
+            break;
+        }
+    }
     opt->ImageBase = output->image_base;
     opt->SectionAlignment = section_alignment;
     opt->FileAlignment = file_alignment;
@@ -1327,8 +1352,12 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
         } else {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-truncation"
-            snprintf(section_name, sizeof(section_name), "sect%lu", (unsigned long)i);
+            int written = snprintf(section_name, sizeof(section_name), "s%lu", (unsigned long)i);
 #pragma GCC diagnostic pop
+            if (written < 0 || (size_t)written >= sizeof(section_name)) {
+                fprintf(stderr, "[KrtError] section %zu name exceeds 8 characters\n", i);
+                goto pe_link_fail_output;
+            }
         }
         write_section_header(output->data, i, section_name, virtual_size, virtual_address, raw_size, raw_offset,
                              characteristics);
