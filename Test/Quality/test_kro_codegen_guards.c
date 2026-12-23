@@ -136,9 +136,40 @@ static int run_tail_null_name(void) {
     return 0;
 }
 
+static int run_null_string_const_index(void) {
+    KrtIRBuilder* builder = KrtIrBuilderCreate();
+    if (!builder) {
+        return 2;
+    }
+    begin(builder, "f", 0, TOKEN_STRING, TOKEN_EOF, TOKEN_EOF);
+    KrtIrStringConst(builder, "skip");
+    KrtIrStringConst(builder, "ok");
+    builder->module->string_constants[0] = NULL;
+    KROCodegenContext ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.writer = kro_writer_create(KRO_ARCH_X86_64);
+    if (!ctx.writer) {
+        KrtIrBuilderDestroy(builder);
+        return 2;
+    }
+    bool ok = generate_data_section(&ctx, builder->module);
+    int result = 0;
+    if (!ok || !ctx.string_const_sym_indices || ctx.string_const_count != 2 || ctx.string_const_sym_indices[0] != -1 ||
+        ctx.string_const_sym_indices[1] < 0) {
+        result = 1;
+    }
+    KRT_FREE(ctx.string_const_sym_indices);
+    kro_writer_destroy(ctx.writer);
+    KrtIrBuilderDestroy(builder);
+    return result;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         return 2;
+    }
+    if (strcmp(argv[1], "null_string_const_index") == 0) {
+        return run_null_string_const_index();
     }
     if (strcmp(argv[1], "store_indirect") == 0) {
         if (argc < 5) {

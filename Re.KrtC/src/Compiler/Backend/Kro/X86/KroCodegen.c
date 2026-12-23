@@ -1585,6 +1585,9 @@ static bool generate_data_section(KROCodegenContext* ctx, KrtIRModule* module) {
             return false;
         }
         ctx->string_const_count = module->string_const_count;
+        for (int i = 0; i < module->string_const_count; i++) {
+            ctx->string_const_sym_indices[i] = -1;
+        }
 
         for (int i = 0; i < module->string_const_count; i++) {
             const char* str = module->string_constants[i];

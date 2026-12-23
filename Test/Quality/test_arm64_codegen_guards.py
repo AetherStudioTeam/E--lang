@@ -93,6 +93,20 @@ static void build_short_instruction(KrtIRBuilder* builder, KrtIROpcode opcode, i
     KrtIrReturn(builder, KrtIrInteger(0, TOKEN_INT32));
 }
 
+static void build_null_func_name(KrtIRBuilder* builder) {
+    KrtIRFunction* function = begin(builder, "f", 0, TOKEN_INT32, TOKEN_EOF, TOKEN_EOF);
+    KrtIrReturn(builder, KrtIrInteger(0, TOKEN_INT32));
+    function->name = NULL;
+}
+
+static void build_func_limit(KrtIRBuilder* builder) {
+    for (int i = 0; i < 4097; i++) {
+        char name[32];
+        snprintf(name, sizeof(name), "f%d", i);
+        KrtIrFunctionCreate(builder, name, NULL, 0, TOKEN_INT32);
+    }
+}
+
 static void build_store_bad_result(KrtIRBuilder* builder) {
     begin(builder, "f", 0, TOKEN_INT32, TOKEN_EOF, TOKEN_EOF);
     KrtIrAdd(builder, KrtIrInteger(1, TOKEN_INT32), KrtIrInteger(2, TOKEN_INT32));
@@ -209,6 +223,10 @@ int main(int argc, char** argv) {
         build_short_instruction(builder, KRT_IR_POW, 1);
     } else if (strcmp(scenario, "store_bad_result") == 0) {
         build_store_bad_result(builder);
+    } else if (strcmp(scenario, "null_func_name") == 0) {
+        build_null_func_name(builder);
+    } else if (strcmp(scenario, "func_limit") == 0) {
+        build_func_limit(builder);
     } else if (strcmp(scenario, "prefix") == 0) {
         expect_ok = true;
         build_prefix(builder);
@@ -317,12 +335,18 @@ class Arm64CodegenGuards(unittest.TestCase):
             "arg_oob", "params_null", "bad_string_const", "bad_value_type", "temp_oob", "wide_imm",
             "local_limit", "branch_short", "address_of_short", "address_of_bad", "loadptr_short",
             "storeptr_short", "array_store_short", "syscall_short", "pow_short", "store_bad_result",
+            "null_func_name",
         ]
         for scenario in scenarios:
             with self.subTest(scenario=scenario):
                 run, _ = self.run_scenario(scenario)
                 self.assertEqual(run.returncode, 0, f"{scenario}: {run.stdout}{run.stderr}")
                 self.assertIn("[KrtError]", run.stderr)
+
+    def test_function_table_limit_is_reported(self):
+        run, _ = self.run_scenario("func_limit")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("function table limit exceeded", run.stderr)
 
     def test_symbol_prefix_sanitizes_paths_and_special_characters(self):
         cases = [
