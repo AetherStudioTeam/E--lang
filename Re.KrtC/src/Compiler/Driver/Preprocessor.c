@@ -101,8 +101,7 @@ bool PreprocessorAddMacro(Preprocessor* preprocessor, const char* name, const ch
         preprocessor->macros[existing].replacement_length = strlen(replacement);
         return true;
     }
-    if ((preprocessor->bucket_count == 0 ||
-         (preprocessor->macro_count + 1) * 4 >= preprocessor->bucket_count * 3) &&
+    if ((preprocessor->bucket_count == 0 || (preprocessor->macro_count + 1) * 4 >= preprocessor->bucket_count * 3) &&
         !grow_macro_index(preprocessor)) {
         KRT_FREE(copy);
         return false;
