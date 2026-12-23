@@ -23,8 +23,9 @@ static int dynamic_string(ArkBuffer* strings, const char* value, uint32_t* offse
 }
 
 static size_t dynamic_import_index(const ArkBackendInput* input, const char* symbol) {
+    if (!symbol) return SIZE_MAX;
     for (size_t i = 0; i < input->import_count; ++i)
-        if (strcmp(input->imports[i].symbol, symbol) == 0) return i;
+        if (input->imports[i].symbol && strcmp(input->imports[i].symbol, symbol) == 0) return i;
     return SIZE_MAX;
 }
 
@@ -64,6 +65,18 @@ static void dynamic_program(Elf64_Phdr* header, uint32_t type, uint32_t flags, u
 ArkLinkResult ark_backend_elf_dynamic_link(ArkLinkContext* ctx, ArkBackendInput* input, ArkBackendOutput* output) {
     (void)ctx;
     if (!input || !output) return ARK_LINK_ERR_INVALID_ARGUMENT;
+    if ((input->section_count > 0 && !input->sections) || (input->reloc_count > 0 && !input->relocs) ||
+        (input->import_count > 0 && !input->imports) || (input->export_count > 0 && !input->exports))
+        return ARK_LINK_ERR_INVALID_ARGUMENT;
+    for (size_t i = 0; i < input->import_count; ++i)
+        if (!input->imports[i].module || !input->imports[i].symbol) return ARK_LINK_ERR_INVALID_ARGUMENT;
+    for (size_t i = 0; i < input->export_count; ++i)
+        if (!input->exports[i].name) return ARK_LINK_ERR_INVALID_ARGUMENT;
+    for (size_t i = 0; i < input->reloc_count; ++i)
+        if (input->relocs[i].symbol && !input->relocs[i].symbol->name) return ARK_LINK_ERR_INVALID_ARGUMENT;
+    for (size_t i = 0; i < input->section_count; ++i)
+        if (!dynamic_is_bss(input->sections[i].kind) && input->sections[i].size > 0 && !input->sections[i].data)
+            return ARK_LINK_ERR_INVALID_ARGUMENT;
     /* Dynamic output emits x86-64 headers, relocations and import thunks. */
     if (input->arch != 0 && input->arch != KRO_ARCH_X86_64) return ARK_LINK_ERR_UNSUPPORTED;
     if (input->section_count > UINT16_MAX - 16 ||
@@ -75,6 +88,7 @@ ArkLinkResult ark_backend_elf_dynamic_link(ArkLinkContext* ctx, ArkBackendInput*
     const int shared = input->output_type == ARK_OUTPUT_SHARED_LIB;
     const uint64_t base = shared ? 0 : (input->image_base ? input->image_base : 0x400000);
     const size_t n = input->section_count;
+    if (!shared && input->entry_section >= n) return ARK_LINK_ERR_FORMAT;
     const size_t thunk = n + 1, interp = n + 2, dynsym = n + 3, dynstr = n + 4, hash = n + 5;
     const size_t rela = n + 6, got = n + 7, dynamic = n + 8, shstr = n + 9, section_count = n + 10;
     const size_t symbol_count = 1 + input->import_count + input->export_count;
@@ -209,7 +223,7 @@ ArkLinkResult ark_backend_elf_dynamic_link(ArkLinkContext* ctx, ArkBackendInput*
         if(symbol->section_index>=n){status=ARK_LINK_ERR_FORMAT;goto done;}
         uint64_t value=sections[1+symbol->section_index].header.sh_addr+symbol->value;
         uint64_t place=sections[got].header.sh_addr+(input->import_count+i)*8;size_t exported=SIZE_MAX;
-        for(size_t j=0;j<input->export_count;j++)if(strcmp(input->exports[j].name,symbol->name)==0){exported=j;break;}
+        for(size_t j=0;j<input->export_count;j++)if(input->exports[j].name&&symbol->name&&strcmp(input->exports[j].name,symbol->name)==0){exported=j;break;}
         if(exported!=SIZE_MAX)relocations[relocation_count++]=(Elf64_Rela){place,ELF64_R_INFO(1+input->import_count+exported,R_X86_64_GLOB_DAT),0};
         else if(shared)relocations[relocation_count++]=(Elf64_Rela){place,ELF64_R_INFO(0,R_X86_64_RELATIVE),(int64_t)value};
         else memcpy(bytes+sections[got].header.sh_offset+(input->import_count+i)*8,&value,8);

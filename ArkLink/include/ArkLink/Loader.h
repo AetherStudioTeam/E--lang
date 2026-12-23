@@ -91,6 +91,10 @@ typedef struct ArkSymbolDesc {
     uint8_t type;
     uint8_t binding;
     uint8_t visibility;
+    /* Symbol has an absolute value rather than a section-relative one. */
+    uint8_t is_absolute;
+    /* Defined symbol whose section was not loaded; kept for symbol indices. */
+    uint8_t discarded;
     const char* import_module;
     /* Nonzero for a tentative definition. value is zero, size is storage
      * required, and section allocation is deferred until all units merge. */
@@ -111,7 +115,7 @@ typedef struct ArkLinkRelocList {
 struct ArkSectionBuffer;
 
 typedef struct ArkLinkSection {
-    char name[32];
+    char name[128];
     const uint8_t* data;
     size_t size;
     size_t alignment;

@@ -22,7 +22,7 @@ uint64_t ark_backend_calc_pc_relative(uint64_t p_vaddr, ArkRelocFieldSize field_
 uint64_t ark_backend_align_up(uint64_t value, uint64_t alignment) {
     /* alignment is a power-of-two hint; callers must pass a nonzero value. */
     if (alignment == 0) {
-        fprintf(stderr, "ArkLink: align_up called with zero alignment\n");
+        fprintf(stderr, "[KrtError] align_up called with zero alignment\n");
         return value;
     }
     uint64_t remainder = ark_backend_is_power_of_2(alignment) ? value & (alignment - 1) : value % alignment;
@@ -122,8 +122,11 @@ static int ark_buffer_ensure_capacity(ArkBuffer* buf, size_t needed) {
 }
 
 size_t ark_buffer_append(ArkBuffer* buf, const void* data, size_t len) {
-    if (!buf || len == 0 || len > SIZE_MAX - buf->size) {
+    if (!buf || len > SIZE_MAX - buf->size) {
         return (size_t)-1;
+    }
+    if (len == 0) {
+        return buf->size;
     }
 
     /* Appending an existing slice must survive realloc and overlapping ranges. */
@@ -221,6 +224,7 @@ static int layout_section_class(ArkSectionKind kind) {
     case ARK_SECTION_RODATA:
         return 1;
     case ARK_SECTION_DATA:
+    case ARK_SECTION_UNKNOWN:
         return 2;
     case ARK_SECTION_BSS:
         return 3;
@@ -240,6 +244,7 @@ static ArkSegmentType classify_section_kind(ArkSectionKind kind) {
     case ARK_SECTION_RODATA:
         return ARK_SEGMENT_RODATA;
     case ARK_SECTION_DATA:
+    case ARK_SECTION_UNKNOWN:
         return ARK_SEGMENT_DATA;
     case ARK_SECTION_BSS:
         return ARK_SEGMENT_BSS;
@@ -262,16 +267,18 @@ ArkImageLayout* ark_layout_create(const ArkBackendInput* input, uint32_t section
         return NULL;
     }
 
+    uint32_t sec_align = section_alignment ? section_alignment : 0x1000;
+    uint32_t file_align = file_alignment ? file_alignment : 0x200;
     layout->section_count = input->section_count;
-    layout->section_alignment = section_alignment ? section_alignment : 0x1000;
-    layout->file_alignment = file_alignment ? file_alignment : 0x200;
+    layout->section_alignment = sec_align;
+    layout->file_alignment = file_align;
     layout->image_base = input->image_base ? input->image_base : 0x400000;
 
     if (input->section_count == 0) {
         layout->sections = NULL;
-        layout->headers_size = section_alignment;
-        layout->file_size = section_alignment;
-        layout->image_size = section_alignment;
+        layout->headers_size = sec_align;
+        layout->file_size = sec_align;
+        layout->image_size = sec_align;
         return layout;
     }
 
@@ -281,7 +288,7 @@ ArkImageLayout* ark_layout_create(const ArkBackendInput* input, uint32_t section
         return NULL;
     }
 
-    layout->headers_size = section_alignment;
+    layout->headers_size = sec_align;
     uint64_t current_va = layout->image_base + layout->headers_size;
     uint64_t current_file_offset = layout->headers_size;
 
@@ -325,7 +332,7 @@ ArkImageLayout* ark_layout_create(const ArkBackendInput* input, uint32_t section
             free(layout);
             return NULL;
         }
-        sec->alignment = input_sec->alignment ? input_sec->alignment : section_alignment;
+        sec->alignment = input_sec->alignment ? input_sec->alignment : sec_align;
         current_va = ark_backend_align_up(current_va, sec->alignment);
         current_file_offset = ark_backend_align_up(current_file_offset, layout->file_alignment);
         sec->virtual_address = current_va;
@@ -336,7 +343,7 @@ ArkImageLayout* ark_layout_create(const ArkBackendInput* input, uint32_t section
         sec->file_size = is_bss ? 0 : input_sec->size;
         sec->flags = 0;
 
-        uint64_t aligned_size = ark_backend_align_up(input_sec->size, section_alignment);
+        uint64_t aligned_size = ark_backend_align_up(input_sec->size, sec_align);
         if (aligned_size == UINT64_MAX || current_va > UINT64_MAX - aligned_size) {
             free(order);
             free(layout->sections);
@@ -365,7 +372,7 @@ ArkImageLayout* ark_layout_create(const ArkBackendInput* input, uint32_t section
 
     for (size_t i = 0; i < input->section_count; i++) {
         const ArkSectionLayout* sec = &layout->sections[i];
-        uint64_t aligned_vsize = ark_backend_align_up(sec->virtual_size, section_alignment);
+        uint64_t aligned_vsize = ark_backend_align_up(sec->virtual_size, sec_align);
         if (aligned_vsize == UINT64_MAX || sec->virtual_address > UINT64_MAX - aligned_vsize) {
             free(layout->sections);
             free(layout);
@@ -533,6 +540,9 @@ int ark_reloc_apply_elf(uint8_t* data, size_t size, const ArkRelocProcessor* pro
     case ARK_RELOC_APPLY_AARCH64_CALL26: {
         /* AArch64 branch PC is the instruction address itself. */
         int64_t delta = (int64_t)(proc->symbol_value + (uint64_t)proc->addend) - (int64_t)p_vaddr;
+        if (delta < -134217728 || delta > 134217724 || (delta & 3) != 0) {
+            return -1;
+        }
         uint32_t insn = 0;
         if (ark_reloc_read_u32(data, size, proc->offset, &insn) != 0) {
             return -1;
@@ -543,9 +553,12 @@ int ark_reloc_apply_elf(uint8_t* data, size_t size, const ArkRelocProcessor* pro
     }
 
     case ARK_RELOC_APPLY_AARCH64_ADRP: {
-        uint64_t target_page = (proc->symbol_value + (uint64_t)proc->addend) & ~0xFFFu;
-        uint64_t pc_page = p_vaddr & ~0xFFFu;
+        uint64_t target_page = (proc->symbol_value + (uint64_t)proc->addend) & ~UINT64_C(0xFFF);
+        uint64_t pc_page = p_vaddr & ~UINT64_C(0xFFF);
         int64_t imm = ((int64_t)target_page - (int64_t)pc_page) >> 12;
+        if (imm < -1048576 || imm > 1048575) {
+            return -1;
+        }
         uint32_t insn = 0;
         if (ark_reloc_read_u32(data, size, proc->offset, &insn) != 0) {
             return -1;
@@ -683,33 +696,33 @@ int ark_reloc_process_all(ArkResolverReloc* relocs, size_t count, ArkRelocApplyF
             break;
 
         default:
-            fprintf(stderr, "ArkLink: unsupported relocation type %d at section %u offset %u\n", (int)reloc->type,
+            fprintf(stderr, "[KrtError] unsupported relocation type %d at section %u offset %u\n", (int)reloc->type,
                     reloc->section_index, reloc->offset);
             failures++;
             continue;
         }
 
         if (!layout) {
-            fprintf(stderr, "ArkLink: no layout for relocation in section %u\n", reloc->section_index);
+            fprintf(stderr, "[KrtError] no layout for relocation in section %u\n", reloc->section_index);
             failures++;
             continue;
         }
 
         const ArkSectionLayout* sec = ark_layout_get_section(layout, reloc->section_index);
         if (!sec) {
-            fprintf(stderr, "ArkLink: relocation section index %u out of range\n", reloc->section_index);
+            fprintf(stderr, "[KrtError] relocation section index %u out of range\n", reloc->section_index);
             failures++;
             continue;
         }
         if (sec->virtual_address > UINT64_MAX - reloc->offset) {
-            fprintf(stderr, "ArkLink: relocation virtual address overflow in section %u\n", reloc->section_index);
+            fprintf(stderr, "[KrtError] relocation virtual address overflow in section %u\n", reloc->section_index);
             failures++;
             continue;
         }
         uint64_t p_vaddr = sec->virtual_address + reloc->offset;
 
         if (apply_fn(section_data, section_size, &proc, p_vaddr) != 0) {
-            fprintf(stderr, "ArkLink: failed to apply relocation type %d in section %u at offset %u\n", (int)reloc->type,
+            fprintf(stderr, "[KrtError] failed to apply relocation type %d in section %u at offset %u\n", (int)reloc->type,
                     reloc->section_index, reloc->offset);
             failures++;
         }

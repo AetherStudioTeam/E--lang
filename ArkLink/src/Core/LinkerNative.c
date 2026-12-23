@@ -92,7 +92,7 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
         }
         for (size_t j = 0; j < units[i]->symbol_count; ++j) {
             ArkSymbolDesc* symbol = &units[i]->symbols[j];
-            if (symbol->section_index != 0 || !symbol->name) {
+            if (symbol->section_index != 0 || symbol->is_absolute || symbol->discarded || !symbol->name) {
                 continue;
             }
             for (size_t k = 0; k < session->import_count; ++k) {
@@ -194,6 +194,15 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
     } else if (session->output_kind == ARK_LINK_OUTPUT_SHARED_LIBRARY) {
         plan.backend_input->entry_section = UINT32_MAX;
         plan.backend_input->entry_offset = 0;
+    } else if (plan.backend_input->entry_section == UINT32_MAX) {
+        snprintf(session->error_buffer, sizeof(session->error_buffer), "Entry symbol not found");
+        ark_resolver_plan_destroy(ctx, &plan);
+        for (size_t u = 0; u < session->input_count; ++u) {
+            ark_link_unit_destroy(units[u]);
+        }
+        free(units);
+        ark_context_destroy(ctx);
+        return ARK_LINK_ERR_NOT_FOUND;
     }
 
     log_message(session, ARK_LOG_INFO, "Linking with backend...");

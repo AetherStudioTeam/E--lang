@@ -288,7 +288,7 @@ typedef struct {
 static uint64_t elf_section_vaddr(ElfLinkState* state, size_t index) {
     const ArkSectionLayout* section = ark_layout_get_section(state->layout, index);
     if (!section) {
-        fprintf(stderr, "ArkLink: section %zu has no layout\n", index);
+        fprintf(stderr, "[KrtError] section %zu has no layout\n", index);
         return 0;
     }
     return section->virtual_address;
@@ -297,7 +297,7 @@ static uint64_t elf_section_vaddr(ElfLinkState* state, size_t index) {
 static uint64_t elf_section_offset(ElfLinkState* state, size_t index) {
     const ArkSectionLayout* section = ark_layout_get_section(state->layout, index);
     if (!section) {
-        fprintf(stderr, "ArkLink: section %zu has no layout\n", index);
+        fprintf(stderr, "[KrtError] section %zu has no layout\n", index);
         return 0;
     }
     return section->file_offset;
@@ -306,7 +306,7 @@ static uint64_t elf_section_offset(ElfLinkState* state, size_t index) {
 static uint64_t elf_section_vsize(ElfLinkState* state, size_t index) {
     const ArkSectionLayout* section = ark_layout_get_section(state->layout, index);
     if (!section) {
-        fprintf(stderr, "ArkLink: section %zu has no layout\n", index);
+        fprintf(stderr, "[KrtError] section %zu has no layout\n", index);
         return 0;
     }
     return section->virtual_size;
@@ -397,7 +397,7 @@ static ArkLinkResult elf_prepare(ElfLinkState* state) {
     }
 
     if (state->input->import_count > 0) {
-        fprintf(stderr, "ArkLink: dynamic imports are not supported for this ELF output\n");
+        fprintf(stderr, "[KrtError] dynamic imports are not supported for this ELF output\n");
         return ARK_LINK_ERR_UNSUPPORTED;
     }
     state->has_tls = 0;
@@ -410,7 +410,7 @@ static ArkLinkResult elf_prepare(ElfLinkState* state) {
 
     state->elf_shnum = 1 + state->ns + state->rela_sections + 3;
     if (state->elf_shnum > 65535) {
-        fprintf(stderr, "ArkLink: ELF section count %zu exceeds 16 bits\n", state->elf_shnum);
+        fprintf(stderr, "[KrtError] ELF section count %zu exceeds 16 bits\n", state->elf_shnum);
         return ARK_LINK_ERR_FORMAT;
     }
     state->rela_shidx_base = 1 + state->ns;
@@ -435,15 +435,30 @@ static ArkLinkResult elf_prepare(ElfLinkState* state) {
                       : (k == ARK_SECTION_BSS)    ? 3
                       : (k == ARK_SECTION_TDATA)  ? 4
                                                   : 5;
-        state->sec_name_off[1 + i] = get_unique_name(&state->shstrtab, k, occ[kidx]++);
+        uint32_t name_off = get_unique_name(&state->shstrtab, k, occ[kidx]++);
+        if (name_off == (uint32_t)-1) {
+            fprintf(stderr, "[KrtError] failed to append section name %zu\n", i);
+            return ARK_LINK_ERR_MEMORY;
+        }
+        state->sec_name_off[1 + i] = name_off;
     }
     state->rela_idx = 0;
     for (size_t i = 0; i < state->ns; i++) {
         if (state->relocs_per_sec[i] == 0) {
             continue;
         }
-        const char* target_name = (const char*)state->shstrtab.buffer->data + state->sec_name_off[1 + i];
-        state->sec_name_off[state->rela_shidx_base + state->rela_idx] = get_rela_name(&state->shstrtab, target_name);
+        uint32_t name_off = state->sec_name_off[1 + i];
+        if (name_off == (uint32_t)-1) {
+            fprintf(stderr, "[KrtError] failed to append section name %zu\n", i);
+            return ARK_LINK_ERR_MEMORY;
+        }
+        const char* target_name = (const char*)state->shstrtab.buffer->data + name_off;
+        uint32_t rela_off = get_rela_name(&state->shstrtab, target_name);
+        if (rela_off == (uint32_t)-1) {
+            fprintf(stderr, "[KrtError] failed to append relocation section name %zu\n", i);
+            return ARK_LINK_ERR_MEMORY;
+        }
+        state->sec_name_off[state->rela_shidx_base + state->rela_idx] = rela_off;
         state->rela_idx++;
     }
     state->sec_name_off[state->symtab_shidx] = sb_add(&state->shstrtab, ".symtab");
@@ -451,7 +466,7 @@ static ArkLinkResult elf_prepare(ElfLinkState* state) {
     state->sec_name_off[state->shstrtab_shidx] = sb_add(&state->shstrtab, ".shstrtab");
     for (size_t i = 1; i < state->elf_shnum; i++) {
         if (state->sec_name_off[i] == (uint32_t)-1) {
-            fprintf(stderr, "ArkLink: failed to append section name %zu\n", i);
+            fprintf(stderr, "[KrtError] failed to append section name %zu\n", i);
             return ARK_LINK_ERR_MEMORY;
         }
     }
@@ -472,7 +487,7 @@ static ArkLinkResult elf_prepare(ElfLinkState* state) {
         }
         if (state->input->exports[i].section_index < state->ns &&
             state->input->exports[i].offset != state->input->exports[i].value) {
-            fprintf(stderr, "ArkLink: export '%s' has inconsistent offset/value\n", n);
+            fprintf(stderr, "[KrtError] export '%s' has inconsistent offset/value\n", n);
             return ARK_LINK_ERR_FORMAT;
         }
         if (!elf_intern_symbol(state, n)) {
@@ -491,7 +506,7 @@ static ArkLinkResult elf_prepare(ElfLinkState* state) {
 
     state->total_syms = state->next_sym_idx;
     if (state->total_syms > (1u << 25)) {
-        fprintf(stderr, "ArkLink: symbol count %zu too large\n", state->total_syms);
+        fprintf(stderr, "[KrtError] symbol count %zu too large\n", state->total_syms);
         return ARK_LINK_ERR_FORMAT;
     }
     nim_free(&state->sym_map);
@@ -522,7 +537,7 @@ static ArkLinkResult elf_plan_layout(ElfLinkState* state) {
         }
         if (!target->data) {
             if (target->size > 0) {
-                fprintf(stderr, "ArkLink: section %zu has size %zu but no data\n", i, target->size);
+                fprintf(stderr, "[KrtError] section %zu has size %zu but no data\n", i, target->size);
                 return ARK_LINK_ERR_FORMAT;
             }
             continue;
@@ -636,7 +651,7 @@ static ArkLinkResult elf_plan_layout(ElfLinkState* state) {
         ArkSectionKind k = (ArkSectionKind)state->input->sections[i].kind;
         if (k != ARK_SECTION_CODE && k != ARK_SECTION_DATA && k != ARK_SECTION_RODATA && k != ARK_SECTION_BSS &&
             !is_tls_kind(k)) {
-            fprintf(stderr, "ArkLink: unsupported section kind %d\n", (int)k);
+            fprintf(stderr, "[KrtError] unsupported section kind %d\n", (int)k);
             free(sec_order);
             return ARK_LINK_ERR_FORMAT;
         }
@@ -679,7 +694,7 @@ static ArkLinkResult elf_plan_layout(ElfLinkState* state) {
             continue;
         }
         if (state->n_static_loads >= 48) {
-            fprintf(stderr, "ArkLink: static PT_LOAD count exceeds 48\n");
+            fprintf(stderr, "[KrtError] static PT_LOAD count exceeds 48\n");
             free(sec_order);
             return ARK_LINK_ERR_FORMAT;
         }
@@ -757,6 +772,9 @@ static ArkLinkResult elf_build_symbols(ElfLinkState* state) {
             if (ss->section_index < state->ns) {
                 s->st_shndx = (uint16_t)(1 + ss->section_index);
                 s->st_value = elf_section_vaddr(state, ss->section_index) + ss->value;
+            } else if (ss->defined) {
+                s->st_shndx = SHN_ABS;
+                s->st_value = ss->value;
             } else {
                 s->st_shndx = SHN_UNDEF;
                 s->st_value = 0;
@@ -791,8 +809,12 @@ static ArkLinkResult elf_build_symbols(ElfLinkState* state) {
         Elf64_Sym* s = &state->symtab[next_global_idx];
         s->st_name = off;
         uint64_t export_sec_idx = state->input->exports[i].section_index;
-        uint64_t sec_vaddr = elf_section_vaddr(state, export_sec_idx);
-        s->st_value = sec_vaddr + state->input->exports[i].value;
+        if (export_sec_idx < state->ns) {
+            uint64_t sec_vaddr = elf_section_vaddr(state, export_sec_idx);
+            s->st_value = sec_vaddr + state->input->exports[i].value;
+        } else {
+            s->st_value = state->input->exports[i].value;
+        }
         s->st_size = state->input->exports[i].size;
         s->st_info = ELF_ST_INFO(STB_GLOBAL, state->input->exports[i].is_function ? STT_FUNC :
             state->input->exports[i].symbol_type == ARK_SYM_COMMON ? 5 : STT_OBJECT);
@@ -852,7 +874,7 @@ static ArkLinkResult elf_build_relocations(ElfLinkState* state) {
             uint32_t sym_idx = 0;
             if (r->symbol && r->symbol->name) {
                 if (!nim_lookup(&state->sym_map2, r->symbol->name, &sym_idx)) {
-                    fprintf(stderr, "ArkLink: relocation symbol '%s' not in symtab\n", r->symbol->name);
+                    fprintf(stderr, "[KrtError] relocation symbol '%s' not in symtab\n", r->symbol->name);
                     return ARK_LINK_ERR_FORMAT;
                 }
             }
@@ -887,11 +909,11 @@ static ArkLinkResult elf_build_relocations(ElfLinkState* state) {
                 r_type = R_AARCH64_ABS32;
                 break;
             default:
-                fprintf(stderr, "ArkLink: unsupported ELF relocation type %d\n", (int)r->type);
+                fprintf(stderr, "[KrtError] unsupported ELF relocation type %d\n", (int)r->type);
                 return ARK_LINK_ERR_FORMAT;
             }
             if (r->symbol && r->symbol->section_index == 0 && r->symbol->import_module != NULL) {
-                fprintf(stderr, "ArkLink: import relocation without dynamic linking\n");
+                fprintf(stderr, "[KrtError] import relocation without dynamic linking\n");
                 return ARK_LINK_ERR_FORMAT;
             }
             state->rela_arrays[state->rela_idx][cur].r_offset = elf_section_vaddr(state, r->section_index) + r->offset;
@@ -928,7 +950,7 @@ static ArkLinkResult elf_write_headers(ElfLinkState* state) {
     ehdr.e_machine = (state->input->arch == KRO_ARCH_ARM64) ? EM_AARCH64 : EM_X86_64;
     ehdr.e_version = EV_CURRENT;
     if (state->input->entry_section >= state->ns) {
-        fprintf(stderr, "ArkLink: entry section %u out of range (%zu sections)\n", state->input->entry_section,
+        fprintf(stderr, "[KrtError] entry section %u out of range (%zu sections)\n", state->input->entry_section,
                 state->ns);
         return ARK_LINK_ERR_FORMAT;
     }
@@ -999,7 +1021,7 @@ static ArkLinkResult elf_write_headers(ElfLinkState* state) {
     }
 
     if (phdr_write_idx != phdr_load_total) {
-        fprintf(stderr, "ArkLink: program header count mismatch (%zu written vs %zu planned)\n", phdr_write_idx,
+        fprintf(stderr, "[KrtError] program header count mismatch (%zu written vs %zu planned)\n", phdr_write_idx,
                 phdr_load_total);
         return ARK_LINK_ERR_FORMAT;
     }
@@ -1139,7 +1161,7 @@ static ArkLinkResult elf_publish(ElfLinkState* state, ArkBackendOutput* output) 
             uint64_t vsize = elf_section_vsize(state, i);
             uint64_t offset = elf_section_offset(state, i);
             if (rva > UINT32_MAX || vsize > UINT32_MAX || offset > UINT32_MAX) {
-                fprintf(stderr, "ArkLink: section %zu address or size exceeds 32 bits\n", i);
+                fprintf(stderr, "[KrtError] section %zu address or size exceeds 32 bits\n", i);
                 free(maps);
                 return ARK_LINK_ERR_FORMAT;
             }
@@ -1167,8 +1189,12 @@ ArkLinkResult ark_backend_elf_link(ArkLinkContext* ctx, ArkBackendInput* input, 
     if (!input || !output) {
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
+    if ((input->section_count > 0 && !input->sections) || (input->reloc_count > 0 && !input->relocs) ||
+        (input->import_count > 0 && !input->imports) || (input->export_count > 0 && !input->exports)) {
+        return ARK_LINK_ERR_INVALID_ARGUMENT;
+    }
     if (input->output_type == ARK_OUTPUT_OBJECT && input->import_count > 0) {
-        fprintf(stderr, "ArkLink: object output does not support dynamic imports\n");
+        fprintf(stderr, "[KrtError] object output does not support dynamic imports\n");
         return ARK_LINK_ERR_UNSUPPORTED;
     }
     if (ark_backend_should_use_dynamic_elf(input)) {

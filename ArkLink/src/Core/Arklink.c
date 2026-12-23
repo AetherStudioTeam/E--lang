@@ -37,7 +37,6 @@ ArkLinkSession* arklink_session_create(void) {
     session->target = ARK_LINK_TARGET_PE;
     session->output_kind = ARK_LINK_OUTPUT_EXECUTABLE;
     session->subsystem = ARK_SUBSYSTEM_CONSOLE;
-    session->image_base = 0x140000000;
     session->stack_size = 0x4000000;
 
     return session;

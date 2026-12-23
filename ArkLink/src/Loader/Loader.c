@@ -72,6 +72,11 @@ ArkLinkSection* ark_link_unit_add_section(ArkLinkUnit* unit, const ArkSectionDes
     if (!unit || !desc || !desc->name) {
         return NULL;
     }
+    if (strlen(desc->name) >= sizeof(((ArkLinkSection*)0)->name)) {
+        fprintf(stderr, "[KrtError] section name exceeds %zu characters: %s\n", sizeof(((ArkLinkSection*)0)->name) - 1,
+                desc->name);
+        return NULL;
+    }
 
     ArkLinkSection* new_sections =
         (ArkLinkSection*)realloc(unit->sections, (unit->section_count + 1) * sizeof(ArkLinkSection));
@@ -83,8 +88,7 @@ ArkLinkSection* ark_link_unit_add_section(ArkLinkUnit* unit, const ArkSectionDes
     ArkLinkSection* sec = &unit->sections[unit->section_count];
     memset(sec, 0, sizeof(ArkLinkSection));
 
-    strncpy(sec->name, desc->name, sizeof(sec->name) - 1);
-    sec->name[sizeof(sec->name) - 1] = '\0';
+    memcpy(sec->name, desc->name, strlen(desc->name) + 1);
     sec->data = desc->data;
     sec->size = desc->size;
     sec->alignment = desc->alignment;
@@ -124,14 +128,18 @@ ArkLinkSection* ark_link_section_create(const char* name, const uint8_t* data, s
     if (!name) {
         return NULL;
     }
+    if (strlen(name) >= sizeof(((ArkLinkSection*)0)->name)) {
+        fprintf(stderr, "[KrtError] section name exceeds %zu characters: %s\n", sizeof(((ArkLinkSection*)0)->name) - 1,
+                name);
+        return NULL;
+    }
 
     ArkLinkSection* sec = (ArkLinkSection*)calloc(1, sizeof(ArkLinkSection));
     if (!sec) {
         return NULL;
     }
 
-    strncpy(sec->name, name, sizeof(sec->name) - 1);
-    sec->name[sizeof(sec->name) - 1] = '\0';
+    memcpy(sec->name, name, strlen(name) + 1);
     sec->data = data;
     sec->size = size;
 

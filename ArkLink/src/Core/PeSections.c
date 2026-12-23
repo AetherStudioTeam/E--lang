@@ -18,7 +18,9 @@ static int compare(const void* a,const void* b) {
  * compact PE section table. RVAs stay unchanged; raw file storage is rebuilt
  * to include the gaps between input ranges within each permission group. */
 ArkLinkResult ark_pe_coalesce_sections(const ArkBackendInput* input,ArkBackendOutput* output) {
-    if(output->size<64||memcmp(output->data,"MZ",2))return ARK_LINK_ERR_FORMAT;
+    if(!input||!output)return ARK_LINK_ERR_INVALID_ARGUMENT;
+    if(!output->data||output->size<64||memcmp(output->data,"MZ",2))return ARK_LINK_ERR_FORMAT;
+    if(input->reloc_count&&!input->relocs)return ARK_LINK_ERR_INVALID_ARGUMENT;
     size_t signature=word(output->data+60);
     if(!bounded(signature,24,output->size)||memcmp(output->data+signature,"PE\0\0",4))return ARK_LINK_ERR_FORMAT;
     size_t optional=signature+24,table=optional+half(output->data+signature+20);
@@ -79,6 +81,7 @@ ArkLinkResult ark_pe_coalesce_sections(const ArkBackendInput* input,ArkBackendOu
     }
     for(size_t i=0;i<input->reloc_count;i++){
         const ArkResolverReloc* relocation=&input->relocs[i];if(relocation->type!=ARK_RELOC_SECTION16&&relocation->type!=ARK_RELOC_SECREL32)continue;
+        if(relocation->section_index>=output->section_count){free(data);goto done;}
         if(!relocation->symbol||relocation->symbol->section_index>=count||owners[relocation->symbol->section_index]==UINT32_MAX){free(data);goto done;}
         uint32_t owner=owners[relocation->symbol->section_index];
         int64_t value=relocation->type==ARK_RELOC_SECTION16?(int64_t)owner+1:

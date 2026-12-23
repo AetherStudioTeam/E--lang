@@ -101,6 +101,7 @@ ArkLinkResult ark_link_load_coff(const char* path, ArkLinkUnit** unit) {
     uint32_t* section_map=NULL; uint32_t* symbol_map=NULL;
     ArkLinkResult status=ARK_LINK_ERR_FORMAT;
     if (u16(data)!=0x8664 || u16(data+16)!=0 || !sections) goto done;
+    result->arch=0x8664u;
     if (sections>INT16_MAX) { status=ARK_LINK_ERR_UNSUPPORTED; goto done; }
     if (!bounded(size,20,(uint64_t)sections*40) || !bounded(size,sym_offset,(uint64_t)symbols*18)) goto done;
     const uint8_t* strings=NULL; size_t string_length=0;
@@ -153,10 +154,10 @@ ArkLinkResult ark_link_load_coff(const char* path, ArkLinkUnit** unit) {
         const uint8_t* record=data+sym_offset+(uint64_t)i*18;
         uint8_t auxiliary=record[17], storage=record[16];
         int16_t section=(int16_t)u16(record+12);
-        if ((uint64_t)i+1+auxiliary>symbols || section>(int32_t)sections) goto done;
+        if ((uint64_t)i+1+auxiliary>symbols || section>(int32_t)sections || section < -2) goto done;
         if (storage==105) { status=ARK_LINK_ERR_UNSUPPORTED; goto done; }
         if (section==0 && u32(record+8)!=0 && (storage!=2 || (u16(record+14)&0x30)==0x20 || auxiliary)) goto done;
-        if (section>=0 && (storage==2 || storage==3 || storage==6)) {
+        if ((section>=0 || section==-1) && (storage==2 || storage==3 || storage==6)) {
             ArkSymbolDesc desc={0};
             desc.name=coff_name(record,strings,string_length,0);
             if (!desc.name) goto done;
@@ -170,6 +171,10 @@ ArkLinkResult ark_link_load_coff(const char* path, ArkLinkUnit** unit) {
                  * common symbol. Match MSVC/LLD's natural alignment, capped
                  * at 32 bytes, independent of section-table alignment. */
                 while(desc.common_alignment<32 && desc.common_alignment<desc.size) desc.common_alignment*=2;
+            }
+            if (section==-1) {
+                desc.is_absolute=1;
+                desc.section_index=0;
             }
             if (section>0) {
                 uint32_t local=section_map[section-1];

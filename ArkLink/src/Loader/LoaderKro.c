@@ -305,10 +305,25 @@ ArkLinkResult ark_link_load_kro(const char* path, ArkLinkUnit** unit) {
 
         for (size_t i = 0; i < (size_t)header.sym_count; i++) {
             const char* sym_name = kro_string_at(string_table, (size_t)string_table_size, kro_syms[i].name_offset);
+            uint32_t kro_section = kro_syms[i].section;
+            if (kro_section > 4 || kro_syms[i].binding > ARK_BIND_WEAK || kro_syms[i].type > ARK_SYM_COMMON) {
+                free(kro_syms);
+                free(string_table);
+                ark_link_unit_destroy(new_unit);
+                fclose(file);
+                return ARK_LINK_ERR_FORMAT;
+            }
 
             uint32_t actual_section = 0;
-            if (kro_syms[i].section > 0 && kro_syms[i].section <= 4) {
-                actual_section = kro_to_actual[kro_syms[i].section];
+            if (kro_section > 0) {
+                actual_section = kro_to_actual[kro_section];
+                if (actual_section == 0) {
+                    free(kro_syms);
+                    free(string_table);
+                    ark_link_unit_destroy(new_unit);
+                    fclose(file);
+                    return ARK_LINK_ERR_FORMAT;
+                }
             }
 
             ArkSymbolDesc sym_desc = {0};
@@ -333,6 +348,13 @@ ArkLinkResult ark_link_load_kro(const char* path, ArkLinkUnit** unit) {
                     sym_desc.type = ARK_SYM_FUNC;
                 }
             } else {
+                if (kro_syms[i].flags > ARK_VISIBILITY_HIDDEN) {
+                    free(kro_syms);
+                    free(string_table);
+                    ark_link_unit_destroy(new_unit);
+                    fclose(file);
+                    return ARK_LINK_ERR_FORMAT;
+                }
                 sym_desc.visibility = (ArkSymbolVisibility)kro_syms[i].flags;
             }
 
@@ -393,9 +415,15 @@ ArkLinkResult ark_link_load_kro(const char* path, ArkLinkUnit** unit) {
             }
 
             for (size_t i = 0; i < reloc_sections[r].count; i++) {
+                if (kro_relocs[i].type > UINT16_MAX) {
+                    free(kro_relocs);
+                    ark_link_unit_destroy(new_unit);
+                    fclose(file);
+                    return ARK_LINK_ERR_FORMAT;
+                }
                 ArkRelocationDesc reloc_desc = {0};
                 reloc_desc.offset = kro_relocs[i].offset;
-                reloc_desc.type = kro_relocs[i].type;
+                reloc_desc.type = (uint16_t)kro_relocs[i].type;
                 reloc_desc.sym_idx = kro_relocs[i].sym_idx;
                 reloc_desc.addend = kro_relocs[i].addend;
                 reloc_desc.section_index = actual_sec_idx - 1;
