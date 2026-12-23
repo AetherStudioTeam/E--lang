@@ -12,8 +12,10 @@
 
 #ifdef _WIN32
 #include <io.h>
+#define KRT_STRTOK_R(str, delim, context) strtok_s(str, delim, context)
 #else
 #include <dirent.h>
+#define KRT_STRTOK_R(str, delim, context) strtok_r(str, delim, context)
 #endif
 
 static char* trim(char* s) {
@@ -150,11 +152,21 @@ static void krt_proj_set_var(KrtProjEval* ev, const char* name, const char* valu
         ev->vars = nv;
         ev->var_cap = cap;
     }
-    ev->vars[ev->var_count].name = KRT_STRDUP(name);
-    ev->vars[ev->var_count].value = KRT_STRDUP(value ? value : "");
-    if (!ev->vars[ev->var_count].name || !ev->vars[ev->var_count].value) {
+    char* name_copy = KRT_STRDUP(name);
+    char* value_copy = KRT_STRDUP(value ? value : "");
+    if (!name_copy || !value_copy) {
+        if (name_copy) {
+            KRT_FREE(name_copy);
+        }
+        if (value_copy) {
+            KRT_FREE(value_copy);
+        }
+        ev->has_error = true;
         KrtError("project.krt: out of memory storing variable '%s'", name);
+        return;
     }
+    ev->vars[ev->var_count].name = name_copy;
+    ev->vars[ev->var_count].value = value_copy;
     ev->var_count++;
 }
 
@@ -399,7 +411,7 @@ static int krt_proj_add_sources(KrtProjEval* ev, char*** list, int* count, int* 
         p++;
     }
     char* save = NULL;
-    char* tok = strtok_r(copy, " \t", &save);
+    char* tok = KRT_STRTOK_R(copy, " \t", &save);
     while (tok) {
         char* item = trim(tok);
         if (*item) {
@@ -417,7 +429,7 @@ static int krt_proj_add_sources(KrtProjEval* ev, char*** list, int* count, int* 
             }
             KRT_FREE(exp);
         }
-        tok = strtok_r(NULL, " \t", &save);
+        tok = KRT_STRTOK_R(NULL, " \t", &save);
     }
     KRT_FREE(copy);
     return *count;
@@ -440,7 +452,7 @@ static int krt_proj_add_libraries(KrtProjEval* ev, char*** list, int* count, int
         p++;
     }
     char* save = NULL;
-    char* tok = strtok_r(copy, " \t", &save);
+    char* tok = KRT_STRTOK_R(copy, " \t", &save);
     while (tok) {
         char* item = trim(tok);
         if (*item) {
@@ -458,7 +470,7 @@ static int krt_proj_add_libraries(KrtProjEval* ev, char*** list, int* count, int
             }
             KRT_FREE(exp);
         }
-        tok = strtok_r(NULL, " \t", &save);
+        tok = KRT_STRTOK_R(NULL, " \t", &save);
     }
     KRT_FREE(copy);
     return *count;
@@ -835,10 +847,14 @@ KrtProjectKrtConfig* KrtProjectKrtLoad(const char* path) {
         KrtError("project.krt: cannot open '%s': %s", path, strerror(errno));
         return NULL;
     }
-    fseek(fp, 0, SEEK_END);
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        KrtError("project.krt: cannot seek '%s'", path);
+        fclose(fp);
+        return NULL;
+    }
     long fsize = ftell(fp);
-    rewind(fp);
-    if (fsize < 0) {
+    if (fsize < 0 || fseek(fp, 0, SEEK_SET) != 0) {
+        KrtError("project.krt: cannot determine size of '%s'", path);
         fclose(fp);
         return NULL;
     }
@@ -849,8 +865,14 @@ KrtProjectKrtConfig* KrtProjectKrtLoad(const char* path) {
         return NULL;
     }
     size_t read = fread(source, 1, (size_t)fsize, fp);
-    source[read] = '\0';
+    int read_failed = ferror(fp) != 0;
     fclose(fp);
+    if (read != (size_t)fsize || read_failed) {
+        KRT_FREE(source);
+        KrtError("project.krt: failed to read '%s' (%zu/%ld bytes)", path, read, fsize);
+        return NULL;
+    }
+    source[read] = '\0';
 
     KrtProjectKrtConfig* config = (KrtProjectKrtConfig*)KRT_CALLOC(1, sizeof(KrtProjectKrtConfig));
     if (!config) {
@@ -879,7 +901,17 @@ KrtProjectKrtConfig* KrtProjectKrtLoad(const char* path) {
     }
 
     ASTNode* ast = parser_parse(parser);
-    ASTNode* configure = ast ? krt_proj_find_configure(ast) : NULL;
+    int lexer_errors = lexer->error_count;
+    int parser_errors = parser->error_count;
+    if (!ast || lexer_errors > 0 || parser_errors > 0) {
+        parser_destroy(parser);
+        lexer_destroy(lexer);
+        KRT_FREE(source);
+        KrtProjectKrtDestroy(config);
+        KrtError("project.krt: 解析错误 '%s' (词法错误 %d 处, 语法错误 %d 处)", path, lexer_errors, parser_errors);
+        return NULL;
+    }
+    ASTNode* configure = krt_proj_find_configure(ast);
     if (!configure) {
         parser_destroy(parser);
         lexer_destroy(lexer);

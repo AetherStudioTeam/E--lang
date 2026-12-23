@@ -43,15 +43,23 @@ typedef struct {
     int imported_file_capacity;
 } KrtConfig;
 
+/** @brief Allocate a configuration with default target, optimization, platform and stack settings; NULL on OOM. */
 KrtConfig* KrtConfigCreate(void);
+/** @brief Free a configuration and its imported-file list. */
 void KrtConfigDestroy(KrtConfig* config);
+/** @brief Record an imported file path (deduplicated); returns false on invalid input or allocation failure. */
 bool KrtConfigAddImportedFile(KrtConfig* config, const char* file_path);
 
+/** @brief Validate required configuration fields; returns 1 when valid and 0 otherwise. */
 int KrtConfigValidate(KrtConfig* config);
 
+/** @brief Detect the host platform type at compile time. */
 KrtPlatformType KrtConfigDetectPlatform(void);
+/** @brief Return the static linker configuration for platform, or NULL for an unknown platform. */
 const KrtLinkerConfig* KrtConfigGetLinkerConfig(KrtPlatformType platform);
+/** @brief Return the default output file name for the configured target; never NULL. */
 const char* KrtConfigGetDefaultOutput(KrtConfig* config);
+/** @brief Return non-zero when the target type requires a link step. */
 int KrtConfigNeedsLinking(KrtConfig* config);
 
 #endif

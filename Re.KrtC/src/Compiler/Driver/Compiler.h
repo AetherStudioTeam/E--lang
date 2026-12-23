@@ -28,7 +28,9 @@ typedef struct {
     char* output_filename;
 } KrtCompiler;
 
+/** @brief Create a compiler context for output_filename and target; returns NULL on invalid arguments or failure. */
 KrtCompiler* KrtCompilerCreate(const char* output_filename, KrtTargetPlatform target);
+/** @brief Destroy a compiler context and close its output file. */
 void KrtCompilerDestroy(KrtCompiler* compiler);
 
 /** Compile ast using the borrowed analyzer; return false if generation or output fails. */

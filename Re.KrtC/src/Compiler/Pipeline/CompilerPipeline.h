@@ -61,7 +61,9 @@ typedef struct {
     char error_hint[512];
 } KrtCompilePipeline;
 
+/** @brief Create a pipeline borrowing config and platform; returns NULL on invalid config or OOM. */
 KrtCompilePipeline* KrtCompilePipelineCreate(KrtConfig* config, KrtPlatform* platform);
+/** @brief Destroy the pipeline and all state it owns. */
 void KrtCompilePipelineDestroy(KrtCompilePipeline* pipeline);
 /** Release per-file state while retaining the borrowed configuration and platform for reuse. */
 void KrtCompilePipelineReset(KrtCompilePipeline* pipeline);
@@ -75,22 +77,39 @@ void KrtStdlibCacheGetStats(unsigned long long* hits, unsigned long long* misses
 const char* KrtStdlibCacheLastError(void);
 /** Clone the cached AST into arena, reparsing changed files; return NULL on read/parse/allocation failure. */
 ASTNode* KrtStdlibCacheClone(const char* path, KrtArena* arena, bool expand_macros);
+/** @brief Run the full compile pipeline for input_file into output_file; returns 1 on success and 0 on failure. */
 int KrtCompilePipelineExecute(KrtCompilePipeline* pipeline, const char* input_file, const char* output_file);
+/** @brief Replace the pipeline AST with a caller-owned merged tree. */
 void KrtCompilePipelineSetMergedAst(KrtCompilePipeline* pipeline, ASTNode* merged_ast);
+/** @brief Use a caller-owned semantic analyzer; the pipeline will not destroy it. */
 void KrtCompilePipelineSetSemanticAnalyzer(KrtCompilePipeline* pipeline, SemanticAnalyzer* analyzer);
+/** @brief Read input_file into source_code; returns 1 on success and 0 on failure. */
 int KrtCompilePipelineReadSource(KrtCompilePipeline* pipeline);
+/** @brief Preprocess source_code into processed_source; returns 1 on success and 0 on failure. */
 int KrtCompilePipelinePreprocess(KrtCompilePipeline* pipeline);
+/** @brief Create the lexer for processed_source; returns 1 on success and 0 on failure. */
 int KrtCompilePipelineLex(KrtCompilePipeline* pipeline);
+/** @brief Parse the lexer output into ast; returns 1 on success and 0 on failure. */
 int KrtCompilePipelineParse(KrtCompilePipeline* pipeline);
+/** @brief Run semantic analysis on ast; returns 1 on success and 0 on failure. */
 int KrtCompilePipelineSemantic(KrtCompilePipeline* pipeline);
+/** @brief Generate code for ast; returns 1 on success and 0 on failure. */
 int KrtCompilePipelineCodegen(KrtCompilePipeline* pipeline);
+/** @brief Return non-zero when the pipeline has not recorded a failure. */
 int KrtCompilePipelineGetSuccess(KrtCompilePipeline* pipeline);
+/** @brief Return the pipeline error message, or "Unknown error" for a NULL pipeline. */
 const char* KrtCompilePipelineGetError(KrtCompilePipeline* pipeline);
+/** @brief Return the failed stage name, or NULL when the pipeline succeeded. */
 const char* KrtCompilePipelineGetFailedStageName(KrtCompilePipeline* pipeline);
+/** @brief Return the stage result table and store its length in count; NULL for invalid arguments. */
 const KrtCompileStageResult* KrtCompilePipelineGetStageResults(KrtCompilePipeline* pipeline, int* count);
+/** @brief Return the total compile duration in seconds. */
 double KrtCompilePipelineGetTotalDuration(KrtCompilePipeline* pipeline);
+/** @brief Record an imported file path (deduplicated); returns false on invalid input or allocation failure. */
 bool KrtCompilePipelineAddImportedFile(KrtCompilePipeline* pipeline, const char* file_path);
+/** @brief Return the imported-file list and store its length in count; NULL for invalid arguments. */
 const char* const* KrtCompilePipelineGetImportedFiles(KrtCompilePipeline* pipeline, int* count);
+/** @brief Print a formatted diagnostic report for a failed pipeline; no-op on success. */
 void KrtCompilePipelinePrintErrorReport(KrtCompilePipeline* pipeline);
 
 #endif

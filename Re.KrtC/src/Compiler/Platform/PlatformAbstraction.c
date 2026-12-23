@@ -45,11 +45,7 @@ static int win32_is_directory(const char* path) {
     if (stat(path, &st) != 0) {
         return 0;
     }
-#ifdef _WIN32
     return (st.st_mode & _S_IFDIR) != 0;
-#else
-    return S_ISDIR(st.st_mode);
-#endif
 }
 
 static int win32_supports_color(void) {
@@ -93,6 +89,7 @@ static int win32_execute_command(const char* command) {
 
 #endif
 
+#ifndef _WIN32
 static int linux_is_absolute_path(const char* path) {
     return path && path[0] == '/';
 }
@@ -126,6 +123,7 @@ static void linux_set_utf8(void) {
 static int linux_execute_command(const char* command) {
     return system(command);
 }
+#endif
 
 KrtPlatform* KrtPlatformCreate(KrtPlatformType type) {
     KrtPlatform* platform = (KrtPlatform*)KRT_MALLOC(sizeof(KrtPlatform));
@@ -149,8 +147,7 @@ KrtPlatform* KrtPlatformCreate(KrtPlatformType type) {
         platform->set_utf8 = win32_set_utf8;
         platform->execute_command = win32_execute_command;
         break;
-#endif
-
+#else
     case KRT_CONFIG_PLATFORM_LINUX:
         platform->name = "Linux";
         platform->path_separator = '/';
@@ -161,6 +158,7 @@ KrtPlatform* KrtPlatformCreate(KrtPlatformType type) {
         platform->set_utf8 = linux_set_utf8;
         platform->execute_command = linux_execute_command;
         break;
+#endif
 
     default:
         KrtError("不支持的平台类型: %d", type);

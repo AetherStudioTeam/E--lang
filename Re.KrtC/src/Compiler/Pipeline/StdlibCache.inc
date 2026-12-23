@@ -1,4 +1,16 @@
+#ifdef _WIN32
+#include <windows.h>
+static SRWLOCK g_stdlib_cache_mutex = SRWLOCK_INIT;
+static INIT_ONCE g_stdlib_cache_once = INIT_ONCE_STATIC_INIT;
+#define KRT_STDLIB_CACHE_LOCK() AcquireSRWLockExclusive(&g_stdlib_cache_mutex)
+#define KRT_STDLIB_CACHE_UNLOCK() ReleaseSRWLockExclusive(&g_stdlib_cache_mutex)
+#else
 #include <pthread.h>
+static pthread_mutex_t g_stdlib_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t g_stdlib_cache_once = PTHREAD_ONCE_INIT;
+#define KRT_STDLIB_CACHE_LOCK() pthread_mutex_lock(&g_stdlib_cache_mutex)
+#define KRT_STDLIB_CACHE_UNLOCK() pthread_mutex_unlock(&g_stdlib_cache_mutex)
+#endif
 
 #define KRT_STDLIB_CACHE_FILES 256
 #define KRT_STDLIB_CACHE_BYTES (64u * 1024u * 1024u)
@@ -21,8 +33,6 @@ typedef struct {
 } KrtStdlibCacheEntry;
 
 static KrtStdlibCacheEntry g_stdlib_cache[KRT_STDLIB_CACHE_FILES];
-static pthread_mutex_t g_stdlib_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_once_t g_stdlib_cache_once = PTHREAD_ONCE_INIT;
 static _Thread_local const char* g_last_stdlib_error;
 static unsigned long long g_stdlib_cache_hits;
 static unsigned long long g_stdlib_cache_misses;
@@ -44,29 +54,47 @@ static void free_stdlib_entry(KrtStdlibCacheEntry* entry) {
 }
 
 void KrtStdlibCacheClear(void) {
-    pthread_mutex_lock(&g_stdlib_cache_mutex);
+    KRT_STDLIB_CACHE_LOCK();
     for (int i = 0; i < KRT_STDLIB_CACHE_FILES; i++) {
         free_stdlib_entry(&g_stdlib_cache[i]);
     }
     g_stdlib_cache_bytes = 0;
     g_stdlib_cache_hits = g_stdlib_cache_misses = g_stdlib_cache_clock = 0;
     g_stdlib_cache_generation++;
-    pthread_mutex_unlock(&g_stdlib_cache_mutex);
+    KRT_STDLIB_CACHE_UNLOCK();
 }
 
 void KrtStdlibCacheGetStats(unsigned long long* hits, unsigned long long* misses) {
-    pthread_mutex_lock(&g_stdlib_cache_mutex);
+    KRT_STDLIB_CACHE_LOCK();
     if (hits) {
         *hits = g_stdlib_cache_hits;
     }
     if (misses) {
         *misses = g_stdlib_cache_misses;
     }
-    pthread_mutex_unlock(&g_stdlib_cache_mutex);
+    KRT_STDLIB_CACHE_UNLOCK();
 }
 
 static void initialize_stdlib_cache(void) {
     atexit(KrtStdlibCacheClear);
+}
+
+#ifdef _WIN32
+static BOOL CALLBACK stdlib_cache_init_once(PINIT_ONCE once, PVOID parameter, PVOID* context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    initialize_stdlib_cache();
+    return TRUE;
+}
+#endif
+
+static void ensure_stdlib_cache_initialized(void) {
+#ifdef _WIN32
+    InitOnceExecuteOnce(&g_stdlib_cache_once, stdlib_cache_init_once, NULL, NULL);
+#else
+    pthread_once(&g_stdlib_cache_once, initialize_stdlib_cache);
+#endif
 }
 
 static bool same_stdlib_version(const struct stat* a, const struct stat* b) {
@@ -231,8 +259,8 @@ ASTNode* KrtStdlibCacheClone(const char* path, KrtArena* arena, bool expand_macr
     if (!parsed.source) {
         return NULL;
     }
-    pthread_once(&g_stdlib_cache_once, initialize_stdlib_cache);
-    pthread_mutex_lock(&g_stdlib_cache_mutex);
+    ensure_stdlib_cache_initialized();
+    KRT_STDLIB_CACHE_LOCK();
     KrtStdlibCacheEntry* entry = stdlib_cache_slot(path, expand_macros);
     if (entry->path && entry->expand_macros == expand_macros && strcmp(entry->path, path) == 0 &&
         entry->cache_version == KRT_STDLIB_CACHE_VERSION && same_stdlib_version(&entry->version, &version) &&
@@ -240,13 +268,13 @@ ASTNode* KrtStdlibCacheClone(const char* path, KrtArena* arena, bool expand_macr
         entry->used = ++g_stdlib_cache_clock;
         g_stdlib_cache_hits++;
         ASTNode* copy = clone_stdlib_ast(arena, entry->ast);
-        pthread_mutex_unlock(&g_stdlib_cache_mutex);
+        KRT_STDLIB_CACHE_UNLOCK();
         KRT_FREE(parsed.source);
         return copy;
     }
     unsigned long long generation = g_stdlib_cache_generation;
     g_stdlib_cache_misses++;
-    pthread_mutex_unlock(&g_stdlib_cache_mutex);
+    KRT_STDLIB_CACHE_UNLOCK();
 
     /* Keep the parser and its arena private until the tree is complete. Clear
      * and eviction can run concurrently without touching an in-flight parse. */
@@ -265,13 +293,13 @@ ASTNode* KrtStdlibCacheClone(const char* path, KrtArena* arena, bool expand_macr
         free_stdlib_entry(&parsed);
         return copy;
     }
-    pthread_mutex_lock(&g_stdlib_cache_mutex);
+    KRT_STDLIB_CACHE_LOCK();
     if (generation == g_stdlib_cache_generation) {
         publish_stdlib_entry(&parsed);
     } else {
         free_stdlib_entry(&parsed);
     }
-    pthread_mutex_unlock(&g_stdlib_cache_mutex);
+    KRT_STDLIB_CACHE_UNLOCK();
     return copy;
 }
 
@@ -287,7 +315,10 @@ int KrtCompilePipelineLoadStandardLibrary(KrtCompilePipeline* pipeline, const ch
     ASTNode* roots[KRT_STDLIB_CACHE_FILES];
     int count = 0;
     if (!scan_stdlib_directory(directory, paths, KRT_STDLIB_CACHE_FILES, &count)) {
-        return 1;
+        pipeline->success = 0;
+        snprintf(pipeline->error_message, sizeof(pipeline->error_message),
+                 "Failed to scan standard library directory: %s", directory ? directory : "(null)");
+        return 0;
     }
     qsort(paths, count, sizeof(char*), compare_stdlib_paths);
     int total = pipeline->ast->data.block.statement_count;
@@ -312,6 +343,9 @@ int KrtCompilePipelineLoadStandardLibrary(KrtCompilePipeline* pipeline, const ch
     }
     ASTNode** statements = KrtArenaAlloc(pipeline->parser->arena, sizeof(ASTNode*) * (size_t)total);
     if (!statements && total) {
+        pipeline->success = 0;
+        snprintf(pipeline->error_message, sizeof(pipeline->error_message),
+                 "Failed to allocate standard library statement table");
         return 0;
     }
     int used = pipeline->ast->data.block.statement_count;

@@ -269,14 +269,12 @@ int KrtArkLinkLoadProjectLibraries(KrtArkLinkContext* ctx, KrtConfig* config) {
         return -1;
     }
 
-    fprintf(stderr, "[Project] Found project.krt: %s\n", proj->project_name ? proj->project_name : "(unnamed)");
-
     int base = (proj->base_dir && proj->base_dir[0] != '\0') ? 1 : 0;
 
     for (int i = 0; i < proj->library_count; i++) {
         char* lib_path = KrtProjectKrtFindLibrary(base ? proj->base_dir : NULL, proj->libraries[i]);
         if (lib_path) {
-            fprintf(stderr, "[Project] Linking library: %s -> %s\n", proj->libraries[i], lib_path);
+            KRT_WARNING("Linking library: %s -> %s", proj->libraries[i], lib_path);
             if (KrtArkLinkAddObjectFile(ctx, lib_path) != 0) {
                 KrtError("Failed to add library object: %s", lib_path);
                 KRT_FREE(lib_path);

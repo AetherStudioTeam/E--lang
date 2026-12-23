@@ -36,7 +36,7 @@ void KrtTaskReport(const char* stage, const char* file, KrtTaskResult result, do
     }
 
     if (g_current_task_line_active) {
-        KrtPrintf(ANSI_CURSOR_UP ANSI_CLEAR_LINE);
+        KrtPrintf(KRT_ANSI_CURSOR_UP KRT_ANSI_CLEAR_LINE);
     }
 
     if (result == KRT_TASK_RESULT_EXECUTED || result == KRT_TASK_RESULT_UP_TO_DATE ||
@@ -48,7 +48,7 @@ void KrtTaskReport(const char* stage, const char* file, KrtTaskResult result, do
         if (status[0] != '\0') {
             KrtPrintf(" %s%s%s", KrtColor(color), status, KrtColor(KRT_COL_RESET));
         }
-        if (duration >= 0.0 && duration > 0.01) {
+        if (duration > 0.01) {
             KrtPrintf(" %s%.1fs%s", KrtColor(KRT_COL_GRAY), duration, KrtColor(KRT_COL_RESET));
         }
         KrtPrintf("\n");
@@ -61,15 +61,11 @@ void KrtTaskReport(const char* stage, const char* file, KrtTaskResult result, do
         KrtPrintf(" %sFAILED%s\n", KrtColor(KRT_COL_RED), KrtColor(KRT_COL_RESET));
         g_current_task_line_active = 0;
     }
-
-    if (result == KRT_TASK_RESULT_FAILED) {
-        g_current_task_line_active = 0;
-    }
 }
 
 static void show_idle_status(void) {
     if (g_current_task_line_active) {
-        KrtPrintf(ANSI_CURSOR_UP ANSI_CLEAR_LINE);
+        KrtPrintf(KRT_ANSI_CURSOR_UP KRT_ANSI_CLEAR_LINE);
         KrtPrintf("%s>%s %sIDLE%s\n", KrtColor(KRT_COL_CYAN), KrtColor(KRT_COL_RESET), KrtColor(KRT_COL_GRAY),
                   KrtColor(KRT_COL_RESET));
         g_current_task_line_active = 0;

@@ -50,13 +50,19 @@ typedef struct KrtProject {
     char* project_root;
 } KrtProject;
 
+/** @brief Create a project with default metadata; returns NULL on invalid name or allocation failure. */
 KrtProject* KrtProjCreate(const char* name, KrtProjectType type);
+/** @brief Destroy a project and all owned items, dependencies and property groups. */
 void KrtProjDestroy(KrtProject* project);
 
+/** @brief Append a source item; returns 1 on success and 0 on failure. */
 int KrtProjAddFile(KrtProject* project, const char* file_path, const char* item_type);
+/** @brief Remove the first item matching file_path; no-op when absent. */
 void KrtProjRemoveFile(KrtProject* project, const char* file_path);
+/** @brief Prepend a dependency; returns 1 on success and 0 on failure. */
 int KrtProjAddDependency(KrtProject* project, const char* name, const char* version, const char* path);
 
+/** @brief Return a newly allocated array of Compile item paths and store the count; caller frees entries and array. */
 char** KrtProjGetSourceFiles(KrtProject* project, int* count);
 /* The returned path is owned by the project; callers must not free or modify it. */
 char* KrtProjGetOutputPath(KrtProject* project, KrtProjectConfig config);
@@ -69,7 +75,9 @@ char* KrtProjGetIntermediatePath(KrtProject* project, KrtProjectConfig config);
  * The `Project p` parameter is accepted for C#-style familiarity; the loader
  * evaluates the call names and does not bind the argument.
  */
+/** @brief Write a project template and copy the standard library into output_dir; returns 1 on success and 0 on failure. */
 int KrtProjCreateTemplate(KrtProject* project, const char* output_dir);
+/** @brief Return the static list of template type names and store the count. */
 char** KrtProjGetTemplates(int* count);
 
 #endif

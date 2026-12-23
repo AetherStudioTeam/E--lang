@@ -1,5 +1,4 @@
 #include <string.h>
-#include <unistd.h>
 #include <sys/stat.h>
 
 #include "CompilerPipeline.h"
@@ -41,9 +40,7 @@ static void load_standard_macros(Preprocessor* preprocessor) {
     }
 }
 
-#ifdef _WIN32
-#include <windows.h>
-#else
+#ifndef _WIN32
 #include <dirent.h>
 #endif
 
@@ -51,10 +48,14 @@ static void load_standard_macros(Preprocessor* preprocessor) {
 
 static int scan_stdlib_directory_depth(const char* dir_path, char** file_list, int max_files, int* file_count,
                                        int depth) {
+    if (!dir_path || !file_list || !file_count) {
+        return 0;
+    }
     if (depth > KRT_STDLIB_SCAN_MAX_DEPTH) {
         KrtError("标准库目录层级过深: %s", dir_path);
         return 0;
     }
+    int ok = 1;
 #ifdef _WIN32
     char search_path[1024];
     int search_length = snprintf(search_path, sizeof(search_path), "%s\\*", dir_path);
@@ -86,12 +87,21 @@ static int scan_stdlib_directory_depth(const char* dir_path, char** file_list, i
             continue;
         }
         if (find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            scan_stdlib_directory_depth(full_path, file_list, max_files, file_count, depth + 1);
+            if (!scan_stdlib_directory_depth(full_path, file_list, max_files, file_count, depth + 1)) {
+                ok = 0;
+                break;
+            }
         } else {
             int len = strlen(find_data.cFileName);
             if (len > 4 && strcmp(find_data.cFileName + len - 4, ".krt") == 0) {
                 if (*file_count < max_files) {
-                    file_list[*file_count] = KRT_STRDUP(full_path);
+                    char* copy = KRT_STRDUP(full_path);
+                    if (!copy) {
+                        KrtError("标准库扫描内存不足: %s", full_path);
+                        ok = 0;
+                        break;
+                    }
+                    file_list[*file_count] = copy;
                     (*file_count)++;
                 }
             }
@@ -124,12 +134,21 @@ static int scan_stdlib_directory_depth(const char* dir_path, char** file_list, i
                 continue;
             }
             if (S_ISDIR(st.st_mode)) {
-                scan_stdlib_directory_depth(full_path, file_list, max_files, file_count, depth + 1);
+                if (!scan_stdlib_directory_depth(full_path, file_list, max_files, file_count, depth + 1)) {
+                    ok = 0;
+                    break;
+                }
             } else {
                 int len = strlen(entry->d_name);
                 if (len > 4 && strcmp(entry->d_name + len - 4, ".krt") == 0) {
                     if (*file_count < max_files) {
-                        file_list[*file_count] = KRT_STRDUP(full_path);
+                        char* copy = KRT_STRDUP(full_path);
+                        if (!copy) {
+                            KrtError("标准库扫描内存不足: %s", full_path);
+                            ok = 0;
+                            break;
+                        }
+                        file_list[*file_count] = copy;
                         (*file_count)++;
                     }
                 }
@@ -139,6 +158,14 @@ static int scan_stdlib_directory_depth(const char* dir_path, char** file_list, i
 
     closedir(dir);
 #endif
+    if (!ok) {
+        for (int i = 0; i < *file_count; i++) {
+            KRT_FREE(file_list[i]);
+            file_list[i] = NULL;
+        }
+        *file_count = 0;
+        return 0;
+    }
     return 1;
 }
 
