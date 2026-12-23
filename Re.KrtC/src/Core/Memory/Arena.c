@@ -14,6 +14,24 @@ KrtArena* KrtArenaCreateLocal(size_t block_size) {
     return arena;
 }
 
+KrtArena* KrtArenaCreateShared(size_t block_size) {
+    KrtArena* arena = (KrtArena*)KRT_CALLOC(1, sizeof(KrtArena));
+    if (!arena) {
+        return NULL;
+    }
+#ifdef _WIN32
+    InitializeCriticalSection(&arena->mutex);
+#else
+    if (pthread_mutex_init(&arena->mutex, NULL) != 0) {
+        KRT_FREE(arena);
+        return NULL;
+    }
+#endif
+    arena->has_mutex = 1;
+    arena->block_size = block_size ? block_size : KRT_ARENA_DEFAULT_BLOCK_SIZE;
+    return arena;
+}
+
 void KrtArenaDestroy(KrtArena* arena) {
     if (!arena) {
         return;

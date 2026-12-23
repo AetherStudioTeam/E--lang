@@ -6,7 +6,7 @@
 #define KRT_VERSION_PATCH 0
 #define KRT_VERSION_STRING "1.0.0"
 
-#ifdef DEBUG
+#if defined(KRT_DEBUG) || defined(DEBUG)
 #define KRT_DEBUG_ENABLED 1
 #else
 #define KRT_DEBUG_ENABLED 0

@@ -14,6 +14,7 @@ typedef struct ThreadTask {
 typedef struct ThreadPool {
     pthread_t* threads;
     ThreadTask* task_queue;
+    ThreadTask* task_tail;
     pthread_mutex_t queue_mutex;
     pthread_cond_t queue_cond;
     int thread_count;

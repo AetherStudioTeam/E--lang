@@ -64,7 +64,10 @@ char* KrtSafeStrdup(const char* str, const char* file, int line);
 
 void KrtSafeFree(void* ptr, const char* file, int line);
 
+/** Check that `index` selects an `element_size`-byte element inside a byte-sized `array_size` buffer. */
 bool KrtBoundsCheck(const void* array, size_t index, size_t element_size, size_t array_size);
+/** Check that the byte range [offset, offset + size) fits in a `buffer_size`-byte buffer.
+ * Zero-length ranges are valid up to buffer_size. */
 bool KrtBufferCheck(const void* buffer, size_t offset, size_t size, size_t buffer_size);
 
 void KrtMemoryPoison(void* ptr, size_t size);

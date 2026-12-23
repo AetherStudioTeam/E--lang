@@ -64,6 +64,9 @@ static const char* project_name_from_type(const char* type) {
     if (strcmp(type, "web") == 0) {
         return "web";
     }
+    if (strcmp(type, "system") == 0) {
+        return "system";
+    }
     return "console";
 }
 
@@ -184,16 +187,20 @@ static KrtCommandLineOptions parse_command_line(int argc, char* argv[]) {
             if (i + 1 < argc) {
                 options.target_type = KRT_TARGET_CMD_BUILD;
                 options.input_file = argv[++i];
-                if (options.input_file_count < KRT_MAX_INPUT_FILES) {
-                    options.input_files[options.input_file_count++] = options.input_file;
+                if (options.input_file_count >= KRT_MAX_INPUT_FILES) {
+                    KrtError("Too many input files (max %d)", KRT_MAX_INPUT_FILES);
+                    exit(1);
                 }
+                options.input_files[options.input_file_count++] = options.input_file;
             } else {
                 options.target_type = KRT_TARGET_CMD_BUILD;
                 if (KrtPathExists("project.krt")) {
-                    if (options.input_file_count < KRT_MAX_INPUT_FILES) {
-                        options.input_file = "project.krt";
-                        options.input_files[options.input_file_count++] = options.input_file;
+                    if (options.input_file_count >= KRT_MAX_INPUT_FILES) {
+                        KrtError("Too many input files (max %d)", KRT_MAX_INPUT_FILES);
+                        exit(1);
                     }
+                    options.input_file = "project.krt";
+                    options.input_files[options.input_file_count++] = options.input_file;
                 } else {
                     KrtError("未找到 project.krt，请指定输入文件");
                     exit(1);
@@ -238,12 +245,18 @@ static KrtCommandLineOptions parse_command_line(int argc, char* argv[]) {
                 KrtError("缺少参数: threads <数量>");
                 exit(1);
             }
-            int threads = atoi(argv[++i]);
-            if (threads <= 0) {
+            const char* value = argv[++i];
+            char* end = NULL;
+            errno = 0;
+            long threads = strtol(value, &end, 10);
+            if (errno != 0 || end == value || *end != '\0' || threads <= 0 || threads > INT_MAX) {
                 KrtError("线程数必须为正整数");
                 exit(1);
             }
-            options.max_threads = threads;
+            options.max_threads = (int)threads;
+        } else if (arg[0] == '-') {
+            KrtError("未知选项: %s", arg);
+            exit(1);
         } else if (options.target_type != KRT_TARGET_CMD_VERSION) {
             /* clean/check accept an optional path; version takes none. */
 
@@ -618,16 +631,18 @@ static int compile_multiple_files(const char** input_files, int input_count, con
     char default_output[KRT_MAX_PATH];
     if (!output_file || output_file[0] == '\0') {
         char file_base[KRT_MAX_PATH];
-        if (KrtPathGetFilename(input_files[0], file_base, sizeof(file_base)) != 0) {
+        char file_stem[KRT_MAX_PATH];
+        if (KrtPathGetFilename(input_files[0], file_base, sizeof(file_base)) != 0 ||
+            KrtPathRemoveExtension(file_base, file_stem, sizeof(file_stem)) != 0) {
+            KrtError("Default output path is too long");
             KrtConfigDestroy(config);
             KrtPlatformDestroy(platform);
             return 1;
         }
-        KrtPathRemoveExtension(file_base, file_base, sizeof(file_base));
 #ifdef _WIN32
-        int output_length = snprintf(default_output, sizeof(default_output), "%s.exe", file_base);
+        int output_length = snprintf(default_output, sizeof(default_output), "%s.exe", file_stem);
 #else
-        int output_length = snprintf(default_output, sizeof(default_output), "%s", file_base);
+        int output_length = snprintf(default_output, sizeof(default_output), "%s", file_stem);
 #endif
         if (output_length < 0 || (size_t)output_length >= sizeof(default_output)) {
             KrtError("Default output path is too long");
@@ -992,18 +1007,32 @@ static int build_project_independent(const char* project_file, const char* outpu
 
         char project_output_path[KRT_MAX_PATH];
         char project_filename[KRT_MAX_PATH];
+        int written;
         if (platform->type == KRT_CONFIG_PLATFORM_WINDOWS) {
-            char truncated[1010];
-            strncpy(truncated, out_name ? out_name : "output", sizeof(truncated) - 1);
-            truncated[sizeof(truncated) - 1] = '\0';
-            snprintf(project_filename, sizeof(project_filename), "%s.exe", truncated);
+            written = snprintf(project_filename, sizeof(project_filename), "%s.exe", out_name ? out_name : "output");
         } else {
-            snprintf(project_filename, sizeof(project_filename), "%s", out_name ? out_name : "output");
+            written = snprintf(project_filename, sizeof(project_filename), "%s", out_name ? out_name : "output");
+        }
+        if (written < 0 || (size_t)written >= sizeof(project_filename)) {
+            KrtError("项目输出文件名过长");
+            ParallelCompilerDestroy(parallel_compiler);
+            KrtProjectKrtDestroy(project);
+            KrtConfigDestroy(config);
+            KrtPlatformDestroy(platform);
+            return 1;
         }
 
         if (output_path && output_path[0] != '\0') {
             /* An explicit -o wins over bin/<platform>/<name>. */
-            snprintf(project_output_path, sizeof(project_output_path), "%s", output_path);
+            written = snprintf(project_output_path, sizeof(project_output_path), "%s", output_path);
+            if (written < 0 || (size_t)written >= sizeof(project_output_path)) {
+                KrtError("项目输出路径过长: %s", output_path);
+                ParallelCompilerDestroy(parallel_compiler);
+                KrtProjectKrtDestroy(project);
+                KrtConfigDestroy(config);
+                KrtPlatformDestroy(platform);
+                return 1;
+            }
         } else {
             KrtPlatformPathJoin(platform, project_output_path, sizeof(project_output_path), bin_dir, project_filename);
         }
@@ -1035,13 +1064,14 @@ static int compile_project_sources_together(const char** sources, int source_cou
 #endif
     char aggregate_path[KRT_MAX_PATH];
     char aggregate_kro[KRT_MAX_PATH];
-    if (snprintf(aggregate_path, sizeof(aggregate_path), "%s%ckrt_project_aggregate_%ld.krt", object_dir,
-                 KRT_PATH_SEPARATOR, process_id) >= (int)sizeof(aggregate_path)) {
+    int written = snprintf(aggregate_path, sizeof(aggregate_path), "%s%ckrt_project_aggregate_%ld.krt", object_dir,
+                           KRT_PATH_SEPARATOR, process_id);
+    if (written < 0 || (size_t)written >= sizeof(aggregate_path)) {
         KrtError("合并项目源码路径过长: %s", object_dir);
         return 1;
     }
-    if (snprintf(aggregate_kro, sizeof(aggregate_kro), "krt_project_aggregate_%ld.kro", process_id) >=
-        (int)sizeof(aggregate_kro)) {
+    written = snprintf(aggregate_kro, sizeof(aggregate_kro), "krt_project_aggregate_%ld.kro", process_id);
+    if (written < 0 || (size_t)written >= sizeof(aggregate_kro)) {
         KrtError("合并项目产物路径过长");
         return 1;
     }
@@ -1200,13 +1230,41 @@ static int build_project(const char* project_file, const char* output_path, int 
         return 1;
     }
     if (platform->type == KRT_CONFIG_PLATFORM_WINDOWS) {
-        snprintf(project_filename, sizeof(project_filename), "%s.exe", out_name ? out_name : "output");
-    } else {
-        KrtStrlcpy(project_filename, out_name ? out_name : "output", sizeof(project_filename));
+        int written = snprintf(project_filename, sizeof(project_filename), "%s.exe", out_name ? out_name : "output");
+        if (written < 0 || (size_t)written >= sizeof(project_filename)) {
+            KrtError("项目输出文件名过长");
+            for (int i = 0; i < project->source_count; i++) {
+                free((void*)source_paths[i]);
+            }
+            free(source_paths);
+            KrtProjectKrtDestroy(project);
+            KrtPlatformDestroy(platform);
+            return 1;
+        }
+    } else if (KrtStrlcpy(project_filename, out_name ? out_name : "output", sizeof(project_filename)) >=
+               sizeof(project_filename)) {
+        KrtError("项目输出文件名过长");
+        for (int i = 0; i < project->source_count; i++) {
+            free((void*)source_paths[i]);
+        }
+        free(source_paths);
+        KrtProjectKrtDestroy(project);
+        KrtPlatformDestroy(platform);
+        return 1;
     }
-    KrtPlatformPathJoin(platform, project_output_path, sizeof(project_output_path), bin_dir, project_filename);
     if (output_path && output_path[0] != '\0') {
-        KrtStrlcpy(project_output_path, output_path, sizeof(project_output_path));
+        if (KrtStrlcpy(project_output_path, output_path, sizeof(project_output_path)) >= sizeof(project_output_path)) {
+            KrtError("项目输出路径过长: %s", output_path);
+            for (int i = 0; i < project->source_count; i++) {
+                free((void*)source_paths[i]);
+            }
+            free(source_paths);
+            KrtProjectKrtDestroy(project);
+            KrtPlatformDestroy(platform);
+            return 1;
+        }
+    } else {
+        KrtPlatformPathJoin(platform, project_output_path, sizeof(project_output_path), bin_dir, project_filename);
     }
     KrtPlatformPathJoin(platform, obj_dir, sizeof(obj_dir), project_root, "obj");
     if (KrtEnsureDirectoryRecursive(obj_dir) != 0) {
@@ -1238,7 +1296,11 @@ static int remove_directory_recursive(const char* path) {
     }
 #ifdef _WIN32
     char search_path[1024];
-    snprintf(search_path, sizeof(search_path), "%s\\*", path);
+    int written = snprintf(search_path, sizeof(search_path), "%s\\*", path);
+    if (written < 0 || (size_t)written >= sizeof(search_path)) {
+        KrtError("Directory path is too long: %s", path);
+        return -1;
+    }
     WIN32_FIND_DATAA find_data;
     HANDLE find_handle = FindFirstFileA(search_path, &find_data);
     if (find_handle != INVALID_HANDLE_VALUE) {
@@ -1247,7 +1309,11 @@ static int remove_directory_recursive(const char* path) {
                 continue;
             }
             char child[1024];
-            snprintf(child, sizeof(child), "%s\\%s", path, find_data.cFileName);
+            written = snprintf(child, sizeof(child), "%s\\%s", path, find_data.cFileName);
+            if (written < 0 || (size_t)written >= sizeof(child)) {
+                KrtError("Directory entry path is too long: %s", find_data.cFileName);
+                continue;
+            }
             if (find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                 remove_directory_recursive(child);
             } else {
@@ -1268,7 +1334,11 @@ static int remove_directory_recursive(const char* path) {
             continue;
         }
         char child[KRT_MAX_PATH];
-        snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+        int written = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+        if (written < 0 || (size_t)written >= sizeof(child)) {
+            KrtError("Directory entry path is too long: %s", entry->d_name);
+            continue;
+        }
         struct stat st;
         if (lstat(child, &st) == 0) {
             if (S_ISDIR(st.st_mode)) {
@@ -1460,8 +1530,9 @@ int main(int argc, char* argv[]) {
     }
 
     if (options.create_project) {
-        const char* project_name =
-            options.input_file ? options.input_file : project_name_from_type(options.project_type);
+        const char* project_name = (options.input_file && options.input_file[0] != '\0')
+                                       ? options.input_file
+                                       : project_name_from_type(options.project_type);
         int created = create_project(project_name, options.project_type);
         KrtBuildSummarySetDuration(KrtGetTime() - total_start);
         KrtPrintBuildSummary();
