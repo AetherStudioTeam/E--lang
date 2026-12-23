@@ -40,8 +40,21 @@ static inline ASTNode* KrtParserFail(Parser* parser, int line, int col, const ch
     return NULL;
 }
 
-/* Growable parser-owned lists.  They live in the parser arena, so they are
- * reclaimed with the AST and must not be passed to KRT_FREE/KRT_REALLOC. */
+/*
+ * Growable parser-owned lists.  They live in the parser arena, so they are
+ * reclaimed with the AST and must not be passed to KRT_FREE/KRT_REALLOC.
+ */
+
+/**
+ * @brief Ensure a parser-arena ASTNode* array can hold at least needed entries.
+ * @param parser Parser whose arena backs the array.
+ * @param items Array pointer updated when the storage moves.
+ * @param capacity Current capacity, updated to the new capacity on success.
+ * @param needed Minimum required entry count.
+ * @param line Line reported when the arena resize fails.
+ * @param col Column reported when the arena resize fails.
+ * @return true when the array has room; false after reporting an allocation error.
+ */
 static inline bool KrtParserReserveNodeArray(Parser* parser, ASTNode*** items, int* capacity, int needed, int line,
                                              int col) {
     if (needed <= *capacity) {
@@ -69,6 +82,16 @@ static inline bool KrtParserReserveNodeArray(Parser* parser, ASTNode*** items, i
     return true;
 }
 
+/**
+ * @brief Ensure a parser-arena char* array can hold at least needed entries.
+ * @param parser Parser whose arena backs the array.
+ * @param items Array pointer updated when the storage moves.
+ * @param capacity Current capacity, updated to the new capacity on success.
+ * @param needed Minimum required entry count.
+ * @param line Line reported when the arena resize fails.
+ * @param col Column reported when the arena resize fails.
+ * @return true when the array has room; false after reporting an allocation error.
+ */
 static inline bool KrtParserReserveStringArray(Parser* parser, char*** items, int* capacity, int needed, int line,
                                                int col) {
     if (needed <= *capacity) {
@@ -96,8 +119,25 @@ static inline bool KrtParserReserveStringArray(Parser* parser, char*** items, in
     return true;
 }
 
+/**
+ * @brief Record a declared function name in the parser's deduplicated table.
+ * @param parser Parser that owns the table; NULL is ignored.
+ * @param func_name Null-terminated name copied into the table; NULL is ignored.
+ * @note Duplicate names are ignored; allocation failure is reported on the parser.
+ */
 void parser_add_declared_function(Parser* parser, const char* func_name);
+
+/**
+ * @brief Return whether a token kind names a built-in type keyword.
+ * @param type Token kind to classify.
+ * @return 1 for built-in type keywords, 0 otherwise.
+ */
 int parser_is_type_keyword(KrtTokenType type);
+
+/**
+ * @brief Consume the current token and load the next token from the lexer.
+ * @param parser Parser to advance; NULL is ignored.
+ */
 void parser_advance(Parser* parser);
 /** @brief Parse a complete source type into type; report syntax errors and return false. */
 bool KrtParseSourceType(Parser* parser, KrtSourceType* type);

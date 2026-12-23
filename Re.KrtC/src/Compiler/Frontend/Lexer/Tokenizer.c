@@ -880,24 +880,35 @@ next_token:
     return lexer_create_token(TOKEN_EOF, "", lexer->line, lexer->column);
 }
 
+void KrtLexerSaveState(const Lexer* lexer, KrtLexerState* state) {
+    if (!lexer || !state) {
+        return;
+    }
+    state->position = lexer->position;
+    state->line = lexer->line;
+    state->column = lexer->column;
+    state->error_count = lexer->error_count;
+    state->error_line = lexer->error_line;
+    memcpy(state->error_message, lexer->error_message, sizeof(state->error_message));
+}
+
+void KrtLexerRestoreState(Lexer* lexer, const KrtLexerState* state) {
+    if (!lexer || !state) {
+        return;
+    }
+    lexer->position = state->position;
+    lexer->line = state->line;
+    lexer->column = state->column;
+    lexer->error_count = state->error_count;
+    lexer->error_line = state->error_line;
+    memcpy(lexer->error_message, state->error_message, sizeof(lexer->error_message));
+}
+
 Token lexer_peek_token(Lexer* lexer) {
-    int saved_position = lexer->position;
-    int saved_line = lexer->line;
-    int saved_column = lexer->column;
-    int saved_error_count = lexer->error_count;
-    int saved_error_line = lexer->error_line;
-    char saved_error_message[sizeof(lexer->error_message)];
-    memcpy(saved_error_message, lexer->error_message, sizeof(saved_error_message));
-
+    KrtLexerState saved;
+    KrtLexerSaveState(lexer, &saved);
     Token token = lexer_next_token(lexer);
-
-    lexer->position = saved_position;
-    lexer->line = saved_line;
-    lexer->column = saved_column;
-    lexer->error_count = saved_error_count;
-    lexer->error_line = saved_error_line;
-    memcpy(lexer->error_message, saved_error_message, sizeof(saved_error_message));
-
+    KrtLexerRestoreState(lexer, &saved);
     return token;
 }
 
@@ -912,13 +923,8 @@ Token lexer_peek_nth_token(Lexer* lexer, int n) {
         }
         return token;
     }
-    int saved_position = lexer->position;
-    int saved_line = lexer->line;
-    int saved_column = lexer->column;
-    int saved_error_count = lexer->error_count;
-    int saved_error_line = lexer->error_line;
-    char saved_error_message[sizeof(lexer->error_message)];
-    memcpy(saved_error_message, lexer->error_message, sizeof(saved_error_message));
+    KrtLexerState saved;
+    KrtLexerSaveState(lexer, &saved);
 
     Token token = {0};
     token.type = -1;
@@ -930,13 +936,7 @@ Token lexer_peek_nth_token(Lexer* lexer, int n) {
         token = lexer_next_token(lexer);
     }
 
-    lexer->position = saved_position;
-    lexer->line = saved_line;
-    lexer->column = saved_column;
-    lexer->error_count = saved_error_count;
-    lexer->error_line = saved_error_line;
-    memcpy(lexer->error_message, saved_error_message, sizeof(saved_error_message));
-
+    KrtLexerRestoreState(lexer, &saved);
     return token;
 }
 

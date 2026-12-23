@@ -341,6 +341,629 @@ static ASTNode* parse_number_literal(Parser* parser, Token token) {
     return node;
 }
 
+static ASTNode* parse_stackalloc_expression(Parser* parser, Token token) {
+    parser_advance(parser);
+    ASTNode* node = KRT_PARSER_CREATE_NODE(AST_STACKALLOC_EXPRESSION, token.line, token.column);
+    if (!KrtParseSourceType(parser, &node->declared_type)) {
+        return NULL;
+    }
+    node->data.stackalloc_expr.type_token = KrtSourceStorage(node->declared_type);
+    if (parser->current_token.type != TOKEN_LEFT_BRACKET) {
+        goto stackalloc_error;
+    }
+    parser_advance(parser);
+    node->data.stackalloc_expr.count_expr = parser_parse_expression(parser);
+    if (!node->data.stackalloc_expr.count_expr) {
+        return NULL;
+    }
+    if (parser->current_token.type != TOKEN_RIGHT_BRACKET) {
+        goto stackalloc_error;
+    }
+    parser_advance(parser);
+    return node;
+stackalloc_error:
+    parser_report_error(parser, token.line, token.column, "expected stackalloc T[count]");
+    return NULL;
+}
+
+static ASTNode* parse_sizeof_expression(Parser* parser, Token token) {
+    parser_advance(parser);
+    if (parser->current_token.type != TOKEN_LEFT_PAREN) {
+        return KrtParserFail(parser, token.line, token.column, "expected '(' after 'sizeof'");
+    }
+    parser_advance(parser);
+
+    /* sizeof((T1, T2, ...)) -- a tuple type. */
+    if (parser->current_token.type == TOKEN_LEFT_PAREN) {
+        int capacity = 4;
+        int count = 0;
+        KrtSourceType* types = (KrtSourceType*)KrtParserAlloc(parser, (size_t)capacity * sizeof(KrtSourceType));
+        if (!types) {
+            return NULL;
+        }
+        /* Consume the tuple's opening '('. */
+        parser_advance(parser);
+        while (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+            KrtSourceType source = {0};
+            if (!KrtParseSourceType(parser, &source)) {
+                return NULL;
+            }
+            if (count >= capacity) {
+                int grown = capacity * 2;
+                KrtSourceType* grown_types =
+                    (KrtSourceType*)KrtParserAlloc(parser, (size_t)grown * sizeof(KrtSourceType));
+                if (!grown_types) {
+                    return NULL;
+                }
+                memcpy(grown_types, types, (size_t)count * sizeof(KrtSourceType));
+                types = grown_types;
+                capacity = grown;
+            }
+            if (!source.token) {
+                source.token = TOKEN_IDENTIFIER;
+            }
+            types[count++] = source;
+            if (parser->current_token.type == TOKEN_COMMA) {
+                parser_advance(parser);
+                continue;
+            }
+            break;
+        }
+        if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+            return KrtParserFail(parser, token.line, token.column, "expected ')' after tuple type");
+        }
+        parser_advance(parser);
+        if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+            return KrtParserFail(parser, token.line, token.column, "expected ')' after 'sizeof'");
+        }
+        parser_advance(parser);
+        ASTNode* tuple = KrtParserCreateNode(parser, AST_TUPLE_TYPE, token.line, token.column);
+        if (tuple) {
+            tuple->data.tuple_type.element_types = types;
+            tuple->data.tuple_type.element_count = count;
+        }
+        return tuple;
+    }
+
+    /* sizeof(delegate R(P, ...)) -- a delegate type. */
+    if (parser->current_token.type == TOKEN_DELEGATE) {
+        parser_advance(parser);
+        KrtTokenType return_type = parser->current_token.type;
+        if (!parser_is_type_keyword(return_type) && return_type != TOKEN_IDENTIFIER && return_type != TOKEN_FN) {
+            return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                 "expected delegate return type");
+        }
+        parser_advance(parser);
+        if (parser->current_token.type != TOKEN_LEFT_PAREN) {
+            return KrtParserFail(parser, token.line, token.column, "expected '(' after delegate return type");
+        }
+        parser_advance(parser);
+        int capacity = 4;
+        int count = 0;
+        KrtTokenType* types = (KrtTokenType*)KrtParserAlloc(parser, (size_t)capacity * sizeof(KrtTokenType));
+        if (!types) {
+            return NULL;
+        }
+        while (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+            KrtSourceType source = {0};
+            if (!KrtParseSourceType(parser, &source)) {
+                return NULL;
+            }
+            if (count >= capacity) {
+                int grown = capacity * 2;
+                KrtTokenType* grown_types = (KrtTokenType*)KrtParserAlloc(parser, (size_t)grown * sizeof(KrtTokenType));
+                if (!grown_types) {
+                    return NULL;
+                }
+                memcpy(grown_types, types, (size_t)count * sizeof(KrtTokenType));
+                types = grown_types;
+                capacity = grown;
+            }
+            types[count++] = source.token ? source.token : TOKEN_IDENTIFIER;
+            if (parser->current_token.type == TOKEN_COMMA) {
+                parser_advance(parser);
+                continue;
+            }
+            break;
+        }
+        if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+            return KrtParserFail(parser, token.line, token.column, "expected ')' after delegate parameters");
+        }
+        parser_advance(parser);
+        if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+            return KrtParserFail(parser, token.line, token.column, "expected ')' after 'sizeof'");
+        }
+        parser_advance(parser);
+        ASTNode* delegate = KrtParserCreateNode(parser, AST_DELEGATE_TYPE, token.line, token.column);
+        if (delegate) {
+            delegate->data.delegate_decl.return_type = return_type;
+            delegate->data.delegate_decl.parameter_types = types;
+            delegate->data.delegate_decl.parameter_count = count;
+        }
+        return delegate;
+    }
+
+    /* sizeof(T), sizeof(T*), sizeof(T?) ... */
+    KrtSourceType source = {0};
+    if (!KrtParseSourceType(parser, &source)) {
+        return NULL;
+    }
+    if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+        return KrtParserFail(parser, token.line, token.column, "expected ')' after 'sizeof'");
+    }
+    parser_advance(parser);
+    if (source.pointer_depth > 0) {
+        ASTNode* pointer = KrtParserCreateNode(parser, AST_POINTER_TYPE, token.line, token.column);
+        if (pointer) {
+            pointer->data.pointer_type.base_type = source.token;
+            pointer->data.pointer_type.pointer_level = source.pointer_depth;
+            pointer->declared_type = source;
+        }
+        return pointer;
+    }
+    ASTNode* node = KrtParserCreateNode(parser, AST_SIZEOF_EXPRESSION, token.line, token.column);
+    if (node) {
+        node->data.sizeof_expr.type_token = source.token;
+        node->data.sizeof_expr.type_name = source.type_name;
+        node->data.sizeof_expr.resolved_size = -1;
+        node->declared_type = source;
+    }
+    return node;
+}
+
+static ASTNode* parse_lambda_expression(Parser* parser, Token token) {
+    parser_advance(parser);
+    if (parser->current_token.type != TOKEN_LEFT_PAREN) {
+        return KrtParserFail(parser, token.line, token.column, "expected '(' after 'function'");
+    }
+    parser_advance(parser);
+
+    char** params = NULL;
+    KrtSourceType* ptypes = NULL;
+    int param_count = 0;
+    int cap = 0;
+    while (parser->current_token.type != TOKEN_RIGHT_PAREN && parser->current_token.type != TOKEN_EOF) {
+        KrtSourceType ptype = {0};
+        if (parser_is_type_keyword(parser->current_token.type)) {
+            if (!KrtParseSourceType(parser, &ptype)) {
+                return NULL;
+            }
+        } else if (parser->current_token.type == TOKEN_IDENTIFIER) {
+            /* `a` is a bare name; `A a` is a typed parameter, and a leading
+                 * `ref` modifier belongs to the type rather than the name. */
+            bool ref_prefix = parser->current_token.value && strcmp(parser->current_token.value, "ref") == 0;
+            Token peek = lexer_peek_token(parser->lexer);
+            bool typed = peek.type == TOKEN_IDENTIFIER || peek.type == TOKEN_MULTIPLY || peek.type == TOKEN_POWER ||
+                         (ref_prefix && (parser_is_type_keyword(peek.type) || peek.type == TOKEN_FN));
+            token_free(&peek);
+            if (typed && !KrtParseSourceType(parser, &ptype)) {
+                return NULL;
+            }
+        }
+        if (ptype.token == 0) {
+            /* An untyped lambda parameter defaults to int32. */
+            ptype.token = TOKEN_INT32;
+        }
+        if (parser->current_token.type != TOKEN_IDENTIFIER) {
+            return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                 "expected lambda parameter name");
+        }
+        if (param_count == cap) {
+            int ncap = cap ? cap * 2 : 4;
+            char** np = (char**)KrtParserAlloc(parser, sizeof(char*) * ncap);
+            KrtSourceType* npt = (KrtSourceType*)KrtParserAlloc(parser, sizeof(KrtSourceType) * ncap);
+            if (!np || !npt) {
+                params = NULL;
+                break;
+            }
+            for (int k = 0; k < param_count; k++) {
+                np[k] = params[k];
+                npt[k] = ptypes[k];
+            }
+            params = np;
+            ptypes = npt;
+            cap = ncap;
+        }
+        /* Copy the name: the lexer's text does not outlive the parse. */
+        params[param_count] = KrtParserStrdup(parser, parser->current_token.value);
+        ptypes[param_count] = ptype;
+        param_count++;
+        parser_advance(parser);
+        if (parser->current_token.type == TOKEN_COMMA) {
+            parser_advance(parser);
+        } else if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+            return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                 "expected ',' or ')' after lambda parameter");
+        }
+    }
+    if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+        return KrtParserFail(parser, token.line, token.column, "expected ')' after lambda parameters");
+    }
+    parser_advance(parser);
+
+    if (parser->current_token.type != TOKEN_LAMBDA) {
+        return KrtParserFail(parser, token.line, token.column, "expected '=>' after lambda parameters");
+    }
+    parser_advance(parser);
+
+    ASTNode* node = KrtParserCreateNode(parser, AST_LAMBDA_EXPRESSION, token.line, token.column);
+    if (!node) {
+        return NULL;
+    }
+    node->data.lambda_expr.parameters = params;
+    node->data.lambda_expr.parameter_types = ptypes;
+    node->data.lambda_expr.parameter_count = param_count;
+    node->data.lambda_expr.expression = parser_parse_expression(parser);
+    node->data.lambda_expr.body = NULL;
+    if (!node->data.lambda_expr.expression) {
+        return NULL;
+    }
+    return node;
+}
+
+static ASTNode* parse_interpolated_literal(Parser* parser, Token token) {
+    Token next = lexer_peek_token(parser->lexer);
+    if (next.type != TOKEN_STRING) {
+        token_free(&next);
+        return KrtParserFail(parser, token.line, token.column, "'$' must be followed by a string literal");
+    }
+    token_free(&next);
+    parser_advance(parser);
+    Token text_token = parser->current_token;
+    parser_advance(parser);
+    return parser_parse_interpolated_string(parser, token.line, token.column, text_token.value);
+}
+
+static ASTNode* parse_parenthesized_or_cast(Parser* parser, Token token) {
+    Token next = lexer_peek_token(parser->lexer);
+    bool is_cast = false;
+    bool is_array_cast = false;
+    bool is_pointer_cast = false;
+
+    if (parser_is_type_keyword(next.type)) {
+        KrtLexerState saved;
+        KrtLexerSaveState(parser->lexer, &saved);
+        Token scan = lexer_next_token(parser->lexer);
+        token_free(&scan);
+        scan = lexer_next_token(parser->lexer);
+        if (scan.type == TOKEN_RIGHT_PAREN) {
+            is_cast = true;
+        } else if (scan.type == TOKEN_MULTIPLY || scan.type == TOKEN_POWER) {
+            is_pointer_cast = true;
+            do {
+                token_free(&scan);
+                scan = lexer_next_token(parser->lexer);
+            } while (scan.type == TOKEN_MULTIPLY || scan.type == TOKEN_POWER);
+            if (scan.type == TOKEN_RIGHT_PAREN) {
+                is_cast = true;
+            }
+        } else if (scan.type == TOKEN_LEFT_BRACKET) {
+            token_free(&scan);
+            scan = lexer_next_token(parser->lexer);
+            if (scan.type == TOKEN_RIGHT_BRACKET) {
+                token_free(&scan);
+                scan = lexer_next_token(parser->lexer);
+                if (scan.type == TOKEN_RIGHT_PAREN) {
+                    is_cast = true;
+                    is_array_cast = true;
+                }
+            }
+        }
+        token_free(&scan);
+        KrtLexerRestoreState(parser->lexer, &saved);
+    }
+
+    if (is_cast) {
+        KrtTokenType cast_type = next.type;
+        parser_advance(parser);
+        parser_advance(parser);
+        if (is_array_cast) {
+            parser_advance(parser);
+            parser_advance(parser);
+        }
+        unsigned pointer_depth = 0;
+        while ((parser->current_token.type == TOKEN_MULTIPLY || parser->current_token.type == TOKEN_POWER)) {
+            pointer_depth += parser->current_token.type == TOKEN_POWER ? 2 : 1;
+            parser_advance(parser);
+        }
+        parser_advance(parser);
+        ASTNode* expr = parser_parse_binary_operation(parser, 11);
+        if (!expr) {
+            token_free(&next);
+            return NULL;
+        }
+        ASTNode* node = KrtParserCreateNode(parser, AST_CAST_EXPRESSION, token.line, token.column);
+        if (!node) {
+            ast_destroy_node(expr);
+            token_free(&next);
+            return NULL;
+        }
+        node->data.cast_expr.target_type = cast_type;
+        node->data.cast_expr.target_is_pointer = is_array_cast || is_pointer_cast;
+        node->declared_type = (KrtSourceType){.token = cast_type, .pointer_depth = pointer_depth};
+        node->data.cast_expr.expression = expr;
+        token_free(&next);
+        return node;
+    }
+    token_free(&next);
+
+    parser_advance(parser);
+    ASTNode* expr = parser_parse_expression(parser);
+    if (!expr) {
+        return NULL;
+    }
+    if (parser->current_token.type == TOKEN_COMMA) {
+        int capacity = 4;
+        int count = 0;
+        ASTNode** elements = (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)capacity * sizeof(ASTNode*));
+        if (!elements) {
+            ast_destroy_node(expr);
+            return NULL;
+        }
+        elements[count++] = expr;
+        while (parser->current_token.type == TOKEN_COMMA) {
+            parser_advance(parser);
+            if (parser->current_token.type == TOKEN_RIGHT_PAREN) {
+                break;
+            }
+            ASTNode* element = parser_parse_expression(parser);
+            if (!element) {
+                return NULL;
+            }
+            if (count >= capacity) {
+                int grown_capacity = capacity * 2;
+                ASTNode** grown =
+                    (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)grown_capacity * sizeof(ASTNode*));
+                if (!grown) {
+                    return NULL;
+                }
+                memcpy(grown, elements, (size_t)count * sizeof(ASTNode*));
+                elements = grown;
+                capacity = grown_capacity;
+            }
+            elements[count++] = element;
+        }
+        if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+            return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                 "expected ')' after tuple");
+        }
+        parser_advance(parser);
+        ASTNode* node = KrtParserCreateNode(parser, AST_TUPLE_EXPRESSION, token.line, token.column);
+        if (!node) {
+            return NULL;
+        }
+        node->data.tuple_expr.elements = elements;
+        node->data.tuple_expr.element_count = count;
+        return node;
+    }
+    if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+        ast_destroy_node(expr);
+        return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                             "expected ')' after expression");
+    }
+    parser_advance(parser);
+    return expr;
+}
+
+static ASTNode* parse_array_literal(Parser* parser, Token token) {
+    KrtTokenType closing = token.type == TOKEN_LEFT_BRACE ? TOKEN_RIGHT_BRACE : TOKEN_RIGHT_BRACKET;
+    parser_advance(parser);
+    ASTNode** elements = NULL;
+    int element_count = 0;
+    int capacity = 8;
+
+    if (parser->current_token.type != closing) {
+        elements = (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, capacity * sizeof(ASTNode*));
+        if (!elements) {
+            return NULL;
+        }
+
+        while (1) {
+            ASTNode* elem = parser_parse_expression(parser);
+            if (!elem) {
+                goto array_cleanup_silent;
+            }
+
+            if (element_count >= capacity) {
+                capacity *= 2;
+                ASTNode** new_elems = (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, capacity * sizeof(ASTNode*));
+                if (!new_elems) {
+                    ast_destroy_node(elem);
+                    goto array_cleanup_silent;
+                }
+                memcpy(new_elems, elements, element_count * sizeof(ASTNode*));
+                elements = new_elems;
+            }
+            elements[element_count++] = elem;
+
+            if (parser->current_token.type == closing) {
+                break;
+            }
+            if (parser->current_token.type != TOKEN_COMMA) {
+                goto array_cleanup;
+            }
+            parser_advance(parser);
+        }
+    }
+
+    if (parser->current_token.type != closing) {
+        goto array_cleanup;
+    }
+    parser_advance(parser);
+
+    ASTNode* node = KrtParserCreateNode(parser, AST_ARRAY_LITERAL, token.line, token.column);
+    if (!node) {
+        goto array_cleanup;
+    }
+    node->data.array_literal.elements = elements;
+    node->data.array_literal.element_count = element_count;
+    return node;
+
+array_cleanup:
+    parser_report_error(parser, parser->current_token.line, parser->current_token.column, "malformed array literal");
+array_cleanup_silent:
+    if (elements) {
+        for (int i = 0; i < element_count; i++) {
+            ast_destroy_node(elements[i]);
+        }
+    }
+    return NULL;
+}
+
+static ASTNode* parse_type_keyword_primary(Parser* parser, Token token) {
+    KrtTokenType type = token.type;
+    parser_advance(parser);
+
+    if (parser->current_token.type == TOKEN_LEFT_PAREN) {
+        parser_advance(parser);
+        ASTNode* expr = parser_parse_expression(parser);
+        if (!expr) {
+            return NULL;
+        }
+        if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+            ast_destroy_node(expr);
+            return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                 "expected ')' after cast expression");
+        }
+        parser_advance(parser);
+
+        ASTNode* node = KrtParserCreateNode(parser, AST_CAST_EXPRESSION, token.line, token.column);
+        if (!node) {
+            ast_destroy_node(expr);
+            return NULL;
+        }
+        node->data.cast_expr.target_type = type;
+        node->declared_type.token = type;
+        node->data.cast_expr.expression = expr;
+        return node;
+    }
+
+    ASTNode* node = KrtParserCreateNode(parser, AST_GENERIC_TYPE, token.line, token.column);
+    if (!node) {
+        return NULL;
+    }
+    node->data.generic_type.type_name = KRT_PARSER_STRDUP(token.value);
+    return node;
+}
+
+static ASTNode* parse_new_expression(Parser* parser, Token token) {
+    parser_advance(parser);
+
+    if (parser->current_token.type == TOKEN_IDENTIFIER) {
+        char* class_name = KrtParseNamedType(parser);
+        if (!class_name) {
+            return NULL;
+        }
+
+        if (parser->current_token.type == TOKEN_LEFT_BRACKET) {
+            parser_advance(parser);
+            ASTNode* size = parser_parse_expression(parser);
+            if (!size) {
+                return NULL;
+            }
+            if (parser->current_token.type != TOKEN_RIGHT_BRACKET) {
+                ast_destroy_node(size);
+                return KrtParserFail(parser, token.line, token.column, "expected ']' after array size");
+            }
+            parser_advance(parser);
+            ASTNode* node = KrtParserCreateNode(parser, AST_NEW_ARRAY_EXPRESSION, token.line, token.column);
+            if (!node) {
+                return NULL;
+            }
+            node->data.new_array_expr.type_token = TOKEN_IDENTIFIER;
+            node->data.new_array_expr.element_type = class_name;
+            node->data.new_array_expr.size = size;
+            return node;
+        }
+
+        ASTNode** args = NULL;
+        int arg_count = 0;
+        int arg_capacity = 8;
+
+        if (parser->current_token.type == TOKEN_LEFT_PAREN) {
+            parser_advance(parser);
+            args = (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, sizeof(ASTNode*) * arg_capacity);
+            if (!args) {
+                return NULL;
+            }
+
+            if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+                while (1) {
+                    ASTNode* arg = parser_parse_expression(parser);
+                    if (!arg) {
+                        return NULL;
+                    }
+                    if (arg_count >= arg_capacity) {
+                        arg_capacity *= 2;
+                        ASTNode** new_args =
+                            (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, sizeof(ASTNode*) * arg_capacity);
+                        if (!new_args) {
+                            return NULL;
+                        }
+                        memcpy(new_args, args, arg_count * sizeof(ASTNode*));
+                        args = new_args;
+                    }
+                    args[arg_count++] = arg;
+                    if (parser->current_token.type == TOKEN_COMMA) {
+                        parser_advance(parser);
+                        continue;
+                    }
+                    break;
+                }
+            }
+            if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+                return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                     "expected ')' after constructor arguments");
+            }
+            parser_advance(parser);
+        }
+
+        ASTNode* node = KrtParserCreateNode(parser, AST_NEW_EXPRESSION, token.line, token.column);
+        if (!node) {
+            return NULL;
+        }
+        node->data.new_expr.class_name = class_name;
+        node->data.new_expr.arguments = args;
+        node->data.new_expr.argument_count = arg_count;
+        node->data.new_expr.argument_names = NULL;
+        node->data.new_expr.type_token = TOKEN_IDENTIFIER;
+        return node;
+    }
+
+    if (parser_is_type_keyword(parser->current_token.type)) {
+        KrtTokenType elem_type = parser->current_token.type;
+        char* elem_name = KRT_PARSER_STRDUP(parser->current_token.value ? parser->current_token.value : "");
+        parser_advance(parser);
+
+        if (parser->current_token.type != TOKEN_LEFT_BRACKET) {
+            return KrtParserFail(parser, token.line, token.column, "expected '[' after array element type");
+        }
+        parser_advance(parser);
+        ASTNode* size = parser_parse_expression(parser);
+        if (!size) {
+            return NULL;
+        }
+        if (parser->current_token.type != TOKEN_RIGHT_BRACKET) {
+            ast_destroy_node(size);
+            return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                 "expected ']' after array size");
+        }
+        parser_advance(parser);
+
+        ASTNode* node = KrtParserCreateNode(parser, AST_NEW_ARRAY_EXPRESSION, token.line, token.column);
+        if (!node) {
+            ast_destroy_node(size);
+            return NULL;
+        }
+        node->data.new_array_expr.type_token = elem_type;
+        node->data.new_array_expr.element_type = elem_name;
+        node->data.new_array_expr.size = size;
+        return node;
+    }
+
+    return KrtParserFail(parser, token.line, token.column, "expected a type after 'new'");
+}
+
 ASTNode* parser_parse_primary(Parser* parser) {
     Token token = parser->current_token;
 
@@ -348,274 +971,14 @@ ASTNode* parser_parse_primary(Parser* parser) {
     case TOKEN_DOT:
     case TOKEN_NUMBER:
         return parse_number_literal(parser, token);
-    case TOKEN_STACKALLOC: {
-        parser_advance(parser);
-        ASTNode* node = KRT_PARSER_CREATE_NODE(AST_STACKALLOC_EXPRESSION, token.line, token.column);
-        if (!KrtParseSourceType(parser, &node->declared_type)) {
-            return NULL;
-        }
-        node->data.stackalloc_expr.type_token = KrtSourceStorage(node->declared_type);
-        if (parser->current_token.type != TOKEN_LEFT_BRACKET) {
-            goto stackalloc_error;
-        }
-        parser_advance(parser);
-        node->data.stackalloc_expr.count_expr = parser_parse_expression(parser);
-        if (!node->data.stackalloc_expr.count_expr) {
-            return NULL;
-        }
-        if (parser->current_token.type != TOKEN_RIGHT_BRACKET) {
-            goto stackalloc_error;
-        }
-        parser_advance(parser);
-        return node;
-    stackalloc_error:
-        parser_report_error(parser, token.line, token.column, "expected stackalloc T[count]");
-        return NULL;
-    }
-    case TOKEN_SIZEOF: {
-        parser_advance(parser);
-        if (parser->current_token.type != TOKEN_LEFT_PAREN) {
-            return KrtParserFail(parser, token.line, token.column, "expected '(' after 'sizeof'");
-        }
-        parser_advance(parser);
-
-        /* sizeof((T1, T2, ...)) -- a tuple type. */
-        if (parser->current_token.type == TOKEN_LEFT_PAREN) {
-            int capacity = 4;
-            int count = 0;
-            KrtSourceType* types = (KrtSourceType*)KrtParserAlloc(parser, (size_t)capacity * sizeof(KrtSourceType));
-            if (!types) {
-                return NULL;
-            }
-            parser_advance(parser); /* the tuple's opening '(' */
-            while (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-                KrtSourceType source = {0};
-                if (!KrtParseSourceType(parser, &source)) {
-                    return NULL;
-                }
-                if (count >= capacity) {
-                    int grown = capacity * 2;
-                    KrtSourceType* grown_types =
-                        (KrtSourceType*)KrtParserAlloc(parser, (size_t)grown * sizeof(KrtSourceType));
-                    if (!grown_types) {
-                        return NULL;
-                    }
-                    memcpy(grown_types, types, (size_t)count * sizeof(KrtSourceType));
-                    types = grown_types;
-                    capacity = grown;
-                }
-                if (!source.token) {
-                    source.token = TOKEN_IDENTIFIER;
-                }
-                types[count++] = source;
-                if (parser->current_token.type == TOKEN_COMMA) {
-                    parser_advance(parser);
-                    continue;
-                }
-                break;
-            }
-            if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-                return KrtParserFail(parser, token.line, token.column, "expected ')' after tuple type");
-            }
-            parser_advance(parser);
-            if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-                return KrtParserFail(parser, token.line, token.column, "expected ')' after 'sizeof'");
-            }
-            parser_advance(parser);
-            ASTNode* tuple = KrtParserCreateNode(parser, AST_TUPLE_TYPE, token.line, token.column);
-            if (tuple) {
-                tuple->data.tuple_type.element_types = types;
-                tuple->data.tuple_type.element_count = count;
-            }
-            return tuple;
-        }
-
-        /* sizeof(delegate R(P, ...)) -- a delegate type. */
-        if (parser->current_token.type == TOKEN_DELEGATE) {
-            parser_advance(parser);
-            KrtTokenType return_type = parser->current_token.type;
-            if (!parser_is_type_keyword(return_type) && return_type != TOKEN_IDENTIFIER && return_type != TOKEN_FN) {
-                return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
-                                     "expected delegate return type");
-            }
-            parser_advance(parser);
-            if (parser->current_token.type != TOKEN_LEFT_PAREN) {
-                return KrtParserFail(parser, token.line, token.column, "expected '(' after delegate return type");
-            }
-            parser_advance(parser);
-            int capacity = 4;
-            int count = 0;
-            KrtTokenType* types = (KrtTokenType*)KrtParserAlloc(parser, (size_t)capacity * sizeof(KrtTokenType));
-            if (!types) {
-                return NULL;
-            }
-            while (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-                KrtSourceType source = {0};
-                if (!KrtParseSourceType(parser, &source)) {
-                    return NULL;
-                }
-                if (count >= capacity) {
-                    int grown = capacity * 2;
-                    KrtTokenType* grown_types =
-                        (KrtTokenType*)KrtParserAlloc(parser, (size_t)grown * sizeof(KrtTokenType));
-                    if (!grown_types) {
-                        return NULL;
-                    }
-                    memcpy(grown_types, types, (size_t)count * sizeof(KrtTokenType));
-                    types = grown_types;
-                    capacity = grown;
-                }
-                types[count++] = source.token ? source.token : TOKEN_IDENTIFIER;
-                if (parser->current_token.type == TOKEN_COMMA) {
-                    parser_advance(parser);
-                    continue;
-                }
-                break;
-            }
-            if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-                return KrtParserFail(parser, token.line, token.column, "expected ')' after delegate parameters");
-            }
-            parser_advance(parser);
-            if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-                return KrtParserFail(parser, token.line, token.column, "expected ')' after 'sizeof'");
-            }
-            parser_advance(parser);
-            ASTNode* delegate = KrtParserCreateNode(parser, AST_DELEGATE_TYPE, token.line, token.column);
-            if (delegate) {
-                delegate->data.delegate_decl.return_type = return_type;
-                delegate->data.delegate_decl.parameter_types = types;
-                delegate->data.delegate_decl.parameter_count = count;
-            }
-            return delegate;
-        }
-
-        /* sizeof(T), sizeof(T*), sizeof(T?) ... */
-        KrtSourceType source = {0};
-        if (!KrtParseSourceType(parser, &source)) {
-            return NULL;
-        }
-        if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-            return KrtParserFail(parser, token.line, token.column, "expected ')' after 'sizeof'");
-        }
-        parser_advance(parser);
-        if (source.pointer_depth > 0) {
-            ASTNode* pointer = KrtParserCreateNode(parser, AST_POINTER_TYPE, token.line, token.column);
-            if (pointer) {
-                pointer->data.pointer_type.base_type = source.token;
-                pointer->data.pointer_type.pointer_level = source.pointer_depth;
-                pointer->declared_type = source;
-            }
-            return pointer;
-        }
-        ASTNode* node = KrtParserCreateNode(parser, AST_SIZEOF_EXPRESSION, token.line, token.column);
-        if (node) {
-            node->data.sizeof_expr.type_token = source.token;
-            node->data.sizeof_expr.type_name = source.type_name;
-            node->data.sizeof_expr.resolved_size = -1;
-            node->declared_type = source;
-        }
-        return node;
-    }
-    case TOKEN_FUNCTION: {
-        parser_advance(parser);
-        if (parser->current_token.type != TOKEN_LEFT_PAREN) {
-            return NULL;
-        }
-        parser_advance(parser);
-
-        char** params = NULL;
-        KrtSourceType* ptypes = NULL;
-        int param_count = 0;
-        int cap = 0;
-        while (parser->current_token.type != TOKEN_RIGHT_PAREN && parser->current_token.type != TOKEN_EOF) {
-            KrtSourceType ptype = {0};
-            if (parser_is_type_keyword(parser->current_token.type)) {
-                if (!KrtParseSourceType(parser, &ptype)) {
-                    return NULL;
-                }
-            } else if (parser->current_token.type == TOKEN_IDENTIFIER) {
-                /* `a` is a bare name; `A a` is a typed parameter, and a leading
-                 * `ref` modifier belongs to the type rather than the name. */
-                bool ref_prefix = parser->current_token.value && strcmp(parser->current_token.value, "ref") == 0;
-                Token peek = lexer_peek_token(parser->lexer);
-                bool typed = peek.type == TOKEN_IDENTIFIER || peek.type == TOKEN_MULTIPLY || peek.type == TOKEN_POWER ||
-                             (ref_prefix && (parser_is_type_keyword(peek.type) || peek.type == TOKEN_FN));
-                token_free(&peek);
-                if (typed && !KrtParseSourceType(parser, &ptype)) {
-                    return NULL;
-                }
-            }
-            if (ptype.token == 0) {
-                ptype.token = TOKEN_INT32; /* an untyped lambda parameter defaults to int32 */
-            }
-            if (parser->current_token.type != TOKEN_IDENTIFIER) {
-                return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
-                                     "expected lambda parameter name");
-            }
-            if (param_count == cap) {
-                int ncap = cap ? cap * 2 : 4;
-                char** np = (char**)KrtParserAlloc(parser, sizeof(char*) * ncap);
-                KrtSourceType* npt = (KrtSourceType*)KrtParserAlloc(parser, sizeof(KrtSourceType) * ncap);
-                if (!np || !npt) {
-                    params = NULL;
-                    break;
-                }
-                for (int k = 0; k < param_count; k++) {
-                    np[k] = params[k];
-                    npt[k] = ptypes[k];
-                }
-                params = np;
-                ptypes = npt;
-                cap = ncap;
-            }
-            /* Copy the name: the lexer's text does not outlive the parse. */
-            params[param_count] = KrtParserStrdup(parser, parser->current_token.value);
-            ptypes[param_count] = ptype;
-            param_count++;
-            parser_advance(parser);
-            if (parser->current_token.type == TOKEN_COMMA) {
-                parser_advance(parser);
-            } else if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-                return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
-                                     "expected ',' or ')' after lambda parameter");
-            }
-        }
-        if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-            return KrtParserFail(parser, token.line, token.column, "expected ')' after lambda parameters");
-        }
-        parser_advance(parser);
-
-        if (parser->current_token.type != TOKEN_LAMBDA) {
-            return KrtParserFail(parser, token.line, token.column, "expected '=>' after lambda parameters");
-        }
-        parser_advance(parser);
-
-        ASTNode* node = KrtParserCreateNode(parser, AST_LAMBDA_EXPRESSION, token.line, token.column);
-        if (!node) {
-            return NULL;
-        }
-        node->data.lambda_expr.parameters = params;
-        node->data.lambda_expr.parameter_types = ptypes;
-        node->data.lambda_expr.parameter_count = param_count;
-        node->data.lambda_expr.expression = parser_parse_expression(parser);
-        node->data.lambda_expr.body = NULL;
-        if (!node->data.lambda_expr.expression) {
-            return NULL;
-        }
-        return node;
-    }
-    case TOKEN_DOLLAR: {
-        Token next = lexer_peek_token(parser->lexer);
-        if (next.type != TOKEN_STRING) {
-            token_free(&next);
-            return KrtParserFail(parser, token.line, token.column, "'$' must be followed by a string literal");
-        }
-        token_free(&next);
-        parser_advance(parser);
-        Token text_token = parser->current_token;
-        parser_advance(parser);
-        return parser_parse_interpolated_string(parser, token.line, token.column, text_token.value);
-    }
+    case TOKEN_STACKALLOC:
+        return parse_stackalloc_expression(parser, token);
+    case TOKEN_SIZEOF:
+        return parse_sizeof_expression(parser, token);
+    case TOKEN_FUNCTION:
+        return parse_lambda_expression(parser, token);
+    case TOKEN_DOLLAR:
+        return parse_interpolated_literal(parser, token);
     case TOKEN_STRING: {
         parser_advance(parser);
         ASTNode* node = KrtParserCreateNode(parser, AST_STRING, token.line, token.column);
@@ -634,7 +997,8 @@ ASTNode* parser_parse_primary(Parser* parser) {
         node->data.char_value = token.value ? token.value[0] : '\0';
         return node;
     }
-    case TOKEN_OBJECT: // Contextual type name, also a valid local or parameter name.
+    /* Contextual type name, also a valid local or parameter name. */
+    case TOKEN_OBJECT:
     case TOKEN_IDENTIFIER: {
         parser_advance(parser);
         ASTNode* node = KrtParserCreateNode(parser, AST_IDENTIFIER, token.line, token.column);
@@ -670,201 +1034,11 @@ ASTNode* parser_parse_primary(Parser* parser) {
         parser_advance(parser);
         return KrtParserCreateNode(parser, AST_THIS, token.line, token.column);
     }
-    case TOKEN_LEFT_PAREN: {
-        Token next = lexer_peek_token(parser->lexer);
-        bool is_cast = false;
-        bool is_array_cast = false;
-        bool is_pointer_cast = false;
-
-        if (parser_is_type_keyword(next.type)) {
-            Token third = lexer_peek_nth_token(parser->lexer, 2);
-            if (third.type == TOKEN_RIGHT_PAREN) {
-                is_cast = true;
-            } else if ((third.type == TOKEN_MULTIPLY || third.type == TOKEN_POWER)) {
-                is_pointer_cast = true;
-                int idx = 3;
-                Token scan = lexer_peek_nth_token(parser->lexer, idx);
-                while ((scan.type == TOKEN_MULTIPLY || scan.type == TOKEN_POWER)) {
-                    token_free(&scan);
-                    idx++;
-                    scan = lexer_peek_nth_token(parser->lexer, idx);
-                }
-                if (scan.type == TOKEN_RIGHT_PAREN) {
-                    is_cast = true;
-                }
-                token_free(&scan);
-            } else if (third.type == TOKEN_LEFT_BRACKET) {
-                Token fourth = lexer_peek_nth_token(parser->lexer, 3);
-                if (fourth.type == TOKEN_RIGHT_BRACKET) {
-                    Token fifth = lexer_peek_nth_token(parser->lexer, 4);
-                    if (fifth.type == TOKEN_RIGHT_PAREN) {
-                        is_cast = true;
-                        is_array_cast = true;
-                    }
-                    token_free(&fifth);
-                }
-                token_free(&fourth);
-            }
-            token_free(&third);
-        }
-
-        if (is_cast) {
-            KrtTokenType cast_type = next.type;
-            parser_advance(parser);
-            parser_advance(parser);
-            if (is_array_cast) {
-                parser_advance(parser);
-                parser_advance(parser);
-            }
-            unsigned pointer_depth = 0;
-            while ((parser->current_token.type == TOKEN_MULTIPLY || parser->current_token.type == TOKEN_POWER)) {
-                pointer_depth += parser->current_token.type == TOKEN_POWER ? 2 : 1;
-                parser_advance(parser);
-            }
-            parser_advance(parser);
-            ASTNode* expr = parser_parse_binary_operation(parser, 11);
-            if (!expr) {
-                token_free(&next);
-                return NULL;
-            }
-            ASTNode* node = KrtParserCreateNode(parser, AST_CAST_EXPRESSION, token.line, token.column);
-            if (!node) {
-                ast_destroy_node(expr);
-                token_free(&next);
-                return NULL;
-            }
-            node->data.cast_expr.target_type = cast_type;
-            node->data.cast_expr.target_is_pointer = is_array_cast || is_pointer_cast;
-            node->declared_type = (KrtSourceType){.token = cast_type, .pointer_depth = pointer_depth};
-            node->data.cast_expr.expression = expr;
-            token_free(&next);
-            return node;
-        }
-        token_free(&next);
-
-        parser_advance(parser);
-        ASTNode* expr = parser_parse_expression(parser);
-        if (!expr) {
-            return NULL;
-        }
-        if (parser->current_token.type == TOKEN_COMMA) {
-            int capacity = 4;
-            int count = 0;
-            ASTNode** elements = (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)capacity * sizeof(ASTNode*));
-            if (!elements) {
-                ast_destroy_node(expr);
-                return NULL;
-            }
-            elements[count++] = expr;
-            while (parser->current_token.type == TOKEN_COMMA) {
-                parser_advance(parser);
-                if (parser->current_token.type == TOKEN_RIGHT_PAREN) {
-                    break;
-                }
-                ASTNode* element = parser_parse_expression(parser);
-                if (!element) {
-                    return NULL;
-                }
-                if (count >= capacity) {
-                    int grown_capacity = capacity * 2;
-                    ASTNode** grown =
-                        (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)grown_capacity * sizeof(ASTNode*));
-                    if (!grown) {
-                        return NULL;
-                    }
-                    memcpy(grown, elements, (size_t)count * sizeof(ASTNode*));
-                    elements = grown;
-                    capacity = grown_capacity;
-                }
-                elements[count++] = element;
-            }
-            if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-                return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
-                                     "expected ')' after tuple");
-            }
-            parser_advance(parser);
-            ASTNode* node = KrtParserCreateNode(parser, AST_TUPLE_EXPRESSION, token.line, token.column);
-            if (!node) {
-                return NULL;
-            }
-            node->data.tuple_expr.elements = elements;
-            node->data.tuple_expr.element_count = count;
-            return node;
-        }
-        if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-            ast_destroy_node(expr);
-            return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
-                                 "expected ')' after expression");
-        }
-        parser_advance(parser);
-        return expr;
-    }
+    case TOKEN_LEFT_PAREN:
+        return parse_parenthesized_or_cast(parser, token);
     case TOKEN_LEFT_BRACKET:
-    case TOKEN_LEFT_BRACE: {
-        KrtTokenType closing = token.type == TOKEN_LEFT_BRACE ? TOKEN_RIGHT_BRACE : TOKEN_RIGHT_BRACKET;
-        parser_advance(parser);
-        ASTNode** elements = NULL;
-        int element_count = 0;
-        int capacity = 8;
-
-        if (parser->current_token.type != closing) {
-            elements = (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, capacity * sizeof(ASTNode*));
-            if (!elements) {
-                return NULL;
-            }
-
-            while (1) {
-                ASTNode* elem = parser_parse_expression(parser);
-                if (!elem) {
-                    goto array_cleanup_silent;
-                }
-
-                if (element_count >= capacity) {
-                    capacity *= 2;
-                    ASTNode** new_elems = (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, capacity * sizeof(ASTNode*));
-                    if (!new_elems) {
-                        ast_destroy_node(elem);
-                        goto array_cleanup_silent;
-                    }
-                    memcpy(new_elems, elements, element_count * sizeof(ASTNode*));
-                    elements = new_elems;
-                }
-                elements[element_count++] = elem;
-
-                if (parser->current_token.type == closing) {
-                    break;
-                }
-                if (parser->current_token.type != TOKEN_COMMA) {
-                    goto array_cleanup;
-                }
-                parser_advance(parser);
-            }
-        }
-
-        if (parser->current_token.type != closing) {
-            goto array_cleanup;
-        }
-        parser_advance(parser);
-
-        ASTNode* node = KrtParserCreateNode(parser, AST_ARRAY_LITERAL, token.line, token.column);
-        if (!node) {
-            goto array_cleanup;
-        }
-        node->data.array_literal.elements = elements;
-        node->data.array_literal.element_count = element_count;
-        return node;
-
-    array_cleanup:
-        parser_report_error(parser, parser->current_token.line, parser->current_token.column,
-                            "malformed array literal");
-    array_cleanup_silent:
-        if (elements) {
-            for (int i = 0; i < element_count; i++) {
-                ast_destroy_node(elements[i]);
-            }
-        }
-        return NULL;
-    }
+    case TOKEN_LEFT_BRACE:
+        return parse_array_literal(parser, token);
 #define KRT_INTEGER_WIDTH(bits)                                                                                        \
     case TOKEN_INT##bits:                                                                                              \
     case TOKEN_UINT##bits:
@@ -875,158 +1049,10 @@ ASTNode* parser_parse_primary(Parser* parser) {
     case TOKEN_TYPE_STRING:
     case TOKEN_CHAR:
     case TOKEN_BOOL:
-    case TOKEN_VOID: {
-        KrtTokenType type = token.type;
-        parser_advance(parser);
-
-        if (parser->current_token.type == TOKEN_LEFT_PAREN) {
-            parser_advance(parser);
-            ASTNode* expr = parser_parse_expression(parser);
-            if (!expr) {
-                return NULL;
-            }
-            if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-                ast_destroy_node(expr);
-                return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
-                                     "expected ')' after cast expression");
-            }
-            parser_advance(parser);
-
-            ASTNode* node = KrtParserCreateNode(parser, AST_CAST_EXPRESSION, token.line, token.column);
-            if (!node) {
-                ast_destroy_node(expr);
-                return NULL;
-            }
-            node->data.cast_expr.target_type = type;
-            node->declared_type.token = type;
-            node->data.cast_expr.expression = expr;
-            return node;
-        }
-
-        ASTNode* node = KrtParserCreateNode(parser, AST_GENERIC_TYPE, token.line, token.column);
-        if (!node) {
-            return NULL;
-        }
-        node->data.generic_type.type_name = KRT_PARSER_STRDUP(token.value);
-        return node;
-    }
-    case TOKEN_NEW: {
-        parser_advance(parser);
-
-        if (parser->current_token.type == TOKEN_IDENTIFIER) {
-            char* class_name = KrtParseNamedType(parser);
-            if (!class_name) {
-                return NULL;
-            }
-
-            if (parser->current_token.type == TOKEN_LEFT_BRACKET) {
-                parser_advance(parser);
-                ASTNode* size = parser_parse_expression(parser);
-                if (!size) {
-                    return NULL;
-                }
-                if (parser->current_token.type != TOKEN_RIGHT_BRACKET) {
-                    ast_destroy_node(size);
-                    return KrtParserFail(parser, token.line, token.column, "expected ']' after array size");
-                }
-                parser_advance(parser);
-                ASTNode* node = KrtParserCreateNode(parser, AST_NEW_ARRAY_EXPRESSION, token.line, token.column);
-                if (!node) {
-                    return NULL;
-                }
-                node->data.new_array_expr.type_token = TOKEN_IDENTIFIER;
-                node->data.new_array_expr.element_type = class_name;
-                node->data.new_array_expr.size = size;
-                return node;
-            }
-
-            ASTNode** args = NULL;
-            int arg_count = 0;
-            int arg_capacity = 8;
-
-            if (parser->current_token.type == TOKEN_LEFT_PAREN) {
-                parser_advance(parser);
-                args = (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, sizeof(ASTNode*) * arg_capacity);
-                if (!args) {
-                    return NULL;
-                }
-
-                if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-                    while (1) {
-                        ASTNode* arg = parser_parse_expression(parser);
-                        if (!arg) {
-                            return NULL;
-                        }
-                        if (arg_count >= arg_capacity) {
-                            arg_capacity *= 2;
-                            ASTNode** new_args =
-                                (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, sizeof(ASTNode*) * arg_capacity);
-                            if (!new_args) {
-                                return NULL;
-                            }
-                            memcpy(new_args, args, arg_count * sizeof(ASTNode*));
-                            args = new_args;
-                        }
-                        args[arg_count++] = arg;
-                        if (parser->current_token.type == TOKEN_COMMA) {
-                            parser_advance(parser);
-                            continue;
-                        }
-                        break;
-                    }
-                }
-                if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
-                    return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
-                                         "expected ')' after constructor arguments");
-                }
-                parser_advance(parser);
-            }
-
-            ASTNode* node = KrtParserCreateNode(parser, AST_NEW_EXPRESSION, token.line, token.column);
-            if (!node) {
-                return NULL;
-            }
-            node->data.new_expr.class_name = class_name;
-            node->data.new_expr.arguments = args;
-            node->data.new_expr.argument_count = arg_count;
-            node->data.new_expr.argument_names = NULL;
-            node->data.new_expr.type_token = TOKEN_IDENTIFIER;
-            return node;
-        }
-
-        if (parser_is_type_keyword(parser->current_token.type)) {
-            KrtTokenType elem_type = parser->current_token.type;
-            char* elem_name = KRT_PARSER_STRDUP(parser->current_token.value ? parser->current_token.value : "");
-            parser_advance(parser);
-
-            if (parser->current_token.type != TOKEN_LEFT_BRACKET) {
-                return KrtParserFail(parser, token.line, token.column, "expected '[' after array element type");
-            }
-            parser_advance(parser);
-            ASTNode* size = parser_parse_expression(parser);
-            if (!size) {
-                return NULL;
-            }
-            if (parser->current_token.type != TOKEN_RIGHT_BRACKET) {
-                ast_destroy_node(size);
-                return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
-                                     "expected ']' after array size");
-            }
-            parser_advance(parser);
-
-            ASTNode* node = KrtParserCreateNode(parser, AST_NEW_ARRAY_EXPRESSION, token.line, token.column);
-            if (!node) {
-                ast_destroy_node(size);
-                return NULL;
-            }
-            node->data.new_array_expr.type_token = elem_type;
-            node->data.new_array_expr.element_type = elem_name;
-            node->data.new_array_expr.size = size;
-            return node;
-        }
-
-        return KrtParserFail(parser, token.line, token.column, "expected a type after 'new'");
-    }
+    case TOKEN_VOID:
+        return parse_type_keyword_primary(parser, token);
+    case TOKEN_NEW:
+        return parse_new_expression(parser, token);
     default:
         return KrtParserFail(parser, token.line, token.column, "expected an expression");
     }

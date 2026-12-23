@@ -92,8 +92,7 @@ ASTNode* parser_parse_class_declaration(Parser* parser) {
     node->data.class_decl.base_class = base_class;
     node->data.class_decl.template_params = template_params;
     node->data.class_decl.template_param_count = template_param_count;
-    node->data.class_decl.declaration_kind =
-        class_type == TOKEN_STRUCT ? 1 : (class_type == TOKEN_INTERFACE ? 2 : 0);
+    node->data.class_decl.declaration_kind = class_type == TOKEN_STRUCT ? 1 : (class_type == TOKEN_INTERFACE ? 2 : 0);
     return node;
 }
 

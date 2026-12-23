@@ -5,10 +5,6 @@
 #include <stdlib.h>
 #include "../../../Core/Memory/Arena.h"
 
-#ifdef _WIN32
-
-#endif
-
 typedef enum {
     TOKEN_EOF,
     TOKEN_IDENTIFIER,
@@ -200,34 +196,108 @@ typedef enum {
     TOKEN_UNKNOWN
 } KrtTokenType;
 
+/** @brief One token produced by the lexer. */
 typedef struct {
+    /** Token kind. */
     KrtTokenType type;
+    /** Text owned by the lexer arena; valid until lexer_destroy. */
     char* value;
+    /** 1-based line where the token starts. */
     int line;
+    /** 1-based column where the token starts. */
     int column;
 } Token;
 
+/** @brief Lexer state for one source buffer. */
 typedef struct {
+    /** Source text being scanned; points at source_owned when copied. */
     const char* source;
+    /** Heap copy of the source text, or NULL when the caller's buffer is used. */
     char* source_owned;
+    /** Current byte offset into source. */
     int position;
+    /** 1-based current line. */
     int line;
+    /** 1-based current column. */
     int column;
+    /** Arena owning token text; released by lexer_destroy. */
     KrtArena* arena;
+    /** Number of lexical errors reported so far. */
     int error_count;
+    /** Line of the most recent lexical error. */
     int error_line;
+    /** Message of the most recent lexical error. */
     char error_message[256];
 } Lexer;
 
+/** @brief Snapshot of a lexer's scan and error state for lookahead rewind. */
+typedef struct {
+    /** Saved byte offset into source. */
+    int position;
+    /** Saved 1-based line. */
+    int line;
+    /** Saved 1-based column. */
+    int column;
+    /** Saved lexical error count. */
+    int error_count;
+    /** Saved line of the most recent lexical error. */
+    int error_line;
+    /** Saved message of the most recent lexical error. */
+    char error_message[256];
+} KrtLexerState;
+
+/**
+ * @brief Create a lexer over a NUL-terminated source buffer.
+ * @param source Source text; copied into the lexer when non-NULL.
+ * @return New lexer, or NULL when source is NULL or allocation fails.
+ */
 Lexer* lexer_create(const char* source);
+
+/**
+ * @brief Destroy a lexer, its arena (including all Token.value strings) and source copy.
+ * @param lexer Lexer to destroy; NULL is ignored.
+ */
 void lexer_destroy(Lexer* lexer);
+
 /** @brief Rewind to the start of the source and clear error state; the arena is kept until lexer_destroy. */
 void lexer_reset(Lexer* lexer);
+
+/**
+ * @brief Scan and consume the next token.
+ * @param lexer Lexer to advance.
+ * @return Next token; TOKEN_EOF at end of input. Token.value is arena-owned.
+ */
 Token lexer_next_token(Lexer* lexer);
+
+/**
+ * @brief Peek the next token without consuming it or changing error state.
+ * @param lexer Lexer to inspect.
+ * @return Next token; TOKEN_EOF at end of input. Token.value is arena-owned.
+ */
 Token lexer_peek_token(Lexer* lexer);
+
 /** @brief Peek the nth token ahead (1-based); n < 1 yields TOKEN_EOF at the current position. */
 Token lexer_peek_nth_token(Lexer* lexer, int n);
+
+/**
+ * @brief Release a token; token text is arena-owned, so this is a no-op hook.
+ * @param token Token to release; NULL is ignored.
+ */
 void token_free(Token* token);
+
+/**
+ * @brief Capture the lexer's scan position and error state.
+ * @param lexer Lexer to snapshot; NULL is ignored.
+ * @param state Destination snapshot; NULL is ignored.
+ */
+void KrtLexerSaveState(const Lexer* lexer, KrtLexerState* state);
+
+/**
+ * @brief Restore a snapshot captured by KrtLexerSaveState.
+ * @param lexer Lexer to rewind; NULL is ignored.
+ * @param state Snapshot to apply; NULL is ignored.
+ */
+void KrtLexerRestoreState(Lexer* lexer, const KrtLexerState* state);
 /** @brief Return the even integer width, or zero for a non-integer token. */
 int KrtTokenIntegerBits(KrtTokenType type);
 /** @brief Return whether the token represents an unsigned integer type. */
@@ -243,6 +313,11 @@ bool KrtTokenIsCompoundAssignment(KrtTokenType type);
 /** @brief Return whether the token is a bitwise or shift compound assignment. */
 bool KrtTokenIsBitwiseAssignment(KrtTokenType type);
 
+/**
+ * @brief Return the diagnostic name of a token kind.
+ * @param type Token kind to name.
+ * @return Static uppercase name such as "IDENTIFIER"; "UNKNOWN" for unrecognized values.
+ */
 const char* token_type_to_string(KrtTokenType type);
 
 #endif

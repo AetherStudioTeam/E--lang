@@ -12,17 +12,6 @@ void parser_advance(Parser* parser) {
     if (!parser) {
         return;
     }
-    int i = parser->hist_len < 8 ? parser->hist_len : 7;
-    if (parser->hist_len < 8) {
-        parser->hist_len++;
-    } else {
-        for (int k = 0; k < 7; k++) {
-            parser->hist_type[k] = parser->hist_type[k + 1];
-            parser->hist_line[k] = parser->hist_line[k + 1];
-        }
-    }
-    parser->hist_type[i] = (int)parser->current_token.type;
-    parser->hist_line[i] = parser->current_token.line;
     token_free(&parser->current_token);
     parser->current_token = lexer_next_token(parser->lexer);
 }
@@ -37,16 +26,29 @@ void parser_add_declared_function(Parser* parser, const char* func_name) {
         }
     }
     if (parser->declared_function_count >= parser->declared_function_capacity) {
+        if (parser->declared_function_capacity > INT_MAX / 2) {
+            parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                                "declared function table exceeds supported size");
+            return;
+        }
         int new_capacity = parser->declared_function_capacity == 0 ? KRT_PARSER_FUNCTION_CAPACITY_INIT
                                                                    : parser->declared_function_capacity * 2;
-        char** new_functions = (char**)KRT_REALLOC(parser->declared_functions, new_capacity * sizeof(char*));
+        char** new_functions = (char**)KRT_REALLOC(parser->declared_functions, (size_t)new_capacity * sizeof(char*));
         if (!new_functions) {
+            parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                                "out of memory while recording declared function '%s'", func_name);
             return;
         }
         parser->declared_functions = new_functions;
         parser->declared_function_capacity = new_capacity;
     }
-    parser->declared_functions[parser->declared_function_count++] = KRT_STRDUP(func_name);
+    char* copy = KRT_STRDUP(func_name);
+    if (!copy) {
+        parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                            "out of memory while recording declared function '%s'", func_name);
+        return;
+    }
+    parser->declared_functions[parser->declared_function_count++] = copy;
 }
 
 void parser_report_error(Parser* parser, int line, int col, const char* format, ...) {
@@ -89,7 +91,6 @@ Parser* parser_create_with_arena(Lexer* lexer, size_t arena_size) {
     parser->error_count = 0;
     parser->expression_depth = 0;
     parser->source_name = NULL;
-    parser->hist_len = 0;
 
     if (arena_size == 0) {
         arena_size = KRT_PARSER_DEFAULT_ARENA_SIZE;
