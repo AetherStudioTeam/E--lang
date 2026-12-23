@@ -6,9 +6,22 @@ public static class Console
     public const int32 STDERR = 2;
     public const int32 STDIN = 0;
 
-    private static int32 WriteRaw(int32 fd, int64 data, int32 length)
+    private static int64 WriteRaw(int32 fd, int64 data, int64 length)
     {
-        return (int32)Runtime.Sys.syscall(1, (int64)fd, data, (int64)length, 0, 0, 0);
+        int64 offset = 0;
+        while (offset < length)
+        {
+            int64 result = Runtime.Sys.syscall(1, (int64)fd, data + offset, length - offset, 0, 0, 0);
+            if (result != -4)
+            {
+                if (result <= 0)
+                {
+                    return result;
+                }
+                offset = offset + result;
+            }
+        }
+        return offset;
     }
 
     public static void Write(string value)
@@ -19,7 +32,7 @@ public static class Console
         }
         int64 len = Runtime.Sys.InternalStringLength(value);
         int64 ptr = Runtime.Sys.InternalStringPtr(value);
-        WriteRaw(STDOUT, ptr, (int32)len);
+        WriteRaw(STDOUT, ptr, len);
     }
 
     public static void WriteLine(string value)

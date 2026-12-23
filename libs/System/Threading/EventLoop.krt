@@ -8,7 +8,7 @@ class EventLoopEntry {public Work task;public EventLoopEntry next;}
 public class EventLoop {
     private EventLoopEntry head;private EventLoopEntry tail;private int32 pending;
     public void Schedule(Work task){
-        if(task==null){throw (int32)-22;}EventLoopEntry entry=new EventLoopEntry();entry.task=task;
+        if(task==null){throw (int64)-22;}EventLoopEntry entry=new EventLoopEntry();entry.task=task;
         if(tail==null){head=entry;}else{tail.next=entry;}tail=entry;pending++;
     }
     public int32 Count(){return pending;}
@@ -23,11 +23,11 @@ public class EventLoop {
         return pending;
     }
     public void WaitUntil(Work task,int32 idle_timeout){
-        if(task==null||idle_timeout<0){throw (int32)-22;}
+        if(task==null||idle_timeout<0){throw (int64)-22;}
         while(!task.IsCompleted()){Tick();if(!task.IsCompleted()){AsyncSocket.WaitReady(idle_timeout);}}
     }
     public void Run(int32 idle_timeout){
-        if(idle_timeout<0){throw (int32)-22;}while(Tick()>0){AsyncSocket.WaitReady(idle_timeout);}
+        if(idle_timeout<0){throw (int64)-22;}while(Tick()>0){AsyncSocket.WaitReady(idle_timeout);}
     }
     /** Detach borrowed futures without running user cleanup implicitly. */
     public void Dispose(){while(head!=null){EventLoopEntry next=head.next;delete head;head=next;}tail=null;pending=0;}

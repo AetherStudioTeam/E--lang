@@ -3,6 +3,28 @@ from Test.SelfHost.test_native_optimizer import NativeCompilerFixture
 
 
 class AsyncIoTests(NativeCompilerFixture):
+    def test_argument_validation_throws_int64_and_completed_dispose_returns_new_task(self):
+        self.execute('''using System.Threading.Tasks;using System.Threading.EventLoop;using System.Threading.AsyncSocket;
+int32 main(){
+try{AsyncSocket.WaitReady(-1);return 1;}catch(int64 error){if(error!=-22){return 2;}}
+EventLoop loop=new EventLoop();
+Work missingWork=null;
+try{loop.Schedule(missingWork);return 3;}catch(int64 error){if(error!=-22){return 4;}}
+try{loop.WaitUntil(missingWork,0);return 5;}catch(int64 error){if(error!=-22){return 6;}}
+try{loop.Run(-1);return 7;}catch(int64 error){if(error!=-22){return 8;}}
+Task<int32> missingGeneric=null;
+try{Run<int32>(missingGeneric);return 9;}catch(int64 error){if(error!=-22){return 10;}}
+Task missingTask=null;
+try{Run(missingTask);return 11;}catch(int64 error){if(error!=-22){return 12;}}
+CompletedTask completed=new CompletedTask();
+Task cleanup=completed.DisposeAsync();
+if(cleanup==null){return 13;}
+if(cleanup==completed){return 14;}
+if(!cleanup.IsCompleted()){return 15;}
+cleanup.GetResult();cleanup.Dispose();delete cleanup;delete completed;
+loop.Dispose();delete loop;return 0;}
+''')
+
     def test_event_loop_preserves_reentrant_schedule_and_fair_tick(self):
         self.execute('''using System.Threading.Tasks;using System.Threading.EventLoop;
 class Audit{public int32 value;}

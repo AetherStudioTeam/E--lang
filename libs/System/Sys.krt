@@ -91,22 +91,24 @@ public static class Sys {
     }
 
 private static int64 MiniOSPackArguments(int64 vector) {
-    if (vector == 0) { return 0; }
     int64 block = syscall(49,0,66568,3,9,-1,0);
     if (block < 0) { return 0; }
     unsafe(using krt.mem;) {
         byte* data = (byte*)block; int64 zero = 0;
         while (zero < 66568) { data[zero] = 0; zero = zero + 1; }
         uint32* header = (uint32*)block; header[0] = 0x41524731;
-        uint16* offsets = (uint16*)(block + 8); int64* values = (int64*)vector;
+        uint16* offsets = (uint16*)(block + 8);
         int32 count = 0; int64 position = 0;
-        while (values[count] != 0) {
-            if (count >= 512) { syscall(50,block,66568,0,0,0,0); return 0; }
-            int64 length = InternalStringLength((string)values[count]);
-            if (length >= 65536 - position) { syscall(50,block,66568,0,0,0,0); return 0; }
-            offsets[count] = (uint16)position; byte* source = (byte*)values[count]; int64 index = 0;
-            while (index < length) { data[1032 + position] = source[index]; position = position + 1; index = index + 1; }
-            data[1032 + position] = 0; position = position + 1; count = count + 1;
+        if (vector != 0) {
+            int64* values = (int64*)vector;
+            while (values[count] != 0) {
+                if (count >= 512) { syscall(50,block,66568,0,0,0,0); return 0; }
+                int64 length = InternalStringLength((string)values[count]);
+                if (length >= 65536 - position) { syscall(50,block,66568,0,0,0,0); return 0; }
+                offsets[count] = (uint16)position; byte* source = (byte*)values[count]; int64 index = 0;
+                while (index < length) { data[1032 + position] = source[index]; position = position + 1; index = index + 1; }
+                data[1032 + position] = 0; position = position + 1; count = count + 1;
+            }
         }
         header[1] = (uint32)count;
     }

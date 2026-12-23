@@ -60,6 +60,7 @@ public static class StringBuilder
     public static int32 AppendInt32(int64 buffer, int32 bufferSize, int32 currentLength, int32 value)
     {
         string s = Sys.InternalInt32ToString(value);
+        if (s == null) return -1;
         return AppendString(buffer, bufferSize, currentLength, s);
     }
 

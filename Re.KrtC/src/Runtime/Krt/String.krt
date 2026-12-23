@@ -26,19 +26,21 @@ public static class StringOps
         if (a == null) a = "";
         if (b == null) b = "";
 
-        int32 lenA = Length(a);
-        int32 lenB = Length(b);
-        int32 totalLen = lenA + lenB;
+        int64 lenA = Sys.InternalStringLength(a);
+        int64 lenB = Sys.InternalStringLength(b);
+        int64 totalLen = lenA + lenB;
+        if (totalLen > 2147483647) return null;
 
         // 分配新缓冲区 (+1 for null terminator)
-        int64 buf = (int64)Memory.Allocate((int64)(totalLen + 1));
+        int64 buf = (int64)Memory.Allocate(totalLen + 1);
+        if (buf <= 0) return null;
 
-        Memory.Copy((void*)buf, (void*)Sys.InternalStringPtr(a), lenA);
+        Memory.Copy((void*)buf, (void*)Sys.InternalStringPtr(a), (int32)lenA);
 
-        Memory.Copy((void*)(buf + (int64)lenA), (void*)Sys.InternalStringPtr(b), lenB);
+        Memory.Copy((void*)(buf + lenA), (void*)Sys.InternalStringPtr(b), (int32)lenB);
 
         char[] arr = (char[])buf;
-        arr[totalLen] = '\0';
+        arr[(int32)totalLen] = '\0';
 
         return (string)buf;
     }
@@ -46,7 +48,7 @@ public static class StringOps
     // 多字符串拼接
     public static string ConcatMultiple(string[] parts)
     {
-        int32 totalLen = 0;
+        int64 totalLen = 0;
         if (parts != null)
         {
             int32 i = 0;
@@ -54,16 +56,17 @@ public static class StringOps
             {
                 if (parts[i] != null)
                 {
-                    totalLen = totalLen + Length(parts[i]);
+                    totalLen = totalLen + Sys.InternalStringLength(parts[i]);
+                    if (totalLen > 2147483647) return null;
                 }
                 i = i + 1;
             }
         }
 
-        int64 buf = (int64)Memory.Allocate((int64)totalLen + 1);
+        int64 buf = (int64)Memory.Allocate(totalLen + 1);
         if (buf <= 0) return null;
 
-        int32 offset = 0;
+        int64 offset = 0;
         if (parts != null)
         {
             int32 i = 0;
@@ -71,8 +74,8 @@ public static class StringOps
             {
                 if (parts[i] != null)
                 {
-                    int32 len = Length(parts[i]);
-                    Memory.Copy((void*)(buf + (int64)offset), (void*)Sys.InternalStringPtr(parts[i]), len);
+                    int64 len = Sys.InternalStringLength(parts[i]);
+                    Memory.Copy((void*)(buf + offset), (void*)Sys.InternalStringPtr(parts[i]), (int32)len);
                     offset = offset + len;
                 }
                 i = i + 1;
@@ -80,7 +83,7 @@ public static class StringOps
         }
 
         char[] arr = (char[])buf;
-        arr[totalLen] = '\0';
+        arr[(int32)totalLen] = '\0';
 
         return (string)buf;
     }
