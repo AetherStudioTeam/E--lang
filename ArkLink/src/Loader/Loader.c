@@ -1,5 +1,6 @@
 #include "ArkLink/HostFiles.h"
 #include "ArkLink/Loader.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,6 +79,9 @@ ArkLinkSection* ark_link_unit_add_section(ArkLinkUnit* unit, const ArkSectionDes
         return NULL;
     }
 
+    if (unit->section_count >= SIZE_MAX / sizeof(ArkLinkSection)) {
+        return NULL;
+    }
     ArkLinkSection* new_sections =
         (ArkLinkSection*)realloc(unit->sections, (unit->section_count + 1) * sizeof(ArkLinkSection));
     if (!new_sections) {
@@ -103,6 +107,9 @@ int ark_link_unit_add_symbol(ArkLinkUnit* unit, const ArkSymbolDesc* desc) {
         return 0;
     }
 
+    if (unit->symbol_count >= SIZE_MAX / sizeof(ArkSymbolDesc)) {
+        return 0;
+    }
     ArkSymbolDesc* new_symbols =
         (ArkSymbolDesc*)realloc(unit->symbols, (unit->symbol_count + 1) * sizeof(ArkSymbolDesc));
     if (!new_symbols) {
@@ -152,7 +159,13 @@ int ark_link_section_add_reloc(ArkLinkSection* section, const ArkRelocationDesc*
     }
 
     if (section->reloc_count >= section->reloc_capacity) {
+        if (section->reloc_capacity > SIZE_MAX / 2) {
+            return 0;
+        }
         size_t new_capacity = section->reloc_capacity ? section->reloc_capacity * 2 : 8;
+        if (new_capacity > SIZE_MAX / sizeof(ArkRelocationDesc)) {
+            return 0;
+        }
         ArkRelocationDesc* new_relocs =
             (ArkRelocationDesc*)realloc(section->relocs, new_capacity * sizeof(ArkRelocationDesc));
         if (!new_relocs) {
@@ -172,6 +185,9 @@ int ark_link_unit_add_reloc(ArkLinkUnit* unit, const ArkRelocationDesc* desc) {
         return 0;
     }
 
+    if (unit->relocations.count >= SIZE_MAX / sizeof(ArkRelocationDesc)) {
+        return 0;
+    }
     ArkRelocationDesc* new_relocs = (ArkRelocationDesc*)realloc(
         unit->relocations.relocs, (unit->relocations.count + 1) * sizeof(ArkRelocationDesc));
     if (!new_relocs) {
@@ -192,6 +208,7 @@ ArkLinkResult ark_loader_load_unit(ArkLinkContext* ctx, const char* path, const 
         }
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
+    *out_unit = NULL;
 
     (void)ctx;
     (void)opts;

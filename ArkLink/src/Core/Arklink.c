@@ -65,19 +65,38 @@ void arklink_session_destroy(ArkLinkSession* session) {
 
 ArkLinkResult arklink_session_add_import(ArkLinkSession* session, const char* module, const char* symbol,
                                         int is_function) {
-    if (!session || !module || !module[0] || !symbol || !symbol[0]) return ARK_LINK_ERR_INVALID_ARGUMENT;
+    if (!session || !module || !module[0] || !symbol || !symbol[0]) {
+        if (session) session_record_error(session, "Invalid import module or symbol");
+        return ARK_LINK_ERR_INVALID_ARGUMENT;
+    }
     for (size_t i = 0; i < session->import_count; ++i) {
         ArkSessionImport* existing = &session->imports[i];
         if (strcmp(existing->symbol, symbol) != 0) continue;
-        return strcmp(existing->module, module) == 0 && existing->is_function == !!is_function
-                   ? ARK_LINK_OK : ARK_LINK_ERR_INVALID_ARGUMENT;
+        if (strcmp(existing->module, module) == 0 && existing->is_function == !!is_function) {
+            return ARK_LINK_OK;
+        }
+        session_record_error(session, "Conflicting import for symbol %s", symbol);
+        return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
-    if (session->import_count >= SIZE_MAX / sizeof(ArkSessionImport)) return ARK_LINK_ERR_MEMORY;
+    if (session->import_count >= SIZE_MAX / sizeof(ArkSessionImport)) {
+        session_record_error(session, "Too many imports");
+        return ARK_LINK_ERR_MEMORY;
+    }
     char* owned_module = strdup(module);
     char* owned_symbol = strdup(symbol);
-    if (!owned_module || !owned_symbol) { free(owned_module); free(owned_symbol); return ARK_LINK_ERR_MEMORY; }
+    if (!owned_module || !owned_symbol) {
+        free(owned_module);
+        free(owned_symbol);
+        session_record_error(session, "Failed to allocate import name");
+        return ARK_LINK_ERR_MEMORY;
+    }
     ArkSessionImport* entries = realloc(session->imports, (session->import_count + 1) * sizeof(*entries));
-    if (!entries) { free(owned_module); free(owned_symbol); return ARK_LINK_ERR_MEMORY; }
+    if (!entries) {
+        free(owned_module);
+        free(owned_symbol);
+        session_record_error(session, "Failed to allocate import table");
+        return ARK_LINK_ERR_MEMORY;
+    }
     session->imports = entries;
     entries[session->import_count++] = (ArkSessionImport){owned_module, owned_symbol, !!is_function};
     return ARK_LINK_OK;
@@ -93,11 +112,13 @@ ArkLinkResult arklink_session_set_target(ArkLinkSession* session, ArkLinkTarget 
 
 ArkLinkResult arklink_session_set_output(ArkLinkSession* session, const char* output_path) {
     if (!session || !output_path) {
+        if (session) session_record_error(session, "Invalid output path");
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
 
     char* new_path = strdup(output_path);
     if (!new_path) {
+        session_record_error(session, "Failed to allocate output path");
         return ARK_LINK_ERR_MEMORY;
     }
 
@@ -111,6 +132,7 @@ ArkLinkResult arklink_session_set_output_kind(ArkLinkSession* session, ArkLinkOu
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
     if (kind < ARK_LINK_OUTPUT_EXECUTABLE || kind > ARK_LINK_OUTPUT_STATIC_LIBRARY) {
+        session_record_error(session, "Invalid output kind: %d", (int)kind);
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
     session->output_kind = kind;
@@ -119,11 +141,13 @@ ArkLinkResult arklink_session_set_output_kind(ArkLinkSession* session, ArkLinkOu
 
 ArkLinkResult arklink_session_set_entry_point(ArkLinkSession* session, const char* entry_point) {
     if (!session || !entry_point) {
+        if (session) session_record_error(session, "Invalid entry point");
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
 
     char* new_entry = strdup(entry_point);
     if (!new_entry) {
+        session_record_error(session, "Failed to allocate entry point");
         return ARK_LINK_ERR_MEMORY;
     }
 
@@ -137,6 +161,7 @@ ArkLinkResult arklink_session_set_subsystem(ArkLinkSession* session, ArkSubsyste
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
     if (subsystem < ARK_SUBSYSTEM_CONSOLE || subsystem > ARK_SUBSYSTEM_WINDOWS) {
+        session_record_error(session, "Invalid subsystem: %d", (int)subsystem);
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
     session->subsystem = subsystem;
@@ -156,6 +181,7 @@ ArkLinkResult arklink_session_set_stack_size(ArkLinkSession* session, uint64_t s
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
     if (stack_size == 0) {
+        session_record_error(session, "Invalid stack size");
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
     session->stack_size = stack_size;
@@ -164,17 +190,24 @@ ArkLinkResult arklink_session_set_stack_size(ArkLinkSession* session, uint64_t s
 
 ArkLinkResult arklink_session_add_input(ArkLinkSession* session, const char* path) {
     if (!session || !path) {
+        if (session) session_record_error(session, "Invalid input path");
         return ARK_LINK_ERR_INVALID_ARGUMENT;
+    }
+    if (session->input_count >= SIZE_MAX / sizeof(char*)) {
+        session_record_error(session, "Too many input files");
+        return ARK_LINK_ERR_MEMORY;
     }
 
     char** new_inputs = (char**)realloc(session->inputs, (session->input_count + 1) * sizeof(char*));
     if (!new_inputs) {
+        session_record_error(session, "Failed to allocate input list");
         return ARK_LINK_ERR_MEMORY;
     }
 
     session->inputs = new_inputs;
     session->inputs[session->input_count] = strdup(path);
     if (!session->inputs[session->input_count]) {
+        session_record_error(session, "Failed to allocate input path");
         return ARK_LINK_ERR_MEMORY;
     }
 

@@ -105,6 +105,7 @@ ArkLinkResult ark_link_load_kro(const char* path, ArkLinkUnit** unit) {
     if (!path || !unit) {
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
+    *unit = NULL;
 
     FILE* file = ark_file_open_utf8(path, "rb");
     if (!file) {
@@ -114,6 +115,14 @@ ArkLinkResult ark_link_load_kro(const char* path, ArkLinkUnit** unit) {
     KroHeader header;
     size_t header_size = kro_read_header(file, &header);
     if (!header_size) {
+        fclose(file);
+        return ARK_LINK_ERR_FORMAT;
+    }
+    if (header.bss_align != 0 && (header.bss_align & (header.bss_align - 1)) != 0) {
+        fclose(file);
+        return ARK_LINK_ERR_FORMAT;
+    }
+    if (header.sym_count == 0 && header.total_reloc_count > 0) {
         fclose(file);
         return ARK_LINK_ERR_FORMAT;
     }
@@ -272,20 +281,36 @@ ArkLinkResult ark_link_load_kro(const char* path, ArkLinkUnit** unit) {
 
         fseek(file, 0, SEEK_END);
         long file_size = ftell(file);
+        if (file_size < 0 || (uint64_t)file_size < (uint64_t)strtab_offset) {
+            free(kro_syms);
+            ark_link_unit_destroy(new_unit);
+            fclose(file);
+            return ARK_LINK_ERR_FORMAT;
+        }
         long string_table_size = file_size - (long)strtab_offset;
+        if ((uint64_t)string_table_size != (uint64_t)header.strtab_size) {
+            free(kro_syms);
+            ark_link_unit_destroy(new_unit);
+            fclose(file);
+            return ARK_LINK_ERR_FORMAT;
+        }
 
         char* string_table = NULL;
-        if (string_table_size > 0 && header.strtab_size > 0) {
+        if (string_table_size > 0) {
             string_table = (char*)malloc((size_t)string_table_size);
-            if (string_table) {
-                fseek(file, (long)strtab_offset, SEEK_SET);
-                if (fread(string_table, 1, (size_t)string_table_size, file) != (size_t)string_table_size) {
-                    free(string_table);
-                    free(kro_syms);
-                    ark_link_unit_destroy(new_unit);
-                    fclose(file);
-                    return ARK_LINK_ERR_IO;
-                }
+            if (!string_table) {
+                free(kro_syms);
+                ark_link_unit_destroy(new_unit);
+                fclose(file);
+                return ARK_LINK_ERR_MEMORY;
+            }
+            fseek(file, (long)strtab_offset, SEEK_SET);
+            if (fread(string_table, 1, (size_t)string_table_size, file) != (size_t)string_table_size) {
+                free(string_table);
+                free(kro_syms);
+                ark_link_unit_destroy(new_unit);
+                fclose(file);
+                return ARK_LINK_ERR_IO;
             }
         }
 
@@ -396,7 +421,9 @@ ArkLinkResult ark_link_load_kro(const char* path, ArkLinkUnit** unit) {
 
             uint32_t actual_sec_idx = kro_to_actual[reloc_sections[r].kro_sec_idx];
             if (actual_sec_idx == 0 || actual_sec_idx > new_unit->section_count) {
-                continue;
+                ark_link_unit_destroy(new_unit);
+                fclose(file);
+                return ARK_LINK_ERR_FORMAT;
             }
 
             KroReloc* kro_relocs = (KroReloc*)malloc(reloc_sections[r].count * sizeof(KroReloc));

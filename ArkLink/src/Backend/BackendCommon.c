@@ -630,8 +630,11 @@ uint64_t ark_reloc_resolve_symbol_value(const ArkResolverReloc* reloc) {
 int ark_reloc_process_all(ArkResolverReloc* relocs, size_t count, ArkRelocApplyFn apply_fn,
                           ArkRelocShouldProcessFn filter_fn, void* user_data, uint8_t* section_data,
                           size_t section_size, const ArkImageLayout* layout) {
-    if (!relocs || count == 0 || !apply_fn || !section_data) {
+    if (count == 0) {
         return 0;
+    }
+    if (!relocs || !apply_fn || !section_data) {
+        return -1;
     }
 
     int failures = 0;

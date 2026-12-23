@@ -129,7 +129,7 @@ ArkLinkResult ark_link_load_coff(const char* path, ArkLinkUnit** unit) {
             if (!bounded(size,raw_offset,raw_size)) goto done;
             continue;
         }
-        if (!(flags&0xe00000e0u) || (flags&0x800)) { free(name); continue; }
+        if (!(flags&0xe00000e0u) || (flags&0x800) || (flags&0x02000000u)) { free(name); continue; }
         if (!(flags&0x80) && !bounded(size,raw_offset,raw_size)) { free(name); goto done; }
         unsigned alignment_code=(flags>>20)&15;
         if (alignment_code==15) { free(name); goto done; }

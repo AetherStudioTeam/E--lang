@@ -75,6 +75,7 @@ typedef struct {
 #define SHN_UNDEF 0
 #define SHN_ABS 0xfff1
 #define SHN_COMMON 0xfff2
+#define SHN_XINDEX 0xffff
 
 #define STB_LOCAL 0
 #define STB_GLOBAL 1
@@ -123,28 +124,34 @@ static int elf_range_ok(uint64_t offset, uint64_t length, size_t size) {
     return offset <= size && length <= (uint64_t)(size - offset);
 }
 
-static ElfContext* elf_context_create(const uint8_t* data, size_t size) {
+static ArkLinkResult elf_context_create(const uint8_t* data, size_t size, ElfContext** out) {
+    *out = NULL;
     if (!data || size < sizeof(Elf64_Ehdr_Loader)) {
-        return NULL;
+        return ARK_LINK_ERR_FORMAT;
     }
     ElfContext* ctx = (ElfContext*)calloc(1, sizeof(ElfContext));
     if (!ctx) {
-        return NULL;
+        return ARK_LINK_ERR_MEMORY;
     }
 
     ctx->file_data = (uint8_t*)malloc(size);
     if (!ctx->file_data) {
         free(ctx);
-        return NULL;
+        return ARK_LINK_ERR_MEMORY;
     }
     memcpy(ctx->file_data, data, size);
     ctx->file_size = size;
 
     ctx->ehdr = (Elf64_Ehdr_Loader*)ctx->file_data;
+    if (ctx->ehdr->e_shnum == 0 || ctx->ehdr->e_shstrndx == SHN_XINDEX) {
+        free(ctx->file_data);
+        free(ctx);
+        return ARK_LINK_ERR_UNSUPPORTED;
+    }
     if (!elf_range_ok(ctx->ehdr->e_shoff, (uint64_t)ctx->ehdr->e_shnum * sizeof(Elf64_Shdr_Loader), size)) {
         free(ctx->file_data);
         free(ctx);
-        return NULL;
+        return ARK_LINK_ERR_FORMAT;
     }
 
     ctx->shdrs = (Elf64_Shdr_Loader*)(ctx->file_data + ctx->ehdr->e_shoff);
@@ -161,13 +168,14 @@ static ElfContext* elf_context_create(const uint8_t* data, size_t size) {
     if (!ctx->elf_sec_to_local) {
         free(ctx->file_data);
         free(ctx);
-        return NULL;
+        return ARK_LINK_ERR_MEMORY;
     }
     for (int i = 0; i < ctx->ehdr->e_shnum; i++) {
         ctx->elf_sec_to_local[i] = (uint32_t)-1;
     }
 
-    return ctx;
+    *out = ctx;
+    return ARK_LINK_OK;
 }
 
 static void elf_context_destroy(ElfContext* ctx) {
@@ -243,6 +251,7 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
     if (!path || !unit) {
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
+    *unit = NULL;
 
     FILE* file = ark_file_open_utf8(path, "rb");
     if (!file) {
@@ -281,10 +290,11 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
         return ARK_LINK_ERR_FORMAT;
     }
 
-    ElfContext* ctx = elf_context_create(raw_data, (size_t)file_size);
+    ElfContext* ctx = NULL;
+    ArkLinkResult context_status = elf_context_create(raw_data, (size_t)file_size, &ctx);
     free(raw_data);
-    if (!ctx) {
-        return ARK_LINK_ERR_MEMORY;
+    if (context_status != ARK_LINK_OK) {
+        return context_status;
     }
 
     Elf64_Ehdr_Loader* ehdr = ctx->ehdr;

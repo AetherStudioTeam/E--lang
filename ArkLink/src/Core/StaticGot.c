@@ -9,10 +9,20 @@ ArkLinkResult ark_resolver_static_got(ArkResolverPlan* plan) {
     if (!plan || !plan->backend_input) return ARK_LINK_ERR_INVALID_ARGUMENT;
     ArkBackendInput* input = plan->backend_input;
     if (input->output_type != ARK_OUTPUT_EXECUTABLE || input->import_count) return ARK_LINK_OK;
+    if (plan->reloc_count > 0 && !plan->relocs) return ARK_LINK_ERR_INVALID_ARGUMENT;
+    if (input->section_count > 0 && !input->sections) return ARK_LINK_ERR_INVALID_ARGUMENT;
     size_t references = 0;
     for (size_t i = 0; i < plan->reloc_count; ++i)
         if (plan->relocs[i].type == ARK_RELOC_GOTPC32) ++references;
     if (!references) return ARK_LINK_OK;
+    for (size_t i = 0; i < plan->reloc_count; ++i) {
+        const ArkResolverReloc* relocation = &plan->relocs[i];
+        if (!relocation->symbol || !plan->symbols || relocation->symbol < plan->symbols ||
+            relocation->symbol >= plan->symbols + plan->symbol_count)
+            return ARK_LINK_ERR_FORMAT;
+        if (relocation->section_index >= input->section_count) return ARK_LINK_ERR_FORMAT;
+        if (relocation->type == ARK_RELOC_GOTPC32 && !relocation->symbol->defined) return ARK_LINK_ERR_FORMAT;
+    }
     if (plan->symbol_count > SIZE_MAX / sizeof(size_t) || input->section_count >= UINT32_MAX)
         return ARK_LINK_ERR_FORMAT;
     size_t* slots = malloc(plan->symbol_count * sizeof(*slots));

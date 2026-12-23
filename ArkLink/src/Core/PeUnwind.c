@@ -15,11 +15,14 @@ static int row_compare(const void* a,const void* b) {
 /* COFF RUNTIME_FUNCTION rows already contain relocated RVAs. Consolidate and
  * sort them into one exception directory, independent of input object order. */
 ArkLinkResult ark_pe_append_unwind(ArkLinkUnit* const* units,size_t count,ArkBackendOutput* output) {
+    if(!output||(count>0&&!units)||(output->section_count>0&&!output->section_maps)||(output->size>0&&!output->data))
+        return ARK_LINK_ERR_INVALID_ARGUMENT;
     ArkBuffer* rows=ark_buffer_create(128,0);
     if(!rows)return ARK_LINK_ERR_MEMORY;
     size_t base=0;
     for(size_t i=0;i<count;i++) {
         if(!units[i])continue;
+        if(units[i]->section_count&&!units[i]->sections) { ark_buffer_destroy(rows);return ARK_LINK_ERR_FORMAT; }
         for(size_t j=0;j<units[i]->section_count;j++) {
             const ArkLinkSection* source=&units[i]->sections[j];
             if(strcmp(source->name,".pdata")&&strncmp(source->name,".pdata$",7))continue;

@@ -117,7 +117,7 @@ typedef int (*ArkRelocApplyFn)(uint8_t* data, size_t size, const ArkRelocProcess
 typedef int (*ArkRelocShouldProcessFn)(const ArkResolverReloc* reloc, void* user_data);
 
 /** @brief Apply relocations accepted by filter_fn using apply_fn and layout.
- *  Return the number of relocations that could not be applied (0 on full success). */
+ *  Return the number of relocations that could not be applied (0 on full success, -1 for invalid arguments). */
 int ark_reloc_process_all(ArkResolverReloc* relocs, size_t count, ArkRelocApplyFn apply_fn,
                           ArkRelocShouldProcessFn filter_fn, void* user_data, uint8_t* section_data,
                           size_t section_size, const ArkImageLayout* layout);
