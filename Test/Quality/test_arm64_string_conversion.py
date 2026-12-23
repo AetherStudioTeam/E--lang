@@ -79,6 +79,8 @@ class Arm64StringConversion(unittest.TestCase):
             prefix / "Compiler/Middle/Ir/IrType.c",
             prefix / "Compiler/Middle/Ir/IrMemory.c",
             prefix / "Compiler/Frontend/Lexer/Tokenizer.c",
+            prefix / "Compiler/Frontend/Semantic/SymbolTable.c",
+            prefix / "Compiler/Frontend/Semantic/NameMangling.c",
             prefix / "Core/Memory/Allocator.c",
             prefix / "Core/Memory/Arena.c",
             prefix / "Core/Utils/KrtString.c",

@@ -18,6 +18,8 @@ SOURCES = [
     PREFIX + "Compiler/Middle/Ir/IrOptimizer.c",
     PREFIX + "Compiler/Middle/Ir/IrSsa.c",
     PREFIX + "Compiler/Frontend/Lexer/Tokenizer.c",
+    PREFIX + "Compiler/Frontend/Semantic/SymbolTable.c",
+    PREFIX + "Compiler/Frontend/Semantic/NameMangling.c",
     PREFIX + "Accelerator.c",
 ]
 
