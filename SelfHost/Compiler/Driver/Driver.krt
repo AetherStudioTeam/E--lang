@@ -182,6 +182,7 @@ bool KrtDriverAbiRead(int64 path,KrtDriverAbiState state){
     while(marker<5){manifests[marker]=-1;marker=marker+1;}
     bool[] required=new bool[(int32)count];bool[] recorded=new bool[(int32)count];int64 index=0;
     KrtDriverWeakRelocations weak_relocations=null;
+    try {
     while(index<count){
         int64 name=KrtDriverAbiSymbolName(object,symbols,strings,string_length,index);if(name==0){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"invalid symbol string");}
         if(!KrtDriverAbiCheckRuntime(state,path,name)){return false;}
@@ -212,7 +213,7 @@ bool KrtDriverAbiRead(int64 path,KrtDriverAbiState state){
     }
     index=0;while(index<count){if(!KrtDriverAbiReadStorage(path,state,object,symbols,strings,string_length,index,text,data)){return false;}index=index+1;}
     index=0;while(index<count){if(required[(int32)index]&&!recorded[(int32)index]){return KrtDriverAbiFailure("E_ABI_MANIFEST",path,"native ABI symbol is missing its contract record");}index=index+1;}
-    delete manifests;delete sizes;delete required;delete recorded;
+    } finally { delete manifests;delete sizes;delete required;delete recorded; }
     return true;
 }
 
@@ -343,6 +344,7 @@ int64 KrtArtifactSymbol(KrtKroObject object, int32 symbol_index) {
     if (offset < 0 || offset >= object.strtab_size) { return 0; }
     int32 length = 0; while (offset+length < object.strtab_size && object.string_bytes[offset+length] != 0) { length = length + 1; }
     int64 name = KrtDriverAlloc(length+1);
+    if (name == 0) { return 0; }
     unsafe(using krt.mem;) {
         byte* target = (byte*)name; int32 index = 0;
         while (index < length) { target[index] = object.string_bytes[offset+index]; index = index+1; }
@@ -1292,7 +1294,7 @@ bool KrtSourcesScan(KrtSourceBundle bundle, KrtSourceFile file) {
                         if (probe.errors == 0) { KrtParserCommit(parser,probe); }
                         else { pending_parameters = null; }
                     } finally { KrtParserReleaseFork(probe); }
-                } finally { delete parser; }
+                } finally { KrtParserReleaseLookahead(parser); delete parser; }
             }
             header = false; continue;
         }
@@ -1363,6 +1365,7 @@ KrtSourceFile KrtSourcesLoad(KrtSourceBundle bundle, int64 path) {
 void KrtSourcesAddSearch(KrtSourceBundle bundle, int64 value) {
     if (value <= 0) { return; }
     value = KrtDriverAbsolutePath(value);
+    if (value == 0) { return; }
     KrtDriverPath path = bundle.search; KrtDriverPath tail = null;
     while (path != null) { if (KrtDriverStringEqual(path.value, value)) { return; } tail = path; path = path.next; }
     KrtDriverPath added = new KrtDriverPath(); added.value = value;
@@ -1823,7 +1826,7 @@ KrtAstNode KrtSourcesFunctionParameters(KrtLexer lexer, KrtToken token) {
             if (probe.errors != 0 || !KrtParserTokenText(probe,40)) { return null; }
             return parameters;
         } finally { KrtParserReleaseFork(probe); }
-    } finally { delete parser; }
+    } finally { KrtParserReleaseLookahead(parser); delete parser; }
 }
 
 bool KrtSourcesTypeParameter(KrtSourceFile file, KrtSourceScope scope, int64 name) {

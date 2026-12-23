@@ -406,9 +406,17 @@ bool KrtCompileNativeSourceMode(string source, int32 source_length, KrtKroObject
     KrtCompilerDiagnostics previous = KrtCurrentDiagnostics;
     KrtCompilerDiagnostics report = new KrtCompilerDiagnostics(); report.limit = KrtDriverDiagnosticLimit; report.stage = KrtDiagnosticStage.Parser;
     KrtCurrentDiagnostics = report;
-    bool result = KrtCompileNativeSourceModeCore(source,source_length,output,library_mode);
-    if (!result) { KrtErrorReportFlush(report); }
-    KrtCurrentDiagnostics = previous; return result;
+    bool result = false;
+    try {
+        result = KrtCompileNativeSourceModeCore(source,source_length,output,library_mode);
+        if (!result) { KrtErrorReportFlush(report); }
+    } finally {
+        KrtCurrentDiagnostics = previous;
+        KrtDiagnosticRecord record = report.head;
+        while (record != null) { KrtDiagnosticRecord next = record.next; delete record; record = next; }
+        delete report;
+    }
+    return result;
 }
 
 bool KrtCompileNativeSourceModeCore(string source, int32 source_length, KrtKroObject output, bool library_mode) {

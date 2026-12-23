@@ -116,7 +116,8 @@ int32 KrtDriverCompile(KrtDriverOptions options) {
     while (input != null) {
         int64 path = KrtDriverAbsolutePath(input.value);
         if (path == 0) { KrtDriverError("E_INPUT","unable to resolve input path"); KrtDriverQuiet = previous_quiet; return 1; }
-        if (KrtDriverEndsWith(path,".kro")||KrtDriverEndsWith(path,".o")||KrtDriverEndsWith(path,".obj")) { options.objects = KrtDriverAppend(options.objects,path); }
+        int64 lower = KrtProjectLower(path);
+        if (KrtDriverEndsWith(lower,".kro")||KrtDriverEndsWith(lower,".o")||KrtDriverEndsWith(lower,".obj")) { options.objects = KrtDriverAppend(options.objects,path); }
         else { roots = KrtDriverAppend(roots,path); }
         input = input.next;
     }
