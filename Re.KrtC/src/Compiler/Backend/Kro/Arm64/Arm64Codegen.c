@@ -805,6 +805,22 @@ static void emit_call(Arm64Context* ctx, KrtIRInst* inst) {
     }
 }
 
+static bool emit_runtime_call(Arm64Context* ctx, const char* name) {
+    int sym = name ? kro_find_symbol(ctx->writer, name) : -1;
+    if (sym < 0 && name) {
+        sym = kro_add_undefined_symbol(ctx->writer, name);
+    }
+    if (sym < 0) {
+        KrtError("ARM64 backend: cannot reference runtime symbol %s", name ? name : "?");
+        ctx->failed = true;
+        return false;
+    }
+    uint32_t reloc_offset = kro_get_code_offset(ctx->writer);
+    emit_word(ctx, 0x94000000u); /* bl runtime */
+    kro_add_reloc(ctx->writer, KRO_SEC_TEXT, reloc_offset, sym, KRO_RELOC_AARCH64_CALL26, 0);
+    return true;
+}
+
 static void emit_truth_value(Arm64Context* ctx, KrtIRValue* value) {
     if (value_is_wide(value)) {
         emit_load_pair(ctx, value, 0);
@@ -857,6 +873,30 @@ static void emit_wide_to_float(Arm64Context* ctx, KrtIRValue* src, bool is64) {
     if (signed_value) {
         emit_word(ctx, is64 ? 0xAA09FC00u : 0x2A097C00u); /* orr x0, x0, x9, lsl #63 (s: #31) */
     }
+}
+
+static void emit_double_value(Arm64Context* ctx, KrtIRValue* value) {
+    if (is_float_type(value->value_type)) {
+        emit_load_float(ctx, value, 0);
+        if (!value_is_float64(value)) {
+            emit_word(ctx, 0x1E22C000u); /* fcvt d0, s0 */
+        }
+        return;
+    }
+    if (KrtTokenIntegerBits(value->value_type) > 0) {
+        if (value_is_wide(value)) {
+            emit_wide_to_float(ctx, value, true);
+            emit_gp_to_fp(ctx, 0, 0, true);
+        } else {
+            emit_load_value(ctx, value, 0);
+            emit_word(ctx, KrtTokenIsUnsigned(value->value_type) ? 0x9E630000u : 0x9E620000u); /* ucvtf/scvtf d0, x0 */
+        }
+        return;
+    }
+    KRT_WARNING("ARM64 DOUBLE_TO_STRING expects a floating-point operand in %s",
+                ctx->current_function ? ctx->current_function->name : "?");
+    emit_load_value(ctx, value, 9);
+    emit_gp_to_fp(ctx, 9, 0, true);
 }
 
 static void emit_float_to_wide(Arm64Context* ctx, bool is64) {
@@ -1333,14 +1373,33 @@ static void emit_function_body(Arm64Context* ctx, KrtIRFunction* func) {
                 }
                 emit_load_value(ctx, &inst->operands[0], 0);
                 emit_load_value(ctx, &inst->operands[1], 1);
-                int sym = kro_find_symbol(ctx->writer, "KrtStringConcat");
-                if (sym < 0) {
-                    sym = kro_add_undefined_symbol(ctx->writer, "KrtStringConcat");
+                if (emit_runtime_call(ctx, "KrtStringConcat")) {
+                    emit_store_result(ctx, inst, 0);
                 }
-                uint32_t reloc_offset = kro_get_code_offset(ctx->writer);
-                emit_word(ctx, 0x94000000u);
-                kro_add_reloc(ctx->writer, KRO_SEC_TEXT, reloc_offset, sym, KRO_RELOC_AARCH64_CALL26, 0);
-                emit_store_result(ctx, inst, 0);
+                break;
+            }
+            case KRT_IR_INT_TO_STRING: {
+                if (inst->operand_count < 1) {
+                    break;
+                }
+                if (is_float_type(inst->operands[0].value_type)) {
+                    KRT_WARNING("ARM64 INT_TO_STRING expects an integer operand in %s",
+                                ctx->current_function ? ctx->current_function->name : "?");
+                }
+                emit_load_value(ctx, &inst->operands[0], 0);
+                if (emit_runtime_call(ctx, "KrtIntToString")) {
+                    emit_store_result(ctx, inst, 0);
+                }
+                break;
+            }
+            case KRT_IR_DOUBLE_TO_STRING: {
+                if (inst->operand_count < 1) {
+                    break;
+                }
+                emit_double_value(ctx, &inst->operands[0]);
+                if (emit_runtime_call(ctx, "KrtDoubleToString")) {
+                    emit_store_result(ctx, inst, 0);
+                }
                 break;
             }
             case KRT_IR_PHI:
