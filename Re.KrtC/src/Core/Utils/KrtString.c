@@ -3,13 +3,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include "KrtString.h"
-
-KRT_PRINTF_FORMAT(1, 2) void KrtError(const char* format, ...) {
-    va_list args;
-    va_start(args, format);
-    vfprintf(stderr, format, args);
-    va_end(args);
-}
+#include "KrtCommon.h"
 
 char* KrtStrcpySafe(char* dest, size_t dest_size, const char* src) {
     if (!dest || dest_size == 0) {
@@ -27,8 +21,7 @@ char* KrtStrcpySafe(char* dest, size_t dest_size, const char* src) {
     dest[i] = '\0';
 
     if (src[i] != '\0') {
-
-        KrtError("[SAFE_STRING_WARNING] String truncation in strcpy_safe\n");
+        KRT_WARNING("String truncation in strcpy_safe");
     }
 
     return dest;
@@ -54,8 +47,7 @@ char* KrtStrcatSafe(char* dest, size_t dest_size, const char* src) {
     dest[dest_len + i] = '\0';
 
     if (src[i] != '\0') {
-
-        KrtError("[SAFE_STRING_WARNING] String truncation in strcat_safe\n");
+        KRT_WARNING("String truncation in strcat_safe");
     }
 
     return dest;
@@ -70,8 +62,7 @@ KRT_PRINTF_FORMAT(3, 4) int KrtSprintfSafe(char* buffer, size_t buffer_size, con
     va_end(args);
 
     if (result >= (int)buffer_size) {
-
-        KrtError("[SAFE_STRING_WARNING] String truncation in sprintf_safe\n");
+        KRT_WARNING("String truncation in sprintf_safe");
     }
 
     return result;

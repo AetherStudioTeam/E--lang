@@ -4,6 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#error "Kairote Lang requires GCC, Clang, or MinGW-w64 with 128-bit integer support; MSVC is not supported"
+#endif
+
 /* AST and IR storage must preserve the alignment of this native type. */
 typedef unsigned __int128 KrtUInt128;
 

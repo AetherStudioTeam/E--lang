@@ -101,10 +101,8 @@ static MemoryBlock* find_block(const void* ptr) {
     return NULL;
 }
 
-static bool add_memory_block(MemoryBlock* block) {
-    memory_lock();
+static bool add_memory_block_locked(MemoryBlock* block) {
     if (block->user_size > SIZE_MAX - g_memory_safety->total_used || !grow_index()) {
-        memory_unlock();
         return false;
     }
     block->next = g_memory_safety->blocks;
@@ -118,7 +116,6 @@ static bool add_memory_block(MemoryBlock* block) {
     g_memory_safety->buckets[index] = block;
     g_memory_safety->block_count++;
     g_memory_safety->total_used += block->user_size;
-    memory_unlock();
     return true;
 }
 
@@ -160,7 +157,22 @@ void KrtMemorySafetyCleanup(void) {
     memory_unlock();
 }
 
-void* KrtSafeMalloc(size_t size, const char* file, int line) {
+enum { KRT_ALLOC_OK = 0, KRT_ALLOC_FAILED, KRT_ALLOC_FAILED_METADATA, KRT_ALLOC_FAILED_TRACK, KRT_ALLOC_OVERFLOW };
+
+static void report_alloc_failure(int failure, size_t size, const char* file, int line) {
+    if (failure == KRT_ALLOC_FAILED) {
+        KrtMemoryReportError("MALLOC_FAILED", NULL, file, line, "Failed to allocate %zu bytes", size);
+    } else if (failure == KRT_ALLOC_FAILED_METADATA) {
+        KrtMemoryReportError("MALLOC_FAILED", NULL, file, line, "Failed to allocate block metadata for %zu bytes",
+                             size);
+    } else if (failure == KRT_ALLOC_FAILED_TRACK) {
+        KrtMemoryReportError("MALLOC_FAILED", NULL, file, line, "Failed to track allocation of %zu bytes", size);
+    }
+}
+
+/* Caller holds memory_lock; reports failures through the failure code so the
+ * caller can emit diagnostics after dropping the lock. */
+static void* safe_malloc_locked(size_t size, const char* file, int line, int* failure) {
     /* Zero-sized requests return a unique non-NULL pointer so that NULL always
      * means allocation failure and callers need no separate size==0 branch. */
     if (size == 0) {
@@ -170,6 +182,7 @@ void* KrtSafeMalloc(size_t size, const char* file, int line) {
     size_t actual_size = size;
     if (g_memory_safety->canary_enabled) {
         if (size > SIZE_MAX - KRT_CANARY_PREFIX - sizeof(uint32_t)) {
+            *failure = KRT_ALLOC_OVERFLOW;
             return NULL;
         }
         actual_size += KRT_CANARY_PREFIX + sizeof(uint32_t);
@@ -177,15 +190,14 @@ void* KrtSafeMalloc(size_t size, const char* file, int line) {
 
     void* actual_ptr = __builtin_malloc(actual_size);
     if (!actual_ptr) {
-        KrtMemoryReportError("MALLOC_FAILED", NULL, file, line, "Failed to allocate %zu bytes", size);
+        *failure = KRT_ALLOC_FAILED;
         return NULL;
     }
 
     MemoryBlock* block = __builtin_malloc(sizeof(MemoryBlock));
     if (!block) {
-        KrtMemoryReportError("MALLOC_FAILED", NULL, file, line, "Failed to allocate block metadata for %zu bytes",
-                             size);
         __builtin_free(actual_ptr);
+        *failure = KRT_ALLOC_FAILED_METADATA;
         return NULL;
     }
 
@@ -209,7 +221,6 @@ void* KrtSafeMalloc(size_t size, const char* file, int line) {
     block->actual_size = actual_size;
     block->magic = KRT_MEMORY_MAGIC;
     block->protection = MEM_PROTECT_READ | MEM_PROTECT_WRITE;
-    block->is_freed = false;
     block->has_canary = g_memory_safety->canary_enabled;
     block->file = file;
     block->line = line;
@@ -218,14 +229,25 @@ void* KrtSafeMalloc(size_t size, const char* file, int line) {
         KrtSetCanary(block);
     }
 
-    if (!add_memory_block(block)) {
-        KrtMemoryReportError("MALLOC_FAILED", NULL, file, line, "Failed to track allocation of %zu bytes", size);
+    if (!add_memory_block_locked(block)) {
         __builtin_free(actual_ptr);
         __builtin_free(block);
+        *failure = KRT_ALLOC_FAILED_TRACK;
         return NULL;
     }
 
     return user_ptr;
+}
+
+void* KrtSafeMalloc(size_t size, const char* file, int line) {
+    int failure = KRT_ALLOC_OK;
+    memory_lock();
+    void* ptr = safe_malloc_locked(size, file, line, &failure);
+    memory_unlock();
+    if (!ptr) {
+        report_alloc_failure(failure, size == 0 ? 1 : size, file, line);
+    }
+    return ptr;
 }
 
 void* KrtSafeCalloc(size_t count, size_t size, const char* file, int line) {
@@ -251,15 +273,20 @@ void* KrtSafeRealloc(void* old_ptr, size_t new_size, const char* file, int line)
         return NULL;
     }
 
-    MemoryBlock* old_block = KrtPtrGetBlock(old_ptr);
+    memory_lock();
+    MemoryBlock* old_block = find_block(old_ptr);
     if (!old_block) {
+        memory_unlock();
         KrtMemoryReportError("INVALID_REALLOC", old_ptr, file, line, "Attempt to realloc untracked pointer %p",
                              old_ptr);
         return NULL;
     }
 
-    void* new_ptr = KrtSafeMalloc(new_size, file, line);
+    int failure = KRT_ALLOC_OK;
+    void* new_ptr = safe_malloc_locked(new_size, file, line, &failure);
     if (!new_ptr) {
+        memory_unlock();
+        report_alloc_failure(failure, new_size, file, line);
         return NULL;
     }
 
@@ -270,8 +297,18 @@ void* KrtSafeRealloc(void* old_ptr, size_t new_size, const char* file, int line)
         memset((char*)new_ptr + copy_size, 0, new_size - copy_size);
     }
 
-    KrtSafeFree(old_ptr, file, line);
+    bool canary_ok = KrtCheckCanary(old_block);
+    if (g_memory_safety->poison_enabled) {
+        KrtMemoryPoison(old_ptr, old_block->user_size);
+    }
+    remove_memory_block(old_block);
+    __builtin_free(old_block->actual_ptr);
+    __builtin_free(old_block);
+    memory_unlock();
 
+    if (!canary_ok) {
+        KrtMemoryReportError("CANARY_CORRUPTED", old_ptr, file, line, "Memory canary corrupted for block %p", old_ptr);
+    }
     return new_ptr;
 }
 
@@ -300,21 +337,18 @@ void KrtSafeFree(void* ptr, const char* file, int line) {
         KrtMemoryReportError("INVALID_FREE", ptr, file, line, "Attempt to free untracked pointer %p", ptr);
         return;
     }
-    remove_memory_block(block);
-    memory_unlock();
-
-    if (!KrtCheckCanary(block)) {
-        KrtMemoryReportError("CANARY_CORRUPTED", ptr, file, line, "Memory canary corrupted for block %p", ptr);
-    }
-
-    block->is_freed = true;
-
+    bool canary_ok = KrtCheckCanary(block);
     if (g_memory_safety->poison_enabled) {
         KrtMemoryPoison(ptr, block->user_size);
     }
-
+    remove_memory_block(block);
     __builtin_free(block->actual_ptr);
     __builtin_free(block);
+    memory_unlock();
+
+    if (!canary_ok) {
+        KrtMemoryReportError("CANARY_CORRUPTED", ptr, file, line, "Memory canary corrupted for block %p", ptr);
+    }
 }
 
 bool KrtBoundsCheck(const void* array, size_t index, size_t element_size, size_t array_size) {
@@ -356,22 +390,11 @@ bool KrtMemoryPtrIsValid(const void* ptr) {
         return false;
     }
 
-    MemoryBlock* block = KrtPtrGetBlock(ptr);
-    if (!block) {
-        return false;
-    }
-
-    if (block->magic != KRT_MEMORY_MAGIC) {
-        return false;
-    }
-    if (block->is_freed) {
-        return false;
-    }
-    if (!KrtCheckCanary(block)) {
-        return false;
-    }
-
-    return true;
+    memory_lock();
+    MemoryBlock* block = find_block(ptr);
+    bool valid = block && block->magic == KRT_MEMORY_MAGIC && KrtCheckCanary(block);
+    memory_unlock();
+    return valid;
 }
 
 void KrtSetCanary(MemoryBlock* block) {
@@ -436,8 +459,7 @@ void KrtMemoryDumpBlocks(void) {
 
     memory_lock();
     for (MemoryBlock* current = g_memory_safety->blocks; current; current = current->next) {
-        fprintf(stderr, "[KrtMemory] block %p size %zu%s", current->user_ptr, current->user_size,
-                current->is_freed ? " (freed)" : "");
+        fprintf(stderr, "[KrtMemory] block %p size %zu", current->user_ptr, current->user_size);
         if (current->file) {
             fprintf(stderr, " at %s:%d", current->file, current->line);
         }

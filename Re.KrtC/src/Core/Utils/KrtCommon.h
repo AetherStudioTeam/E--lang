@@ -123,13 +123,12 @@ double KrtGetTime(void);
     } while (0)
 #define KRT_STRNCPY(dest, src, n)                                                                                      \
     do {                                                                                                               \
-        size_t krt_copy_len = (n);                                                                                     \
-        if (krt_copy_len > 0) {                                                                                        \
-            if (krt_copy_len > sizeof(dest)) {                                                                         \
-                krt_copy_len = sizeof(dest);                                                                           \
-            }                                                                                                          \
+        size_t krt_requested_len = (n);                                                                                \
+        if (krt_requested_len > 0) {                                                                                   \
+            size_t krt_limit = sizeof(dest) - 1;                                                                       \
+            size_t krt_copy_len = krt_requested_len < krt_limit ? krt_requested_len : krt_limit;                       \
             strncpy((dest), (src), krt_copy_len);                                                                      \
-            (dest)[krt_copy_len - 1] = '\0';                                                                           \
+            (dest)[krt_copy_len] = '\0';                                                                               \
         }                                                                                                              \
     } while (0)
 #define KRT_STRNCPY_SAFE(dest, src) KRT_STRNCPY(dest, src, sizeof(dest))
@@ -206,6 +205,8 @@ typedef struct {
     size_t count;
     size_t total_allocated;
     size_t total_freed;
+    size_t peak_allocated;
+    size_t allocation_count;
     uint64_t start_time;
     int enabled;
 } MemoryLeakDetector;
@@ -222,7 +223,7 @@ void KrtRecordDeallocation(void* ptr, const char* file, int line, const char* fu
 void KrtReportMemoryLeaks(void);
 void KrtGetMemoryStats(size_t* current_usage, size_t* peak_usage, size_t* total_allocations, size_t* total_leaks);
 
-#ifdef KRT_LEAK_DETECTION_ENABLED
+#if KRT_LEAK_DETECTION_ENABLED
 #define KRT_MALLOC_LEAK(size) KrtMallocLeakDetected(size, __FILE__, __LINE__)
 #define KRT_CALLOC_LEAK(count, size) KrtCallocLeakDetected(count, size, __FILE__, __LINE__)
 #define KRT_REALLOC_LEAK(ptr, size) KrtReallocLeakDetected(ptr, size, __FILE__, __LINE__)
@@ -233,7 +234,7 @@ void KrtGetMemoryStats(size_t* current_usage, size_t* peak_usage, size_t* total_
 #define KRT_CALLOC_LEAK(count, size) KRT_CALLOC(count, size)
 #define KRT_REALLOC_LEAK(ptr, size) KRT_REALLOC(ptr, size)
 #define KRT_STRDUP_LEAK(str) KRT_STRDUP(str)
-#define KrtFree_LEAK(ptr) KrtFree(ptr)
+#define KrtFree_LEAK(ptr) KRT_FREE(ptr)
 #endif
 
 void* KrtMallocLeakDetected(size_t size, const char* file, int line);

@@ -110,6 +110,12 @@ int accelerator_hex_to_int(char c) {
 }
 
 int encode_utf8(char* buffer, int codepoint, int max_length) {
+    if (!buffer || max_length <= 0) {
+        return 0;
+    }
+    if (codepoint < 0 || codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
+        return 0;
+    }
     if (codepoint < 0x80) {
         if (max_length < 1) {
             return 0;
