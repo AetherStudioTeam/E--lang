@@ -36,7 +36,7 @@ void lexer_advance(KrtLexer lexer) {
     if (lexer.position >= lexer.length) { return; }
     int64 value = lexer_at(lexer, 0);
     lexer.position = lexer.position + 1;
-    if (value == 10 || value == 13) {
+    if (value == 10 || (value == 13 && lexer_at(lexer, 0) != 10)) {
         lexer.line = lexer.line + 1;
         lexer.column = 1;
     } else { lexer.column = lexer.column + 1; }
@@ -871,22 +871,6 @@ class KrtToken {
     public void SetError(int32 value) { error = value; kind = KrtTokenKind.Unknown; category = KrtTokenCategory.Invalid; }
     public void SetLength(int64 value) { length = value; }
 }
-
-void Reset(KrtToken token, int64 source_start, int64 source_line, int64 source_column) {
-    token.start = source_start; token.length = 0; token.line = source_line; token.column = source_column;
-    token.error = 0; token.kind = KrtTokenKind.Eof; token.category = KrtTokenCategory.Eof;
-}
-
-void SetKind(KrtToken token, KrtTokenKind value) { token.kind = value; token.category = KrtTokenCategoryForKind(value); }
-
-void SetCategory(KrtToken token, KrtTokenCategory value) {
-    token.category = value;
-    if (value == KrtTokenCategory.Floating) { token.kind = KrtTokenKind.Number; }
-}
-
-void SetError(KrtToken token, int32 value) { token.error = value; token.kind = KrtTokenKind.Unknown; token.category = KrtTokenCategory.Invalid; }
-
-void SetLength(KrtToken token, int64 value) { token.length = value; }
 
 // Source literals and configuration strings use different Unicode grammars.
 // The data-language parser validates its own contents after raw tokenization.

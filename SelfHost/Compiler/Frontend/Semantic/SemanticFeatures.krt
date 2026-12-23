@@ -1560,6 +1560,7 @@ KrtNativeBinding KrtNativeMakeBindingProbe(KrtNativeBinding binding) {
     probe.unit.syntax_modifiers = binding.unit.syntax_modifiers;
     probe.unit.native_closure_environment_slot = binding.unit.native_closure_environment_slot;
     probe.source = binding.source; probe.parent = binding.parent;
+    probe.unsafe_depth = binding.unsafe_depth;
     probe.names = binding.names; probe.slots = binding.slots; probe.depth = binding.depth; probe.using_scope = binding.using_scope;
     probe.lexical_block = binding.lexical_block; probe.closure_probe = true; probe.error_start = -1;
     probe.catch_target = binding.catch_target; probe.constant_depth = binding.constant_depth;
@@ -1638,6 +1639,7 @@ bool KrtNativeBindLambdaCore(KrtAstNode lambda, KrtAstNode expected, KrtNativeBi
     unit.type_start = lambda.type_start; unit.type_length = lambda.type_length;
     KrtNativeBinding child = new KrtNativeBinding(); child.parent = binding; child.module = binding.module; child.unit = unit;
     child.source = binding.source; child.using_scope = binding.using_scope; child.error_start = -1; child.closure_probe = binding.closure_probe;
+    child.unsafe_depth = binding.unsafe_depth;
     child.slots = unit.parameter_count; unit.native_closure_environment_slot = child.slots; child.slots = child.slots + 1;
     if (context != null && KrtNativeClosureCompleteType(context.native_type,0)) { shape.native_type = KrtAstMake(KrtAstKind.Type,lambda.start,0); KrtNativeCopyType(shape.native_type,context.native_type); shape.native_readonly = context.native_readonly; child.closure_return_known = true; }
     else if (context != null) { shape.native_closure_expected_type = context.native_type; }
