@@ -142,6 +142,29 @@ class WindowsHostEncodingTests(unittest.TestCase):
             self.assertIn("中文😀", text)
 
 
+class RunWineTimeoutTests(unittest.TestCase):
+    def test_timeout_returns_124_and_cleanup_does_not_mask_it(self):
+        with tempfile.TemporaryDirectory(prefix="krt-wine-timeout-") as directory:
+            root = Path(directory)
+            fake = root / "bin"
+            fake.mkdir()
+            for name, body in (("xvfb-run", "#!/bin/sh\nexec sleep 30\n"),
+                               ("xauth", "#!/bin/sh\nexit 0\n"),
+                               ("wineserver", "#!/bin/sh\nexit 0\n"),
+                               ("timeout", "#!/bin/sh\nexit 0\n"),
+                               ("wine", "#!/bin/sh\nexit 0\n")):
+                path = fake / name
+                path.write_text(body)
+                path.chmod(0o755)
+            env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ.get('PATH', '')}")
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "Test/SelfHost/RunWine.py"),
+                 "--work", str(root / "work"), "--timeout", "1"],
+                env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+            self.assertIn("timed out after 1s", result.stderr)
+
+
 class MiniOSHarnessTimeoutTests(unittest.TestCase):
     def test_acceptance_command_timeout_records_failure(self):
         with tempfile.TemporaryDirectory(prefix="krt-minios-timeout-") as directory:
