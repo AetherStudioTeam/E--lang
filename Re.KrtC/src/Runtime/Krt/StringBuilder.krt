@@ -123,9 +123,10 @@ public static class StringBuilder
     // 移除指定范围的字符
     public static int32 Remove(int64 buffer, int32 currentLength, int32 index, int32 length)
     {
+        if (buffer <= 0 || currentLength < 0) return -1;
         if (index < 0 || index >= currentLength || length <= 0) return currentLength;
 
-        if (index + length > currentLength)
+        if (length > currentLength - index)
         {
             length = currentLength - index;
         }
@@ -150,17 +151,22 @@ public static class StringBuilder
     // 从缓冲区创建字符串
     public static string BufferToString(int64 buffer, int32 length)
     {
-        if (length == 0) return "";
+        if (length < 0) return null;
+        if (length > 0 && buffer <= 0) return null;
 
-        int64 newBuf = Sys.syscall(9, 0, (int64)(length + 1), 3, 0x22, -1, 0);
-        char[] src = (char[])buffer;
+        int64 newBuf = Sys.syscall(9, 0, (int64)length + 1, 3, 0x22, -1, 0);
+        if (newBuf <= 0) return null;
+
         char[] dst = (char[])newBuf;
-
         int32 i = 0;
-        while (i < length)
+        if (length > 0)
         {
-            dst[i] = src[i];
-            i = i + 1;
+            char[] src = (char[])buffer;
+            while (i < length)
+            {
+                dst[i] = src[i];
+                i = i + 1;
+            }
         }
         dst[length] = '\0';
 
