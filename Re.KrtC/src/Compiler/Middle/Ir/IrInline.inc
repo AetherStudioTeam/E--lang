@@ -271,7 +271,6 @@ static bool inline_small_functions(KrtIRModule* module, IROptimizer* stats) {
             for (KrtIRInst* inst = block->first_inst; inst; inst = inst->next) {
                 block->insts[index++] = inst;
             }
-            KrtIrBlockInvalidateCache(block);
         }
     }
     KRT_FREE(candidates);

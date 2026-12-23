@@ -109,64 +109,102 @@ static bool is_side_effect_free(KrtIROpcode opcode) {
     }
 }
 
-static double fold_binary_op(KrtIROpcode op, double left, double right) {
+static bool is_integer_opcode(KrtIROpcode op) {
     switch (op) {
     case KRT_IR_ADD:
-        return left + right;
     case KRT_IR_SUB:
-        return left - right;
     case KRT_IR_MUL:
-        return left * right;
     case KRT_IR_DIV:
-        return right != 0 ? left / right : 0;
     case KRT_IR_MOD:
-        return right != 0 ? fmod(left, right) : 0;
     case KRT_IR_AND:
-        return (int64_t)left & (int64_t)right;
     case KRT_IR_OR:
-        return (int64_t)left | (int64_t)right;
     case KRT_IR_XOR:
-        return (int64_t)left ^ (int64_t)right;
     case KRT_IR_LSHIFT:
-        return (int64_t)left << (int)right;
     case KRT_IR_RSHIFT:
-        return (int64_t)left >> (int)right;
     case KRT_IR_LT:
-        return left < right ? 1 : 0;
     case KRT_IR_GT:
-        return left > right ? 1 : 0;
     case KRT_IR_EQ:
-        return left == right ? 1 : 0;
     case KRT_IR_LE:
-        return left <= right ? 1 : 0;
     case KRT_IR_GE:
-        return left >= right ? 1 : 0;
     case KRT_IR_NE:
-        return left != right ? 1 : 0;
-    default:
-        return 0;
-    }
-}
-
-static bool fold_constant_unary(KrtIROpcode op, double operand, double* result) {
-    switch (op) {
-    case KRT_IR_SUB:
-        *result = -operand;
         return true;
     default:
         return false;
     }
 }
 
-static bool fold_constant_binary(KrtIROpcode op, double left, double right, double* result) {
-    if (op == KRT_IR_DIV && right == 0) {
+static bool is_float_opcode(KrtIROpcode op) {
+    return op >= KRT_IR_FADD && op <= KRT_IR_FGE;
+}
+
+static bool is_float_token(KrtTokenType type) {
+    return type == TOKEN_FLOAT32 || type == TOKEN_FLOAT64;
+}
+
+static bool is_integer_constant(KrtIRValue* value) {
+    if (!value) {
         return false;
     }
-    if (op == KRT_IR_MOD && right == 0) {
+    if (value->type == KRT_IR_VALUE_INTEGER) {
+        return true;
+    }
+    return value->type == KRT_IR_VALUE_IMM && !is_float_token(value->value_type);
+}
+
+static bool is_float_constant(KrtIRValue* value) {
+    if (!value) {
         return false;
     }
-    *result = fold_binary_op(op, left, right);
-    return true;
+    if (value->type == KRT_IR_VALUE_IMM_F) {
+        return true;
+    }
+    return value->type == KRT_IR_VALUE_IMM && is_float_token(value->value_type);
+}
+
+static bool fold_float_binary(KrtIROpcode op, double left, double right, double* result) {
+    switch (op) {
+    case KRT_IR_FADD:
+        *result = left + right;
+        return true;
+    case KRT_IR_FSUB:
+        *result = left - right;
+        return true;
+    case KRT_IR_FMUL:
+        *result = left * right;
+        return true;
+    case KRT_IR_FDIV:
+        if (right == 0) {
+            return false;
+        }
+        *result = left / right;
+        return true;
+    case KRT_IR_FMOD:
+        if (right == 0) {
+            return false;
+        }
+        *result = fmod(left, right);
+        return true;
+    case KRT_IR_FEQ:
+        *result = left == right ? 1 : 0;
+        return true;
+    case KRT_IR_FNE:
+        *result = left != right ? 1 : 0;
+        return true;
+    case KRT_IR_FLT:
+        *result = left < right ? 1 : 0;
+        return true;
+    case KRT_IR_FLE:
+        *result = left <= right ? 1 : 0;
+        return true;
+    case KRT_IR_FGT:
+        *result = left > right ? 1 : 0;
+        return true;
+    case KRT_IR_FGE:
+        *result = left >= right ? 1 : 0;
+        return true;
+    default:
+        return false;
+    }
 }
 
 bool ir_optimize_constant_folding(KrtIRModule* module, IROptimizer* stats) {
@@ -186,38 +224,61 @@ bool ir_optimize_constant_folding(KrtIRModule* module, IROptimizer* stats) {
                 KrtIRInst* next = inst->next;
 
                 KrtIRValue integer_result = {0};
-                if (inst->operand_count == 2 && is_pure_operation(inst->opcode) &&
-                    (inst->operands[0].type == KRT_IR_VALUE_INTEGER ||
-                     inst->operands[1].type == KRT_IR_VALUE_INTEGER) &&
+                if (inst->operand_count == 2 && is_integer_opcode(inst->opcode) &&
+                    is_integer_constant(&inst->operands[0]) && is_integer_constant(&inst->operands[1]) &&
                     KrtIrFoldInteger(inst->opcode, inst->operands[0], inst->operands[1], &integer_result)) {
                     inst->opcode = KRT_IR_IMM;
                     inst->operands[0] = integer_result;
                     inst->operand_count = 1;
+                    if (inst->result.value_type == TOKEN_EOF) {
+                        inst->result.value_type = integer_result.value_type;
+                    }
                     changed = true;
                     fold_count++;
-                } else if (inst->operand_count == 2 && is_pure_operation(inst->opcode) &&
-                           is_constant_value(&inst->operands[0]) && is_constant_value(&inst->operands[1])) {
-
+                } else if (inst->operand_count == 2 && is_float_opcode(inst->opcode) &&
+                           is_float_constant(&inst->operands[0]) && is_float_constant(&inst->operands[1])) {
+                    KrtIROpcode op = inst->opcode;
                     double left = inst->operands[0].data.imm;
                     double right = inst->operands[1].data.imm;
-                    double result;
-
-                    if (fold_constant_binary(inst->opcode, left, right, &result)) {
+                    double folded_value = 0;
+                    if (fold_float_binary(op, left, right, &folded_value)) {
+                        if (op >= KRT_IR_FEQ && op <= KRT_IR_FGE) {
+                            inst->operands[0] = KrtIrInteger(folded_value != 0 ? 1 : 0, TOKEN_BOOL);
+                            inst->result.value_type = TOKEN_BOOL;
+                        } else {
+                            KrtIRValue folded_float = KrtIrImmF(NULL, folded_value);
+                            folded_float.value_type =
+                                inst->result.value_type == TOKEN_FLOAT32 ? TOKEN_FLOAT32 : TOKEN_FLOAT64;
+                            inst->operands[0] = folded_float;
+                            inst->result.value_type = folded_float.value_type;
+                        }
                         inst->opcode = KRT_IR_IMM;
-                        inst->operands[0].data.imm = result;
                         inst->operand_count = 1;
                         changed = true;
                         fold_count++;
                     }
                 } else if (inst->operand_count == 1 && inst->opcode == KRT_IR_SUB &&
-                           is_constant_value(&inst->operands[0])) {
-                    double result;
-                    if (fold_constant_unary(inst->opcode, inst->operands[0].data.imm, &result)) {
+                           is_integer_constant(&inst->operands[0])) {
+                    KrtIRValue zero = KrtIrInteger(0, inst->operands[0].value_type);
+                    KrtIRValue negated = {0};
+                    if (KrtIrFoldInteger(KRT_IR_SUB, zero, inst->operands[0], &negated)) {
                         inst->opcode = KRT_IR_IMM;
-                        inst->operands[0].data.imm = result;
+                        inst->operands[0] = negated;
+                        if (inst->result.value_type == TOKEN_EOF) {
+                            inst->result.value_type = negated.value_type;
+                        }
                         changed = true;
                         fold_count++;
                     }
+                } else if (inst->operand_count == 1 && inst->opcode == KRT_IR_SUB &&
+                           is_float_constant(&inst->operands[0])) {
+                    KrtIRValue negated = KrtIrImmF(NULL, -inst->operands[0].data.imm);
+                    negated.value_type = inst->operands[0].value_type == TOKEN_FLOAT32 ? TOKEN_FLOAT32 : TOKEN_FLOAT64;
+                    inst->opcode = KRT_IR_IMM;
+                    inst->operands[0] = negated;
+                    inst->result.value_type = negated.value_type;
+                    changed = true;
+                    fold_count++;
                 }
 
                 inst = next;
@@ -355,7 +416,6 @@ bool ir_optimize_dead_code_elimination(KrtIRModule* module, IROptimizer* stats) 
                 }
             }
             block->inst_count = live_count;
-            KrtIrBlockInvalidateCache(block);
             block = block->next;
         }
         func = func->next;
@@ -699,6 +759,33 @@ bool ir_optimize_strength_reduction(KrtIRModule* module, IROptimizer* stats) {
     return changed;
 }
 
+static bool ir_branch_condition_value(const KrtIRValue* value, bool* taken) {
+    if (value->type == KRT_IR_VALUE_IMM || value->type == KRT_IR_VALUE_IMM_F) {
+        *taken = value->data.imm != 0.0;
+        return true;
+    }
+    if (value->type == KRT_IR_VALUE_INTEGER) {
+        *taken = value->data.integer != 0;
+        return true;
+    }
+    return false;
+}
+
+static void ir_block_remove_pred(KrtIRBasicBlock* block, KrtIRBasicBlock* pred) {
+    if (!block || !pred || !block->preds) {
+        return;
+    }
+    for (int i = 0; i < block->pred_count; i++) {
+        if (block->preds[i] == pred) {
+            for (int j = i + 1; j < block->pred_count; j++) {
+                block->preds[j - 1] = block->preds[j];
+            }
+            block->pred_count--;
+            return;
+        }
+    }
+}
+
 bool ir_optimize_control_flow(KrtIRModule* module, IROptimizer* stats) {
     if (!module) {
         return false;
@@ -713,16 +800,17 @@ bool ir_optimize_control_flow(KrtIRModule* module, IROptimizer* stats) {
         while (block) {
             KrtIRInst* inst = block->first_inst;
             while (inst) {
-                if (inst->opcode == KRT_IR_BRANCH && inst->operand_count >= 3) {
-                    if (is_constant_value(&inst->operands[0])) {
-                        double cond = inst->operands[0].data.imm;
+                if (inst->opcode == KRT_IR_BRANCH && inst->operand_count >= 1 && block->succ_count == 2 &&
+                    block->succs && block->succs[0] && block->succs[1]) {
+                    bool taken = false;
+                    if (ir_branch_condition_value(&inst->operands[0], &taken)) {
+                        KrtIRBasicBlock* target = taken ? block->succs[0] : block->succs[1];
+                        KrtIRBasicBlock* discarded = taken ? block->succs[1] : block->succs[0];
+                        ir_block_remove_pred(discarded, block);
+                        block->succs[0] = target;
+                        block->succ_count = 1;
                         inst->opcode = KRT_IR_JUMP;
-                        inst->operand_count = 1;
-                        if (cond != 0) {
-                            inst->operands[0] = inst->operands[1];
-                        } else {
-                            inst->operands[0] = inst->operands[2];
-                        }
+                        inst->operand_count = 0;
                         changed = true;
                         cf_count++;
                     }

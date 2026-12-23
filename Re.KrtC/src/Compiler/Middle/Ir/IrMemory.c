@@ -149,12 +149,11 @@ void KrtIrArenaGetStats(KrtIRMemoryArena* arena, size_t* total_allocated, size_t
 }
 
 static const size_t g_object_sizes[KRT_POOL_COUNT] = {
-    sizeof(KrtIRInst), sizeof(KrtIRBasicBlock), sizeof(KrtIRValue),
-    sizeof(KrtIRType), sizeof(KrtIRVarVersion), sizeof(KrtIRPhi),
+    sizeof(KrtIRInst), sizeof(KrtIRBasicBlock), sizeof(KrtIRValue), sizeof(KrtIRVarVersion), sizeof(KrtIRPhi),
 };
 
 static const char* const g_pool_names[KRT_POOL_COUNT] = {
-    "Instruction ", "BasicBlock  ", "Value       ", "Type        ", "VarVersion  ", "Phi         ",
+    "Instruction ", "BasicBlock  ", "Value       ", "VarVersion  ", "Phi         ",
 };
 
 static void pool_init(KrtIRObjectPool* pool, const char* name, size_t object_size, size_t block_size) {
@@ -254,10 +253,6 @@ KrtIRBasicBlock* KrtIrPoolAllocBlock(KrtIRPoolManager* manager) {
     return (KrtIRBasicBlock*)KrtIrPoolAlloc(manager, KRT_POOL_BLOCK);
 }
 
-KrtIRType* KrtIrPoolAllocType(KrtIRPoolManager* manager) {
-    return (KrtIRType*)KrtIrPoolAlloc(manager, KRT_POOL_TYPE);
-}
-
 KrtIRVarVersion* KrtIrPoolAllocVarVersion(KrtIRPoolManager* manager) {
     return (KrtIRVarVersion*)KrtIrPoolAlloc(manager, KRT_POOL_VAR_VERSION);
 }
@@ -286,10 +281,6 @@ void KrtIrPoolFreeInst(KrtIRPoolManager* manager, KrtIRInst* inst) {
 
 void KrtIrPoolFreeBlock(KrtIRPoolManager* manager, KrtIRBasicBlock* block) {
     KrtIrPoolFree(manager, KRT_POOL_BLOCK, block);
-}
-
-void KrtIrPoolFreeType(KrtIRPoolManager* manager, KrtIRType* type) {
-    KrtIrPoolFree(manager, KRT_POOL_TYPE, type);
 }
 
 void KrtIrPoolFreeVarVersion(KrtIRPoolManager* manager, KrtIRVarVersion* var) {
@@ -327,31 +318,6 @@ static int count_pool_objects(KrtIRObjectPool* pool) {
         node = node->next;
     }
     return count;
-}
-
-void KrtIrPoolDefrag(KrtIRPoolManager* manager, KrtPoolObjectType type) {
-    if (!manager || type < 0 || type >= KRT_POOL_COUNT) {
-        return;
-    }
-
-    KrtIRObjectPool* pool = &manager->pools[type];
-
-    int free_count = count_pool_objects(pool);
-    if (free_count < 2) {
-        return;
-    }
-
-    (void)free_count;
-}
-
-void KrtIrPoolDefragAll(KrtIRPoolManager* manager) {
-    if (!manager) {
-        return;
-    }
-
-    for (int i = 0; i < KRT_POOL_COUNT; i++) {
-        KrtIrPoolDefrag(manager, (KrtPoolObjectType)i);
-    }
 }
 
 int KrtIrPoolFragmentationRate(KrtIRPoolManager* manager, KrtPoolObjectType type) {
@@ -592,10 +558,6 @@ void KrtIrLazyFlush(KrtLazyAllocManager* manager) {
         return;
     }
 
-    if (manager->enable_coalesce) {
-        KrtIrLazyCoalesceAllocs(manager);
-    }
-
     KrtLazyOp* op = manager->pending;
     KrtLazyOp* prev = NULL;
 
@@ -630,46 +592,28 @@ void KrtIrLazyFlushBatch(KrtLazyAllocManager* manager, int max_ops) {
 
     int count = 0;
     KrtLazyOp* op = manager->pending;
+    KrtLazyOp* prev = NULL;
 
-    while (op && count < max_ops) {
-        if (!op->processed) {
+    while (op) {
+        KrtLazyOp* next = op->next;
+        if (!op->processed && count < max_ops) {
             lazy_execute_op(op);
             manager->processed_count++;
             count++;
         }
-        op = op->next;
-    }
-}
-
-void KrtIrLazyCoalesceAllocs(KrtLazyAllocManager* manager) {
-    if (!manager || !manager->enable_coalesce) {
-        return;
-    }
-
-    size_t size_histogram[8] = {0};
-
-    KrtLazyOp* op = manager->pending;
-    while (op) {
-        if (op->type == KRT_LAZY_OP_ALLOC && !op->processed) {
-            int bucket = 0;
-            size_t size = op->size;
-            while (size > 8 && bucket < 7) {
-                size >>= 1;
-                bucket++;
+        if (op->processed) {
+            if (prev) {
+                prev->next = next;
+            } else {
+                manager->pending = next;
             }
-            size_histogram[bucket]++;
+            lazy_recycle_op(manager, op);
+            manager->pending_count--;
+        } else {
+            prev = op;
         }
-        op = op->next;
+        op = next;
     }
-
-    int coalesced = 0;
-    for (int i = 0; i < 8; i++) {
-        if (size_histogram[i] > 4) {
-            coalesced++;
-        }
-    }
-
-    manager->coalesced_count += coalesced;
 }
 
 bool KrtIrLazyHasPending(KrtLazyAllocManager* manager) {
@@ -705,7 +649,6 @@ void KrtIrLazyPrintStats(KrtLazyAllocManager* manager) {
     printf("╠══════════════════════════════════════════════════╣\n");
     printf("║ Pending Operations:     %10d               ║\n", manager->pending_count);
     printf("║ Processed Operations:   %10d               ║\n", manager->processed_count);
-    printf("║ Coalesced Groups:       %10d               ║\n", manager->coalesced_count);
     printf("╠══════════════════════════════════════════════════╣\n");
     printf("║ Batch Size:             %10d               ║\n", manager->batch_size);
     printf("║ Coalesce Enabled:       %10s               ║\n", manager->enable_coalesce ? "Yes" : "No");

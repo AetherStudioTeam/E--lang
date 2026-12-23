@@ -40,7 +40,6 @@ typedef enum {
     KRT_POOL_INST,
     KRT_POOL_BLOCK,
     KRT_POOL_VALUE,
-    KRT_POOL_TYPE,
     KRT_POOL_VAR_VERSION,
     KRT_POOL_PHI,
     KRT_POOL_COUNT
@@ -75,19 +74,15 @@ void KrtIrPoolManagerDestroy(KrtIRPoolManager* manager);
 void* KrtIrPoolAlloc(KrtIRPoolManager* manager, KrtPoolObjectType type);
 KrtIRInst* KrtIrPoolAllocInst(KrtIRPoolManager* manager);
 KrtIRBasicBlock* KrtIrPoolAllocBlock(KrtIRPoolManager* manager);
-KrtIRType* KrtIrPoolAllocType(KrtIRPoolManager* manager);
 KrtIRVarVersion* KrtIrPoolAllocVarVersion(KrtIRPoolManager* manager);
 KrtIRPhi* KrtIrPoolAllocPhi(KrtIRPoolManager* manager);
 void KrtIrPoolFree(KrtIRPoolManager* manager, KrtPoolObjectType type, void* obj);
 void KrtIrPoolFreeInst(KrtIRPoolManager* manager, KrtIRInst* inst);
 void KrtIrPoolFreeBlock(KrtIRPoolManager* manager, KrtIRBasicBlock* block);
-void KrtIrPoolFreeType(KrtIRPoolManager* manager, KrtIRType* type);
 void KrtIrPoolFreeVarVersion(KrtIRPoolManager* manager, KrtIRVarVersion* var);
 void KrtIrPoolFreePhi(KrtIRPoolManager* manager, KrtIRPhi* phi);
 void KrtIrPoolClear(KrtIRPoolManager* manager, KrtPoolObjectType type);
 void KrtIrPoolClearAll(KrtIRPoolManager* manager);
-void KrtIrPoolDefrag(KrtIRPoolManager* manager, KrtPoolObjectType type);
-void KrtIrPoolDefragAll(KrtIRPoolManager* manager);
 int KrtIrPoolFragmentationRate(KrtIRPoolManager* manager, KrtPoolObjectType type);
 void KrtIrPoolPrintStats(KrtIRPoolManager* manager);
 int KrtIrPoolGetHitRate(KrtIRPoolManager* manager, KrtPoolObjectType type);
@@ -108,7 +103,6 @@ typedef struct {
     KrtLazyOp* free_list;
     int pending_count;
     int processed_count;
-    int coalesced_count;
 
     int batch_size;
     int enable_coalesce;
@@ -121,7 +115,6 @@ void KrtIrLazyRecordCopy(KrtLazyAllocManager* manager, void** target, void* sour
 void KrtIrLazyRecordInit(KrtLazyAllocManager* manager, void* target, size_t size);
 void KrtIrLazyFlush(KrtLazyAllocManager* manager);
 void KrtIrLazyFlushBatch(KrtLazyAllocManager* manager, int max_ops);
-void KrtIrLazyCoalesceAllocs(KrtLazyAllocManager* manager);
 bool KrtIrLazyHasPending(KrtLazyAllocManager* manager);
 int KrtIrLazyPendingCount(KrtLazyAllocManager* manager);
 void KrtIrLazyPrintStats(KrtLazyAllocManager* manager);

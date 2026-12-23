@@ -174,9 +174,16 @@ void KrtIrFunctionSetEntry(KrtIRBuilder* builder, KrtIRFunction* func) {
         return;
     }
     builder->current_function = func;
+    if (func->entry_block) {
+        KrtIrBlockSetCurrent(builder, func->entry_block);
+        return;
+    }
 
     KrtIRBasicBlock* entry = KrtIrBlockCreate(builder, "entry");
-    func->entry_block = entry;
+    if (!entry) {
+        builder->current_block = NULL;
+        return;
+    }
     KrtIrBlockSetCurrent(builder, entry);
 }
 
@@ -322,22 +329,6 @@ KrtIRBasicBlock* KrtIrBlockGetSucc(KrtIRBasicBlock* block, int index) {
     return block->succs[index];
 }
 
-void KrtIrBlockInvalidateCache(KrtIRBasicBlock* block) {
-    (void)block;
-}
-
-KrtIRInst* KrtIrBlockFindCachedInst(KrtIRBasicBlock* block, KrtIROpcode opcode) {
-    if (!block) {
-        return NULL;
-    }
-    for (int i = 0; i < block->inst_count; i++) {
-        if (block->insts[i] && block->insts[i]->opcode == opcode) {
-            return block->insts[i];
-        }
-    }
-    return NULL;
-}
-
 static KrtIRInst* ir_create_inst(KrtIRBuilder* builder, KrtIROpcode opcode) {
     if (!builder || !builder->current_block) {
         return NULL;
@@ -437,6 +428,26 @@ KrtIRValue KrtIrInteger(KrtUInt128 integer, KrtTokenType type) {
     return value;
 }
 
+static bool ir_imm_to_integer(const KrtIRValue* value, KrtUInt128* out) {
+    if (value->type == KRT_IR_VALUE_INTEGER) {
+        *out = value->data.integer;
+        return true;
+    }
+    if (value->type != KRT_IR_VALUE_IMM) {
+        return false;
+    }
+    double imm = value->data.imm;
+    if (!(imm >= -9223372036854775808.0 && imm < 9223372036854775808.0)) {
+        return false;
+    }
+    int64_t narrowed = (int64_t)imm;
+    if ((double)narrowed != imm) {
+        return false;
+    }
+    *out = (KrtUInt128)narrowed;
+    return true;
+}
+
 bool KrtIrFoldInteger(KrtIROpcode op, KrtIRValue lhs, KrtIRValue rhs, KrtIRValue* result) {
     if (!result || (lhs.type != KRT_IR_VALUE_INTEGER && lhs.type != KRT_IR_VALUE_IMM) ||
         (rhs.type != KRT_IR_VALUE_INTEGER && rhs.type != KRT_IR_VALUE_IMM)) {
@@ -450,8 +461,10 @@ bool KrtIrFoldInteger(KrtIROpcode op, KrtIRValue lhs, KrtIRValue rhs, KrtIRValue
     }
     int bits = KrtTokenIntegerBits(type);
     bool is_unsigned = KrtTokenIsUnsigned(type);
-    KrtUInt128 a = lhs.type == KRT_IR_VALUE_INTEGER ? lhs.data.integer : (KrtUInt128)(int64_t)lhs.data.imm;
-    KrtUInt128 b = rhs.type == KRT_IR_VALUE_INTEGER ? rhs.data.integer : (KrtUInt128)(int64_t)rhs.data.imm;
+    KrtUInt128 a = 0, b = 0;
+    if (!ir_imm_to_integer(&lhs, &a) || !ir_imm_to_integer(&rhs, &b)) {
+        return false;
+    }
     a = KrtIntegerNormalize(a, bits, is_unsigned);
     if (op != KRT_IR_LSHIFT && op != KRT_IR_RSHIFT) {
         b = KrtIntegerNormalize(b, bits, is_unsigned);
@@ -621,21 +634,17 @@ void KrtIrAlloc(KrtIRBuilder* builder, const char* name) {
 }
 
 KrtIRValue KrtIrAdd(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_ADD);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    return inst->result;
 }
 
 /* 双精度立即数: 物化时按位型装入(区别于整数编码的 IMM) */
@@ -651,247 +660,166 @@ KrtIRValue KrtIrImmF(KrtIRBuilder* builder, double value) {
 
 /* 浮点二元运算通用构造(FADD..FGE), 骨架同 KrtIrAdd */
 KrtIRValue KrtIrFloatBinary(KrtIRBuilder* builder, KrtIROpcode op, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, op);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        inst->result.value_type =
-            lhs.value_type == TOKEN_FLOAT32 && rhs.value_type == TOKEN_FLOAT32 ? TOKEN_FLOAT32 : TOKEN_FLOAT64;
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    inst->result.value_type =
+        lhs.value_type == TOKEN_FLOAT32 && rhs.value_type == TOKEN_FLOAT32 ? TOKEN_FLOAT32 : TOKEN_FLOAT64;
+    return inst->result;
 }
 
 KrtIRValue KrtIrSub(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_SUB);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    return inst->result;
 }
 
 KrtIRValue KrtIrMul(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_MUL);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    return inst->result;
 }
 
 KrtIRValue KrtIrDiv(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_DIV);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        result = inst->result;
-        if (builder->current_function) {
-            builder->current_function->uses_division = true;
-        }
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    if (builder->current_function) {
+        builder->current_function->uses_division = true;
+    }
+    return inst->result;
 }
 
 KrtIRValue KrtIrMod(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_MOD);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        result = inst->result;
-        if (builder->current_function) {
-            builder->current_function->uses_modulo = true;
-        }
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    if (builder->current_function) {
+        builder->current_function->uses_modulo = true;
+    }
+    return inst->result;
 }
 
 KrtIRValue KrtIrAnd(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_AND);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    return inst->result;
 }
 
 KrtIRValue KrtIrOr(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_OR);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    return inst->result;
 }
 
 KrtIRValue KrtIrXor(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_XOR);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    return inst->result;
 }
 
 KrtIRValue KrtIrLshift(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_LSHIFT);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    return inst->result;
 }
 
 KrtIRValue KrtIrRshift(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_RSHIFT);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
-}
-
-KrtIRValue KrtIrPow(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
-    if (!builder || !builder->current_block) {
-        return result;
-    }
-
-    KrtIRInst* inst = ir_create_inst(builder, KRT_IR_POW);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        result = inst->result;
-    }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    return inst->result;
 }
 
 KrtIRValue KrtIrCompare(KrtIRBuilder* builder, KrtIROpcode op, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, op);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        inst->result.value_type = TOKEN_BOOL;
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
-}
-
-KrtIRValue KrtIrPhi(KrtIRBuilder* builder, KrtIRValue* values, KrtIRBasicBlock** blocks, int count) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
-    if (!builder || !builder->current_block || !values || !blocks || count <= 0) {
-        return result;
-    }
-
-    KrtIRInst* inst = ir_create_inst(builder, KRT_IR_PHI);
-    if (inst) {
-        for (int i = 0; i < count; i++) {
-            ir_add_operand(inst, values[i]);
-        }
-        result = inst->result;
-    }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    inst->result.value_type = TOKEN_BOOL;
+    return inst->result;
 }
 
 void KrtIrJump(KrtIRBuilder* builder, KrtIRBasicBlock* target) {
@@ -957,12 +885,9 @@ void KrtIrNop(KrtIRBuilder* builder) {
 }
 
 KrtIRValue KrtIrCall(KrtIRBuilder* builder, const char* func_name, KrtIRValue* args, int arg_count) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
-    if (!builder || !func_name || !builder->current_block) {
-        return result;
+    if (!builder || !builder->module || !func_name || !builder->current_block || arg_count < 0 ||
+        (arg_count > 0 && !args)) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRFunction* callee = builder->module->functions;
@@ -970,7 +895,7 @@ KrtIRValue KrtIrCall(KrtIRBuilder* builder, const char* func_name, KrtIRValue* a
         callee = callee->next;
     }
     /* Preserve the semantic target even when its definition occurs later in the module. */
-    if (callee) {
+    if (callee && callee->params) {
         for (int i = 0; i < arg_count && i < callee->param_count; i++) {
             if (!callee->params[i].is_array && KrtTokenIntegerBits(callee->params[i].type)) {
                 args[i] = KrtIrCast(builder, args[i], callee->params[i].type);
@@ -978,47 +903,46 @@ KrtIRValue KrtIrCall(KrtIRBuilder* builder, const char* func_name, KrtIRValue* a
         }
     }
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_CALL);
-    if (inst) {
-        inst->result.value_type = callee ? callee->return_type : TOKEN_EOF;
-        KrtIRValue name_val = {0};
-        name_val.type = KRT_IR_VALUE_FUNCTION;
-        name_val.data.function_name = KrtIrArenaStrdup(builder->arena, func_name);
-        if (!name_val.data.function_name) {
-            KRT_COMPILE_ERROR("Unable to allocate IR call target name");
-        }
-        ir_add_operand(inst, name_val);
-
-        for (int i = 0; i < arg_count; i++) {
-            ir_add_operand(inst, args[i]);
-        }
-
-        result = inst->result;
-
-        if (builder->current_function) {
-            builder->current_function->has_calls = 1;
-        }
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    inst->result.value_type = callee ? callee->return_type : TOKEN_EOF;
+    KrtIRValue name_val = {0};
+    name_val.type = KRT_IR_VALUE_FUNCTION;
+    name_val.data.function_name = KrtIrArenaStrdup(builder->arena, func_name);
+    if (!name_val.data.function_name) {
+        KRT_COMPILE_ERROR("Unable to allocate IR call target name");
+    }
+    ir_add_operand(inst, name_val);
+
+    for (int i = 0; i < arg_count; i++) {
+        ir_add_operand(inst, args[i]);
+    }
+
+    if (builder->current_function) {
+        builder->current_function->has_calls = 1;
+    }
+    return inst->result;
 }
 
 KrtIRValue KrtIrSyscall(KrtIRBuilder* builder, KrtIRValue syscall_num, KrtIRValue* args, int arg_count) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
-    if (!builder || !builder->current_block) {
-        return result;
+    if (!builder || !builder->current_block || arg_count < 0 || (arg_count > 0 && !args)) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
+    }
+    if (arg_count > 6) {
+        KrtError("IR syscall supports at most 6 arguments (got %d)", arg_count);
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_SYSCALL);
-    if (inst) {
-        ir_add_operand(inst, syscall_num);
-        for (int i = 0; i < arg_count && i < 6; i++) {
-            ir_add_operand(inst, args[i]);
-        }
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, syscall_num);
+    for (int i = 0; i < arg_count; i++) {
+        ir_add_operand(inst, args[i]);
+    }
+    return inst->result;
 }
 
 KrtIRValue KrtIrImm(KrtIRBuilder* builder, double value) {
@@ -1067,8 +991,8 @@ KrtIRValue KrtIrCallIndirect(KrtIRBuilder* builder, KrtIRValue callee, KrtIRValu
     /* The ABI carries a trailing hidden closure-environment argument, so a
      * call passes one more value than the source-level signature declares. */
     int declared = signature ? signature->parameter_count : 0;
-    if (!builder || !builder->current_function || !signature || count < 0 || count != declared + 1 ||
-        (count && !args) || (declared > 0 && !signature->parameters)) {
+    if (!builder || !builder->current_function || !signature || declared < 0 || declared == INT_MAX || count < 0 ||
+        (long long)count != (long long)declared + 1 || (count && !args) || (declared > 0 && !signature->parameters)) {
         return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
     for (int i = 0; i < declared; i++) {
@@ -1089,13 +1013,6 @@ KrtIRValue KrtIrCallIndirect(KrtIRBuilder* builder, KrtIRValue callee, KrtIRValu
     inst->result.value_type = signature->result.is_array ? TOKEN_EOF : KrtSourceStorage(signature->result);
     builder->current_function->has_calls = 1;
     return inst->result;
-}
-
-KrtIRValue KrtIrTemp(KrtIRBuilder* builder) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-    return result;
 }
 
 KrtIRValue KrtIrArg(KrtIRBuilder* builder, int index) {
@@ -1152,28 +1069,24 @@ KrtIRValue KrtIrLoadPtr(KrtIRBuilder* builder, KrtIRValue base, int offset) {
 }
 
 KrtIRValue KrtIrLoadPtrSized(KrtIRBuilder* builder, KrtIRValue base, int offset, int size) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_LOADPTR);
-    if (inst) {
-        ir_add_operand(inst, base);
-        KrtIRValue offset_val = {0};
-        offset_val.type = KRT_IR_VALUE_IMM;
-        offset_val.data.imm = (double)offset;
-        ir_add_operand(inst, offset_val);
-        KrtIRValue size_val = {0};
-        size_val.type = KRT_IR_VALUE_IMM;
-        size_val.data.imm = (double)size;
-        ir_add_operand(inst, size_val);
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, base);
+    KrtIRValue offset_val = {0};
+    offset_val.type = KRT_IR_VALUE_IMM;
+    offset_val.data.imm = (double)offset;
+    ir_add_operand(inst, offset_val);
+    KrtIRValue size_val = {0};
+    size_val.type = KRT_IR_VALUE_IMM;
+    size_val.data.imm = (double)size;
+    ir_add_operand(inst, size_val);
+    return inst->result;
 }
 
 void KrtIrStorePtr(KrtIRBuilder* builder, KrtIRValue base, int offset, KrtIRValue value) {
@@ -1223,55 +1136,43 @@ void KrtIrArrayStoreSized(KrtIRBuilder* builder, KrtIRValue array, KrtIRValue in
 }
 
 KrtIRValue KrtIrStrcat(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_STRCAT);
-    if (inst) {
-        ir_add_operand(inst, lhs);
-        ir_add_operand(inst, rhs);
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, lhs);
+    ir_add_operand(inst, rhs);
+    return inst->result;
 }
 
 KrtIRValue KrtIrIntToString(KrtIRBuilder* builder, KrtIRValue value) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_INT_TO_STRING);
-    if (inst) {
-        ir_add_operand(inst, value);
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, value);
+    return inst->result;
 }
 
 KrtIRValue KrtIrDoubleToString(KrtIRBuilder* builder, KrtIRValue value) {
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_DOUBLE_TO_STRING);
-    if (inst) {
-        ir_add_operand(inst, value);
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, value);
+    return inst->result;
 }
 
 KrtIRValue KrtIrCast(KrtIRBuilder* builder, KrtIRValue value, KrtTokenType target_type) {
@@ -1280,25 +1181,21 @@ KrtIRValue KrtIrCast(KrtIRBuilder* builder, KrtIRValue value, KrtTokenType targe
         (value.type == KRT_IR_VALUE_TEMP || value.type == KRT_IR_VALUE_INTEGER)) {
         return value;
     }
-    KrtIRValue result = {0};
-    result.type = KRT_IR_VALUE_TEMP;
-    result.data.index = builder ? builder->temp_counter++ : 0;
-
     if (!builder || !builder->current_block) {
-        return result;
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
 
     KrtIRInst* inst = ir_create_inst(builder, KRT_IR_CAST);
-    if (inst) {
-        ir_add_operand(inst, value);
-        KrtIRValue type_val = {0};
-        type_val.type = KRT_IR_VALUE_IMM;
-        type_val.data.imm = (double)target_type;
-        ir_add_operand(inst, type_val);
-        inst->result.value_type = target_type;
-        result = inst->result;
+    if (!inst) {
+        return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
-    return result;
+    ir_add_operand(inst, value);
+    KrtIRValue type_val = {0};
+    type_val.type = KRT_IR_VALUE_IMM;
+    type_val.data.imm = (double)target_type;
+    ir_add_operand(inst, type_val);
+    inst->result.value_type = target_type;
+    return inst->result;
 }
 
 KrtIRGlobal* KrtIrModuleAddGlobal(KrtIRBuilder* builder, const char* name, KrtTokenType type) {
@@ -1574,7 +1471,7 @@ void KrtIrModuleSetGlobalNumberInitializer(KrtIRGlobal* global, double value) {
 }
 
 KrtUInt128 KrtIrGlobalInitialBits(const KrtIRGlobal* global) {
-    if (!global->has_initializer) {
+    if (!global || !global->has_initializer) {
         return 0;
     }
     if (global->is_integer_initializer) {
