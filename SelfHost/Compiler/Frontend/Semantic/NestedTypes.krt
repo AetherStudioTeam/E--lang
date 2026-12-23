@@ -596,6 +596,7 @@ KrtUsingScope KrtNativeAliasNameFrame(KrtUsingScope original) {
     while (original != null) {
         KrtUsingScope copy = KrtParserUsingScope(null,null,original.source_start);
         copy.namespace_scope = original.namespace_scope; copy.imports = original.imports;
+        copy.type_owner = original.type_owner;
         if (first == null) { first = copy; } else { tail.parent = copy; }
         tail = copy; original = original.parent;
     }

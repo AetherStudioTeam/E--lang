@@ -6,6 +6,7 @@ bool KrtNativeBoundMethodGroupProbe(KrtAstNode target,KrtNativeBinding binding) 
     int32 saved_error=binding.module.native_error;int64 saved_start=binding.error_start;
     KrtNativeClosureProbeState transaction=KrtNativeClosureProbeBegin(binding.module);
     KrtNativeBinding probe=KrtNativeMakeBindingProbe(binding);
+    if(probe==null){KrtNativeClosureProbeEnd(binding.module,transaction);binding.module.native_error=saved_error;binding.error_start=saved_start;return false;}
     KrtAstNode receiver=KrtNativeCloneAst(target.left,binding.unit.native_context,false);
     bool valid=KrtNativeBindExpression(receiver,probe)&&receiver.native_type!=null&&
         !receiver.native_array&&receiver.native_pointer_depth==0&&

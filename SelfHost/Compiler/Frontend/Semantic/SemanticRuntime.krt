@@ -86,7 +86,7 @@ bool KrtAbiWidePhysicalBoundary(KrtAstNode type,int32 depth){
 
 bool KrtAbiWideCallback(KrtAstNode type,int32 depth){
     if(type==null||depth>64){return false;}
-    if(type.native_array||type.native_pointer_depth>0||type.native_fixed_length>0){return KrtAbiWideCallback(KrtNativeArrayElement(type),depth+1);}
+    if(type.native_array||type.native_pointer_depth>0||type.native_fixed_length>0){KrtAstNode element=KrtNativeArrayElement(type);bool wide=KrtAbiWideCallback(element,depth+1);delete element;return wide;}
     return type.native_function_pointer!=null&&KrtAbiWideFunctionShape(type.native_function_pointer,depth+1);
 }
 
@@ -105,11 +105,11 @@ void KrtAbiShape(KrtAbiBytes bytes,KrtAstNode type,KrtAbiSignature signature,int
     KrtAbiByte(bytes,type.native_ref?1:0);KrtAbiByte(bytes,type.native_nullable?1:0);KrtAbiLong(bytes,type.native_pointee_nullable);
     if(type.native_fixed_length>0){
         KrtAbiByte(bytes,70);KrtAbiWord(bytes,type.native_fixed_length);KrtAbiWord(bytes,type.native_storage_size);KrtAbiWord(bytes,type.native_alignment);
-        KrtAbiShape(bytes,KrtNativeArrayElement(type),signature,source,depth+1);return;
+        KrtAstNode element=KrtNativeArrayElement(type);KrtAbiShape(bytes,element,signature,source,depth+1);delete element;return;
     }
-    if(type.native_array){KrtAbiByte(bytes,65);KrtAbiWord(bytes,KrtNativeSemanticStride(type));KrtAbiShape(bytes,KrtNativeArrayElement(type),signature,source,depth+1);return;}
+    if(type.native_array){KrtAbiByte(bytes,65);KrtAbiWord(bytes,KrtNativeSemanticStride(type));KrtAstNode element=KrtNativeArrayElement(type);KrtAbiShape(bytes,element,signature,source,depth+1);delete element;return;}
     if(type.native_string){KrtAbiByte(bytes,83);return;}
-    if(type.native_pointer_depth>0||type.native_stride>0){KrtAbiByte(bytes,80);KrtAbiWord(bytes,KrtNativeSemanticStride(type));KrtAbiShape(bytes,KrtNativeArrayElement(type),signature,source,depth+1);return;}
+    if(type.native_pointer_depth>0||type.native_stride>0){KrtAbiByte(bytes,80);KrtAbiWord(bytes,KrtNativeSemanticStride(type));KrtAstNode element=KrtNativeArrayElement(type);KrtAbiShape(bytes,element,signature,source,depth+1);delete element;return;}
     if(type.native_void_pointer){KrtAbiByte(bytes,86);return;}
     if(type.native_function_pointer!=null){
         KrtAstNode shape=type.native_function_pointer;bool wide=KrtAbiWideFunctionShape(shape,0);if(wide){KrtAbiMarkWidePhysical(signature);}
@@ -123,6 +123,7 @@ void KrtAbiShape(KrtAbiBytes bytes,KrtAstNode type,KrtAbiSignature signature,int
     }
     KrtAstNode scalar=KrtAstMake(KrtAstKind.Type,type.start,0);KrtNativeCopyType(scalar,type);scalar.native_ref=false;
     KrtLinkName name=KrtLinkNameNew();KrtLinkType(name,scalar,source,0);KrtAbiByte(bytes,105);KrtAbiName(bytes,name);
+    delete name.bytes; delete name; delete scalar;
 }
 
 KrtAbiSignature KrtAbiFunction(KrtAstNode declaration,KrtAstNode module,int64 source,bool include_result){
@@ -144,7 +145,7 @@ KrtAbiSignature KrtAbiFunction(KrtAstNode declaration,KrtAstNode module,int64 so
     shape.native_scope=declaration.native_scope;shape.native_context=declaration.native_context;shape.native_using_scope=declaration.native_using_scope;
     shape.type_start=declaration.type_start;shape.type_length=declaration.type_length;shape.parameter_count=declaration.parameter_count;
     shape.parameter_type_starts=declaration.parameter_type_starts;shape.parameter_type_lengths=declaration.parameter_type_lengths;shape.parameter_refs=declaration.parameter_refs;
-    if(!KrtNativePrepareFunctionShape(shape,module,source)){result.supported=false;result.contract.ok=false;return result;}
+    if(!KrtNativePrepareFunctionShape(shape,module,source)){result.supported=false;result.contract.ok=false;if(shape.native_probe_owner==null){delete shape;}return result;}
     if(declaration.native_owner!=null){KrtAbiRegister(result,declaration.native_owner,source);}
     if(declaration.op==220||declaration.native_external_constructor){result.uses_named=true;}
     KrtAstNode parameter=shape.declarations;index=0;
@@ -157,7 +158,7 @@ KrtAbiSignature KrtAbiFunction(KrtAstNode declaration,KrtAstNode module,int64 so
     if(include_result){KrtAbiByte(result.contract,shape.native_readonly?1:0);if(!shape.native_readonly){if(KrtAbiWidePhysicalBoundary(shape.native_type,0)){KrtAbiMarkWidePhysical(result);}KrtAbiShape(result.contract,shape.native_type,result,source,0);KrtAbiByte(result.contract,KrtNativeInlineValue(shape.native_type)?1:0);}}
     if(result.uses_wide_physical){KrtAbiText(result.contract,"KRTWIDE3");}
     int32 shape_end=result.contract.count;
-    if(result.uses_named){result.contract.data[6]=result.uses_class_protocol?52:51;KrtAbiWord(result.contract,0);return result;}
+    if(result.uses_named){result.contract.data[6]=result.uses_class_protocol?52:51;KrtAbiWord(result.contract,0);if(shape.native_probe_owner==null){delete shape;}return result;}
     // Discovery can insert a preceding graph node, so restart after each new
     // record. Layout is immutable and pointer cycles are nominal references.
     bool pending=true;int32 processed=0;
@@ -179,6 +180,7 @@ KrtAbiSignature KrtAbiFunction(KrtAstNode declaration,KrtAstNode module,int64 so
                         KrtLinkName field_name=KrtLinkNameNew();int64 character=0;
                         while(character<field.name_length){KrtLinkByte(field_name,(int32)KrtNameAt(source,field.name_start,field.name_length,character));character=character+1;}
                         KrtAbiName(item.layout,field_name);KrtAbiWord(item.layout,field.native_offset);KrtAbiWord(item.layout,KrtNativeValueStorage(field));KrtAbiWord(item.layout,KrtNativeValueAlignment(field));
+                        delete field_name.bytes; delete field_name;
                         KrtAbiShape(item.layout,field,result,source,0);
                     }
                     field=field.next;
@@ -191,6 +193,7 @@ KrtAbiSignature KrtAbiFunction(KrtAstNode declaration,KrtAstNode module,int64 so
     KrtAbiWord(result.contract,processed);KrtAbiType item=result.types;
     while(item!=null){if(item.layout==null){result.contract.ok=false;break;}KrtAbiWord(result.contract,item.layout.count);KrtAbiAppend(result.contract,item.layout);item=item.next;}
     if(result.uses_named){result.contract.count=shape_end;result.contract.data[6]=result.uses_class_protocol?52:51;if(result.uses_wide_physical){KrtAbiText(result.contract,"KRTWIDE3");}KrtAbiWord(result.contract,0);}
+    if(shape.native_probe_owner==null){delete shape;}
     return result;
 }
 
@@ -239,9 +242,10 @@ void KrtLinkText(KrtLinkName name, string value) {
 }
 
 void KrtLinkNumber(KrtLinkName name, int32 value) {
-    if (value < 0) { KrtLinkByte(name, 45); value = -value; }
-    int32 divisor = 1000000000; while (divisor > value && divisor > 1) { divisor = divisor / 10; }
-    while (divisor > 0) { KrtLinkByte(name, 48 + (value / divisor) % 10); divisor = divisor / 10; }
+    int64 magnitude = value;
+    if (magnitude < 0) { KrtLinkByte(name, 45); magnitude = -magnitude; }
+    int64 divisor = 1000000000; while (divisor > magnitude && divisor > 1) { divisor = divisor / 10; }
+    while (divisor > 0) { KrtLinkByte(name, 48 + (int32)((magnitude / divisor) % 10)); divisor = divisor / 10; }
 }
 
 void KrtLinkDeclaration(KrtLinkName name, KrtAstNode declaration, int64 source) {
@@ -498,23 +502,23 @@ KrtAbiBytes KrtModuleTypeIdentity(KrtAstNode declaration, int64 source) {
 KrtAbiBytes KrtModuleGeneratorIdentity(KrtAstNode declaration,int64 source){
     KrtAbiBytes identity=KrtAbiNew();KrtAbiText(identity,"KRTGENERATOR3");KrtAbiWord(identity,declaration.native_generator_role);
     KrtAstNode factory=declaration.native_generator.factory;KrtLinkName name=KrtLinkNameNew();
-    if(factory.native_owner!=null){KrtAstNode owner_shape=KrtAstMake(KrtAstKind.Type,factory.native_owner.start,0);owner_shape.native_type=factory.native_owner;KrtLinkType(name,owner_shape,source,0);KrtLinkByte(name,46);int64 character=0;
+    if(factory.native_owner!=null){KrtAstNode owner_shape=KrtAstMake(KrtAstKind.Type,factory.native_owner.start,0);owner_shape.native_type=factory.native_owner;KrtLinkType(name,owner_shape,source,0);delete owner_shape;KrtLinkByte(name,46);int64 character=0;
         while(character<factory.name_length){KrtLinkByte(name,(int32)KrtNameAt(source,factory.name_start,factory.name_length,character));character=character+1;}}
     else{KrtLinkDeclaration(name,factory,source);}
-    KrtAbiName(identity,name);KrtAstNode argument=factory.native_type_arguments;int32 arguments=0;
+    KrtAbiName(identity,name);delete name.bytes;delete name;KrtAstNode argument=factory.native_type_arguments;int32 arguments=0;
     while(argument!=null){arguments=arguments+1;argument=argument.next;}KrtAbiWord(identity,arguments);argument=factory.native_type_arguments;
-    while(argument!=null){KrtLinkName shape=KrtLinkNameNew();KrtLinkType(shape,argument,source,0);KrtAbiName(identity,shape);argument=argument.next;}
+    while(argument!=null){KrtLinkName shape=KrtLinkNameNew();KrtLinkType(shape,argument,source,0);KrtAbiName(identity,shape);delete shape.bytes;delete shape;argument=argument.next;}
     KrtAbiWord(identity,factory.parameter_count);KrtAstNode parameter=factory.declarations;int32 parameters=0;
-    while(parameter!=null){KrtLinkName shape=KrtLinkNameNew();KrtLinkType(shape,parameter,source,0);KrtAbiName(identity,shape);parameters=parameters+1;parameter=parameter.next;}
+    while(parameter!=null){KrtLinkName shape=KrtLinkNameNew();KrtLinkType(shape,parameter,source,0);KrtAbiName(identity,shape);delete shape.bytes;delete shape;parameters=parameters+1;parameter=parameter.next;}
     if(parameters!=factory.parameter_count){identity.ok=false;return identity;}
-    KrtLinkName result=KrtLinkNameNew();KrtLinkType(result,factory,source,0);KrtAbiName(identity,result);
+    KrtLinkName result=KrtLinkNameNew();KrtLinkType(result,factory,source,0);KrtAbiName(identity,result);delete result.bytes;delete result;
     if(factory.native_closure_function){
         KrtAbiText(identity,"KRTANONYMOUS3");KrtSourceFile origin=KrtSourcesOriginFile(factory.start);
         int64 path=origin!=null?KrtSourcesIdentityPath(origin):(int64)"<source>";int64 length=KrtDriverStringLength(path);KrtAbiWord(identity,(int32)length);
         unsafe(using krt.mem;){byte* text=(byte*)path;int64 index=0;while(index<length){KrtAbiByte(identity,text[index++]);}}
         KrtAbiLong(identity,(uint64)KrtSourcesOriginalPosition(factory.start));
         KrtNativeCapture capture=factory.native_captures;int32 captures=0;while(capture!=null){captures++;capture=capture.next;}KrtAbiWord(identity,captures);
-        capture=factory.native_captures;while(capture!=null){KrtAbiWord(identity,capture.index);KrtLinkName shape=KrtLinkNameNew();KrtLinkType(shape,capture.provider,source,0);KrtAbiName(identity,shape);capture=capture.next;}
+        capture=factory.native_captures;while(capture!=null){KrtAbiWord(identity,capture.index);KrtLinkName shape=KrtLinkNameNew();KrtLinkType(shape,capture.provider,source,0);KrtAbiName(identity,shape);delete shape.bytes;delete shape;capture=capture.next;}
     }
     if(!KrtNativeAccessExported(factory)){
         int64 authority=KrtModulesSourceAuthority(factory.start);int64 length=authority!=0?KrtDriverStringLength(authority):0;
@@ -529,7 +533,7 @@ KrtAbiBytes KrtModuleValueIdentity(KrtAstNode type, int64 source) {
         return KrtModuleTypeIdentity(type.native_type,source);
     }
     KrtAbiBytes identity = KrtAbiNew(); KrtAbiText(identity,"KRTVALUE3");
-    KrtLinkName name = KrtLinkNameNew(); KrtLinkType(name,type,source,0); KrtAbiName(identity,name); return identity;
+    KrtLinkName name = KrtLinkNameNew(); KrtLinkType(name,type,source,0); KrtAbiName(identity,name); delete name.bytes; delete name; return identity;
 }
 
 uint64 KrtModuleTypeHash(KrtAstNode declaration, int64 source) {
@@ -555,6 +559,7 @@ KrtLinkName KrtModuleImplementationName(KrtAstNode method,KrtAstNode module,int6
     KrtAstNode result=KrtAstMake(KrtAstKind.Type,method.start,0);
     if(!KrtNativeSignatureType(result,method,-1,module,source)){identity.ok=false;}
     KrtLinkName shape=KrtLinkNameNew();KrtLinkType(shape,result,source,0);KrtAbiName(identity,shape);
+    delete shape.bytes; delete shape; delete result;
     KrtLinkName name=KrtModuleDescriptorName(identity);
     if(name.valid){
         name.bytes[4]=82;
@@ -569,7 +574,7 @@ KrtAbiBytes KrtModuleGlobalIdentity(KrtAstNode declaration,KrtAstNode owner,int6
     else{KrtAbiWord(identity,0);}
     KrtLinkName name=KrtLinkNameNew();if(owner==null){KrtLinkDeclaration(name,declaration,source);}
     else{int64 index=0;while(index<declaration.name_length){KrtLinkByte(name,(int32)KrtNameAt(source,declaration.name_start,declaration.name_length,index));index=index+1;}}
-    KrtAbiName(identity,name);
+    KrtAbiName(identity,name);delete name.bytes;delete name;
     if(!KrtNativeAccessExported(declaration)){
         if(declaration.native_runtime_builtin){
             KrtAbiText(identity,"KRTMANAGED");KrtAbiText(identity,KrtManagedRegistryProtocol());return identity;
@@ -602,20 +607,22 @@ KrtAbiBytes KrtModuleMethodIdentity(KrtAstNode method, KrtAstNode module, int64 
     KrtAbiWord(identity,owner.count); KrtAbiAppend(identity,owner);
     KrtLinkName name = KrtLinkNameNew(); int64 character = 0;
     while (character < slot.name_length) { KrtLinkByte(name,(int32)KrtNameAt(source,slot.name_start,slot.name_length,character)); character = character + 1; }
-    KrtAbiName(identity,name); KrtAbiByte(identity,slot.native_static ? 1 : 0);
+    KrtAbiName(identity,name); delete name.bytes; delete name; KrtAbiByte(identity,slot.native_static ? 1 : 0);
     bool wide_physical=false;int32 first = slot.native_static ? 0 : 1; KrtAbiWord(identity,slot.parameter_count-first);
     while (first < slot.parameter_count) {
         KrtAstNode parameter = KrtAstMake(KrtAstKind.Type,slot.start,0);
-        if (!KrtNativeSignatureType(parameter,slot,first,module,source)) { identity.ok = false; return identity; }
+        if (!KrtNativeSignatureType(parameter,slot,first,module,source)) { delete parameter; identity.ok = false; return identity; }
         parameter.native_ref = slot.parameter_refs[first];
         if(KrtAbiWidePhysicalBoundary(parameter,0)){wide_physical=true;}
         KrtLinkName parameter_name = KrtLinkNameNew(); KrtLinkType(parameter_name,parameter,source,0); KrtAbiName(identity,parameter_name);
+        delete parameter_name.bytes; delete parameter_name; delete parameter;
         first = first + 1;
     }
     if(slot.type_length>0&&!KrtNativeSpanWord(source,slot.type_start,slot.type_length,"void")){
         KrtAstNode result=KrtAstMake(KrtAstKind.Type,slot.start,0);
-        if(!KrtNativeSignatureType(result,slot,-1,module,source)){identity.ok=false;return identity;}
+        if(!KrtNativeSignatureType(result,slot,-1,module,source)){delete result;identity.ok=false;return identity;}
         if(KrtAbiWidePhysicalBoundary(result,0)){wide_physical=true;}
+        delete result;
     }
     if(wide_physical){KrtAbiText(identity,"KRTWIDE3");}
     return identity;
@@ -662,10 +669,10 @@ void KrtModuleGenericDefinition(KrtAbiBytes bytes,KrtAstNode type,int64 source){
 void KrtModuleGenericActual(KrtAbiBytes bytes,KrtAstNode type,int64 source,int32 depth){
     if(type==null||depth>64){bytes.ok=false;return;}
     if(type.native_nullable){KrtAbiByte(bytes,81);}
-    if(type.native_fixed_length>0){KrtAbiByte(bytes,70);KrtAbiWord(bytes,type.native_fixed_length);KrtModuleGenericActual(bytes,KrtNativeArrayElement(type),source,depth+1);return;}
-    if(type.native_array){KrtAbiByte(bytes,65);KrtModuleGenericActual(bytes,KrtNativeArrayElement(type),source,depth+1);return;}
+    if(type.native_fixed_length>0){KrtAbiByte(bytes,70);KrtAbiWord(bytes,type.native_fixed_length);KrtAstNode element=KrtNativeArrayElement(type);KrtModuleGenericActual(bytes,element,source,depth+1);delete element;return;}
+    if(type.native_array){KrtAbiByte(bytes,65);KrtAstNode element=KrtNativeArrayElement(type);KrtModuleGenericActual(bytes,element,source,depth+1);delete element;return;}
     if(type.native_pointer_depth>0||(!type.native_string&&type.native_stride>0&&type.native_function_pointer==null)){
-        KrtAbiByte(bytes,80);KrtModuleGenericActual(bytes,KrtNativeArrayElement(type),source,depth+1);return;
+        KrtAbiByte(bytes,80);KrtAstNode element=KrtNativeArrayElement(type);KrtModuleGenericActual(bytes,element,source,depth+1);delete element;return;
     }
     if(type.native_function_pointer!=null){
         KrtAstNode signature=type.native_function_pointer;KrtAbiByte(bytes,102);KrtAbiWord(bytes,3);KrtAbiWord(bytes,signature.parameter_count);
@@ -678,14 +685,14 @@ void KrtModuleGenericActual(KrtAbiBytes bytes,KrtAstNode type,int64 source,int32
         KrtAstNode definition=type.native_type.native_generic_origin!=null?type.native_type.native_generic_origin:type.native_type;
         if (type.native_type.native_owner != null) {
             KrtAbiByte(bytes,74); KrtAstNode owner_shape=KrtAstMake(KrtAstKind.Type,type.start,0); owner_shape.native_type=type.native_type.native_owner;
-            KrtModuleGenericActual(bytes,owner_shape,source,depth + 1);
+            KrtModuleGenericActual(bytes,owner_shape,source,depth + 1); delete owner_shape;
         }
         KrtModuleGenericDefinition(bytes,definition,source);KrtAstNode argument=type.native_type.native_type_arguments;int32 arguments=0;
         while(argument!=null){arguments=arguments+1;argument=argument.next;}KrtAbiWord(bytes,arguments);argument=type.native_type.native_type_arguments;
         while(argument!=null){KrtModuleGenericActual(bytes,argument,source,depth+1);argument=argument.next;}return;
     }
     KrtAstNode scalar=KrtAstMake(KrtAstKind.Type,type.start,0);KrtNativeCopyType(scalar,type);scalar.native_ref=false;scalar.native_nullable=false;
-    KrtLinkName name=KrtLinkNameNew();KrtLinkType(name,scalar,source,0);KrtAbiByte(bytes,83);KrtAbiName(bytes,name);delete scalar;
+    KrtLinkName name=KrtLinkNameNew();KrtLinkType(name,scalar,source,0);KrtAbiByte(bytes,83);KrtAbiName(bytes,name);delete name.bytes;delete name;delete scalar;
 }
 
 void KrtModuleGenericSuffixes(KrtAbiBytes bytes,KrtAstNode suffix,int32 depth){
@@ -741,7 +748,7 @@ void KrtModuleGenericSyntax(KrtAbiBytes bytes,KrtAstNode syntax,KrtAstNode metho
 KrtAbiBytes KrtModuleGenericMethod(KrtAstNode method,KrtAstNode module,int64 source){
     KrtAbiBytes bytes=KrtAbiNew();KrtAbiText(bytes,"KRTGENERICMETHOD3");
     KrtLinkName name=KrtLinkNameNew();int64 character=0;
-    while(character<method.name_length){KrtLinkByte(name,(int32)KrtNameAt(source,method.name_start,method.name_length,character));character=character+1;}KrtAbiName(bytes,name);
+    while(character<method.name_length){KrtLinkByte(name,(int32)KrtNameAt(source,method.name_start,method.name_length,character));character=character+1;}KrtAbiName(bytes,name);delete name.bytes;delete name;
     KrtAbiByte(bytes,method.native_static?1:0);KrtAbiWord(bytes,KrtNativeAccessMode(method));KrtAbiByte(bytes,(method.syntax_modifiers&16)!=0?1:0);
     KrtAstNode parameter=method.native_generic_parameters;int32 arity=0;while(parameter!=null){arity=arity+1;parameter=parameter.next;}KrtAbiWord(bytes,arity);
     int32 index=method.native_static?0:1;KrtAbiWord(bytes,method.parameter_count-index);
@@ -803,7 +810,7 @@ void KrtModuleAbiLayoutPrefix(KrtAbiBytes bytes, KrtAstNode type, KrtAbiSignatur
         while (value != null) {
             KrtLinkName name = KrtLinkNameNew(); int64 character = 0;
             while (character < value.name_length) { KrtLinkByte(name,(int32)KrtNameAt(source,value.name_start,value.name_length,character)); character = character + 1; }
-            KrtAbiName(bytes,name); KrtAbiLong(bytes,(uint64)value.value); value = value.next;
+            KrtAbiName(bytes,name); delete name.bytes; delete name; KrtAbiLong(bytes,(uint64)value.value); value = value.next;
         }
     } else { KrtAbiWord(bytes,0); }
     KrtModuleAbiMember methods = null; KrtAstNode method = KrtNativeTypeMemberFirst(type);
@@ -825,14 +832,15 @@ void KrtModuleAbiLayoutPrefix(KrtAbiBytes bytes, KrtAstNode type, KrtAbiSignatur
             KrtAbiByte(contract,method.native_virtual?1:0); KrtAbiByte(contract,method.native_abstract?1:0);
             KrtAbiByte(contract,(method.syntax_modifiers&16)!=0?1:0); KrtAbiWord(contract,KrtNativeAccessMode(method));
             KrtAstNode result = KrtAstMake(KrtAstKind.Type,method.start,0);
-            if (!KrtNativeSignatureType(result,method,-1,signature.module,source)) { bytes.ok = false; signature.supported = false; return; }
+            if (!KrtNativeSignatureType(result,method,-1,signature.module,source)) { delete result; bytes.ok = false; signature.supported = false; return; }
             bool result_void = method.type_length==0 || KrtNativeSpanWord(source,method.type_start,method.type_length,"void");
             KrtAbiByte(contract,result_void?1:0); if (!result_void) { KrtAbiShape(contract,result,signature,source,0); }
+            delete result;
             int32 index = method.native_static?0:1;
             while (index < method.parameter_count) {
                 KrtAstNode parameter = KrtAstMake(KrtAstKind.Type,method.start,0);
-                if (!KrtNativeSignatureType(parameter,method,index,signature.module,source)) { bytes.ok = false; signature.supported = false; return; }
-                parameter.native_ref = method.parameter_refs[index]; KrtAbiShape(contract,parameter,signature,source,0); index = index + 1;
+                if (!KrtNativeSignatureType(parameter,method,index,signature.module,source)) { delete parameter; bytes.ok = false; signature.supported = false; return; }
+                parameter.native_ref = method.parameter_refs[index]; KrtAbiShape(contract,parameter,signature,source,0); delete parameter; index = index + 1;
             }
             methods = KrtModuleAbiMemberInsert(methods,contract);
         }
@@ -844,7 +852,7 @@ void KrtModuleAbiLayoutPrefix(KrtAbiBytes bytes, KrtAstNode type, KrtAbiSignatur
         if (field.native_static) {
             KrtAbiBytes contract = KrtAbiNew(); KrtLinkName name = KrtLinkNameNew(); int64 character = 0;
             while (character < field.name_length) { KrtLinkByte(name,(int32)KrtNameAt(source,field.name_start,field.name_length,character)); character = character + 1; }
-            KrtAbiName(contract,name); KrtAbiWord(contract,KrtNativeAccessMode(field)); KrtAbiByte(contract,field.native_readonly?1:0);
+            KrtAbiName(contract,name); delete name.bytes; delete name; KrtAbiWord(contract,KrtNativeAccessMode(field)); KrtAbiByte(contract,field.native_readonly?1:0);
             KrtAbiShape(contract,field,signature,source,0); statics = KrtModuleAbiMemberInsert(statics,contract);
         }
         field = field.next;
@@ -877,7 +885,7 @@ KrtAbiSignature KrtModuleTypeSignature(KrtAstNode type, KrtAstNode module, int64
         if (!field.native_static && type.value != 4) {
             KrtLinkName name = KrtLinkNameNew(); int64 character = 0;
             while (character < field.name_length) { KrtLinkByte(name,(int32)KrtNameAt(source,field.name_start,field.name_length,character)); character = character + 1; }
-            KrtAbiName(layout,name); KrtAbiWord(layout,field.native_offset); KrtAbiWord(layout,KrtNativeValueStorage(field)); KrtAbiWord(layout,KrtNativeValueAlignment(field));
+            KrtAbiName(layout,name); delete name.bytes; delete name; KrtAbiWord(layout,field.native_offset); KrtAbiWord(layout,KrtNativeValueStorage(field)); KrtAbiWord(layout,KrtNativeValueAlignment(field));
             KrtAbiByte(layout,field.native_readonly?1:0); KrtAbiWord(layout,KrtNativeAccessMode(field)); KrtAbiShape(layout,field,signature,source,0);
         }
         field = field.next;
