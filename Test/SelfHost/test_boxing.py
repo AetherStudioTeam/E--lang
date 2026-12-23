@@ -329,7 +329,7 @@ int32 main(){for(int32 index=0;index<2048;index++){int32 status=Check(index);if(
 
 
 NEGATIVE_CASES = {
-    'object-references-have-no-unary-integer-arithmetic': ('int32 main(){object value=7;object broken=-value;return 0;}', 'value;return', 'E_LOWER'),
+    'object-references-have-no-unary-integer-arithmetic': ('int32 main(){object value=7;object broken=-value;return 0;}', '-value;return', 'E_LOWER'),
     'object-and-scalar-have-no-implicit-address-equality': ('int32 main(){object value=7;bool result=value==7;delete value;return 0;}', 'value==7', 'E_LOWER'),
     'object-references-have-no-implicit-address-ordering': ('int32 main(){object first=7;object second=9;bool result=first<second;delete first;delete second;return 0;}', 'first<second', 'E_LOWER'),
     'root-object-constructor-has-no-value-parameters': ('int32 main(){object value=new object(7);return 0;}', 'new object', 'E_LOWER'),

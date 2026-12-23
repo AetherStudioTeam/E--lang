@@ -148,7 +148,6 @@ class W2IrgenRegressions(unittest.TestCase):
                 try { throw new E(); }
                 catch (F f) { return 1; }
                 catch (E e) { return 0; }
-                return 2;
             }
         """)
 

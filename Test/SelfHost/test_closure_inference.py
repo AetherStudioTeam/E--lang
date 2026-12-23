@@ -138,7 +138,7 @@ class ClosureInferenceTests(NativeCompilerFixture):
     def reject_diagnostic(self, name, source, position, code, message):
         path = self.work / (name + ".krt")
         path.write_bytes(source.encode())
-        expected = f"{path}:1:{position + 1}: {code}: {message} (combined byte {position})\n"
+        expected = f"[KrtError] {path}:1:{position + 1}: {code}: {message} (combined byte {position})\n"
         for level in (0, 2):
             for previous in (None, b"previous artifact\x00must survive"):
                 with self.subTest(program=name, optimization=level, previous=previous is not None):
