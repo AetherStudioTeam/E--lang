@@ -67,8 +67,8 @@ public static class AsyncSocket {
 class SocketAcceptFuture:Task<int64> {
     private int64 descriptor;private int64 result=-1;private int64 error;private int64 deadline;
     private bool completed;private bool observed;private SocketWaitNode interest;
-    public SocketAcceptFuture(int64 fd,int32 timeout){descriptor=fd;deadline=AsyncSocket.Deadline(timeout);__krt_register_finalizer((int64)this,&Release);interest=AsyncSocket.Register(fd,1);}
-    private static void Release(int64 pointer){unsafe(using krt.mem;){SocketAcceptFuture future=(SocketAcceptFuture)pointer;future.Dispose();}}
+    public SocketAcceptFuture(int64 fd,int32 timeout){descriptor=fd;deadline=AsyncSocket.Deadline(timeout);__krt_register_finalizer((int64)this,&release);interest=AsyncSocket.Register(fd,1);}
+    private static void release(int64 pointer){unsafe(using krt.mem;){SocketAcceptFuture future=(SocketAcceptFuture)pointer;future.Dispose();}}
     public bool IsCompleted(){return completed;}
     public bool Resume(){
         if(completed){return true;}int64 value=Sys.Syscall(288,descriptor,0,0,526336,0,0);
@@ -90,10 +90,10 @@ class SocketReadFuture:Task<int64> {
     public SocketReadFuture(int64 fd,byte[] storage,int32 first,int32 length,int32 timeout){
         if(!AsyncSocket.ValidRange(storage,first,length)){throw (int64)-22;}
         descriptor=fd;buffer=storage;offset=first;count=length;completed=length==0;deadline=AsyncSocket.Deadline(timeout);
-        __krt_register_finalizer((int64)this,&Release);
+        __krt_register_finalizer((int64)this,&release);
         if(!completed){interest=AsyncSocket.Register(fd,1);}
     }
-    private static void Release(int64 pointer){unsafe(using krt.mem;){SocketReadFuture future=(SocketReadFuture)pointer;future.Dispose();}}
+    private static void release(int64 pointer){unsafe(using krt.mem;){SocketReadFuture future=(SocketReadFuture)pointer;future.Dispose();}}
     public bool IsCompleted(){return completed;}
     public bool Resume(){
         if(completed){return true;}int64 value=0;
@@ -113,10 +113,10 @@ class SocketWriteFuture:Task<int64> {
     public SocketWriteFuture(int64 fd,byte[] storage,int32 first,int32 length,int32 timeout){
         if(!AsyncSocket.ValidRange(storage,first,length)){throw (int64)-22;}
         descriptor=fd;buffer=storage;offset=first;count=length;completed=length==0;deadline=AsyncSocket.Deadline(timeout);
-        __krt_register_finalizer((int64)this,&Release);
+        __krt_register_finalizer((int64)this,&release);
         if(!completed){interest=AsyncSocket.Register(fd,4);}
     }
-    private static void Release(int64 pointer){unsafe(using krt.mem;){SocketWriteFuture future=(SocketWriteFuture)pointer;future.Dispose();}}
+    private static void release(int64 pointer){unsafe(using krt.mem;){SocketWriteFuture future=(SocketWriteFuture)pointer;future.Dispose();}}
     public bool IsCompleted(){return completed;}
     public bool Resume(){
         if(completed){return true;}int64 value=0;

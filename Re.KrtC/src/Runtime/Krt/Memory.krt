@@ -1,53 +1,51 @@
 namespace System.Runtime;
 
 
-public static class Memory
-{
+public static class Memory {
     public const int64 SYS_mmap = 9;
     public const int64 SYS_munmap = 11;
 
     // 从 syscall 获取内存分配
-    public static void* Allocate(int64 size)
-    {
-        return (void*)Sys.syscall(SYS_mmap, 0, size, 3, 0x22, -1, 0);
+    public static void* Allocate(int64 size) {
+        if (size <= 0) {
+            return (void*)0;
+        }
+        int64 address = Sys.syscall(SYS_mmap, 0, size, 3, 0x22, -1, 0);
+        if (address < 0) {
+            return (void*)0;
+        }
+        return (void*)address;
     }
 
     // 释放内存
-    public static void Free(void* ptr, int64 size)
-    {
+    public static void Free(void* ptr, int64 size) {
         Sys.syscall(SYS_munmap, (int64)ptr, size, 0, 0, 0, 0);
     }
 
     // 复制内存块（支持重叠区间）
-    public static void Copy(void* dest, void* src, int32 length)
-    {
+    public static void Copy(void* dest, void* src, int32 length) {
         char[] d = (char[])dest;
         char[] s = (char[])src;
-        if ((int64)dest > (int64)src && (int64)dest < (int64)src + (int64)length)
-        {
+        if ((int64)dest > (int64)src && (int64)dest < (int64)src + (int64)length) {
             int32 i = length - 1;
-            while (i >= 0)
-            {
+            while (i >= 0) {
                 d[i] = s[i];
                 i = i - 1;
             }
             return;
         }
         int32 i = 0;
-        while (i < length)
-        {
+        while (i < length) {
             d[i] = s[i];
             i = i + 1;
         }
     }
 
     // 设置内存块
-    public static void Set(void* dest, char value, int32 length)
-    {
+    public static void Set(void* dest, char value, int32 length) {
         char[] d = (char[])dest;
         int32 i = 0;
-        while (i < length)
-        {
+        while (i < length) {
             d[i] = value;
             i = i + 1;
         }

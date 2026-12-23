@@ -14,7 +14,7 @@ public static class Sys {
     public static int64 Syscall(int64 number, int64 arg1, int64 arg2, int64 arg3,
                                int64 arg4, int64 arg5, int64 arg6) {
         if (__krt_target_windows()) { return -38; }
-        if (__krt_target_minios()) { return MiniOSService(number,arg1,arg2,arg3,arg4,arg5,arg6); }
+        if (__krt_target_minios()) { return minios_service(number,arg1,arg2,arg3,arg4,arg5,arg6); }
         return syscall(number, arg1, arg2, arg3, arg4, arg5, arg6);
     }
 
@@ -90,7 +90,7 @@ public static class Sys {
         __krt_platform_exit(code);
     }
 
-private static int64 MiniOSPackArguments(int64 vector) {
+private static int64 minios_pack_arguments(int64 vector) {
     int64 block = syscall(49,0,66568,3,9,-1,0);
     if (block < 0) { return 0; }
     unsafe(using krt.mem;) {
@@ -116,7 +116,7 @@ private static int64 MiniOSPackArguments(int64 vector) {
 }
 
 
-private static int64 MiniOSStat(int64 descriptor, int64 destination) {
+private static int64 minios_stat(int64 descriptor, int64 destination) {
     unsafe(using krt.mem;) {
         int64* info = stackalloc int64[2];
         int64 result = syscall(28,descriptor,(int64)info,0,0,0,0);
@@ -130,7 +130,7 @@ private static int64 MiniOSStat(int64 descriptor, int64 destination) {
     }
 }
 
-private static int64 MiniOSDirectory(int64 descriptor, int64 destination, int64 capacity) {
+private static int64 minios_directory(int64 descriptor, int64 destination, int64 capacity) {
     if (capacity < 64) { return -22; }
     unsafe(using krt.mem;) {
         byte* entry = stackalloc byte[56];
@@ -146,7 +146,7 @@ private static int64 MiniOSDirectory(int64 descriptor, int64 destination, int64 
     }
 }
 
-private static int64 MiniOSService(int64 number, int64 a, int64 b, int64 c, int64 d, int64 e, int64 f) {
+private static int64 minios_service(int64 number, int64 a, int64 b, int64 c, int64 d, int64 e, int64 f) {
     if (number == 0) { return syscall(2,a,b,c,0,0,0); }
     if (number == 1) { return syscall(1,a,b,c,0,0,0); }
     if (number == 2) { return syscall(18,a,b & 1731,0,0,0,0); }
@@ -154,9 +154,9 @@ private static int64 MiniOSService(int64 number, int64 a, int64 b, int64 c, int6
     if (number == 4 || number == 6) {
         int64 descriptor = syscall(18,a,0,0,0,0,0);
         if (descriptor < 0) { return descriptor; }
-        int64 result = MiniOSStat(descriptor,b); syscall(16,descriptor,0,0,0,0,0); return result;
+        int64 result = minios_stat(descriptor,b); syscall(16,descriptor,0,0,0,0,0); return result;
     }
-    if (number == 5) { return MiniOSStat(a,b); }
+    if (number == 5) { return minios_stat(a,b); }
     if (number == 8) { return syscall(27,a,b,c,0,0,0); }
     if (number == 9) {
         // Linux and MiniOS use different MAP_* bit assignments. Do not silently
@@ -171,7 +171,7 @@ private static int64 MiniOSService(int64 number, int64 a, int64 b, int64 c, int6
     if (number == 39) { return syscall(3,0,0,0,0,0,0); }
     if (number == 57) { return syscall(33,0,0,0,0,0,0); }
     if (number == 59) {
-        int64 block = MiniOSPackArguments(b);
+        int64 block = minios_pack_arguments(b);
         if (block == 0) { return -7; }
         int64 result = syscall(75,a,block,0,0,0,0);
         unsafe(using krt.mem;) { syscall(50,block,66568,0,0,0,0); }
@@ -191,7 +191,7 @@ private static int64 MiniOSService(int64 number, int64 a, int64 b, int64 c, int6
     if (number == 83) { return syscall(35,a,0,0,0,0,0); }
     if (number == 84) { return syscall(36,a,0,0,0,0,0); }
     if (number == 87) { return syscall(19,a,0,0,0,0,0); }
-    if (number == 217) { return MiniOSDirectory(a,b,c); }
+    if (number == 217) { return minios_directory(a,b,c); }
     // chmod/readlink and other absent services fail honestly, never succeed silently.
     return -38;
 }
