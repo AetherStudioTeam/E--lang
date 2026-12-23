@@ -2,7 +2,16 @@
 #define KRT_IR_SSA_H
 
 #include "Ir.h"
+
+#if defined(__has_include)
+#if __has_include("IrType.h")
 #include "IrType.h"
+#endif
+#endif
+
+#ifndef KRT_IR_TYPE_H
+typedef struct KrtIRType KrtIRType;
+#endif
 
 typedef struct KrtIRVarVersion {
     char* name;
@@ -75,6 +84,9 @@ void KrtIrPhiAddOperand(KrtIRPhi* phi, KrtIRBasicBlock* block, KrtIRValue value,
 
 KrtIRPhi* KrtIrPhiFind(KrtIRBasicBlock* block, const char* var_name);
 
+/** Appends phi to block->phi_list. The list node is heap allocated and owned by
+ * the block; KrtIrModuleDestroy releases it. Nothing is linked when the list
+ * allocation fails. */
 void KrtIrBlockAddPhi(KrtIRBasicBlock* block, KrtIRPhi* phi);
 
 KrtIRSSABuilder* KrtIrSsaBuilderCreate(KrtIRBuilder* builder);
@@ -84,17 +96,18 @@ void KrtIrSsaConstruct(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func);
 
 void KrtIrSsaInsertPhis(KrtIRSSABuilder* ssa_builder, KrtIRFunction* func);
 
-void KrtIrSsaRenameVars(KrtIRSSABuilder* ssa_builder, KrtIRBasicBlock* block);
-
 KrtIRDominanceInfo* KrtIrComputeDominance(KrtIRFunction* func, KrtIRMemoryArena* arena);
 void KrtIrDominanceDestroy(KrtIRDominanceInfo* info, KrtIRMemoryArena* arena);
 
 int KrtIrComputePostorder(KrtIRFunction* func, int* order, int max_blocks);
-void KrtIrComputeIDF(KrtIRDominanceInfo* dom_info, KrtIRFunction* func);
 
 bool KrtIrSsaDominates(KrtIRDominanceInfo* dom, int b1, int b2);
 
-bool KrtIrSsaVerify(KrtIRFunction* func);
+/** Returns true when the function has no KRT_IR_STORE instructions left in its
+ * block instruction arrays. This is a store-elimination check, not a full SSA
+ * invariant verifier (dominance, PHI predecessor and version checks are not
+ * performed here). */
+bool KrtIrSsaHasNoStore(KrtIRFunction* func);
 
 char** KrtIrSsaCollectVars(KrtIRMemoryArena* arena, KrtIRFunction* func, int* count);
 

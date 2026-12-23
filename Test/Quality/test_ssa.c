@@ -289,7 +289,7 @@ static void check_large_block_ids(void) {
     assert(ssa);
     KrtIrSsaConstruct(ssa, func);
     KrtIrSsaBuilderDestroy(ssa);
-    assert(KrtIrSsaVerify(func));
+    assert(KrtIrSsaHasNoStore(func));
     (void)entry;
     KrtIrBuilderDestroy(builder);
     assert(KrtMemoryGetBlockCount() == baseline);
@@ -364,7 +364,7 @@ static void check_ssa_renaming_scope(void) {
         }
     }
     assert(join_var_uses == 1);
-    assert(KrtIrSsaVerify(func));
+    assert(KrtIrSsaHasNoStore(func));
 
     KrtIrSsaBuilderDestroy(ssa);
     KrtIrBuilderDestroy(builder);
@@ -446,7 +446,7 @@ static void check_ssa_renaming_loop(void) {
         }
     }
     assert(exit_var_uses == 1);
-    assert(KrtIrSsaVerify(func));
+    assert(KrtIrSsaHasNoStore(func));
 
     KrtIrSsaBuilderDestroy(ssa);
     KrtIrBuilderDestroy(builder);
