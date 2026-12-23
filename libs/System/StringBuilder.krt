@@ -150,7 +150,7 @@ public static class StringBuilder {
             byte* source = (byte*)Sys.InternalStringPtr(value);
             byte* snapshot = (byte*)0;
             int64 source_address = (int64)source;
-            if (value_length > 0 && source_address < buffer + (int64)current_length &&
+            if (value_length > 0 && source_address < buffer + (int64)current_length + (int64)value_length &&
                 buffer < source_address + (int64)value_length) {
                 snapshot = (byte*)Memory.Allocate((int64)value_length);
                 if (snapshot == null) {

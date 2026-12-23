@@ -37,6 +37,10 @@ int32 main() {
 Builder 可以保留内部零字节，释放 `BufferToString` 结果时应使用缓冲区的显式长度加一。
 字面量、输入参数和内部指针不能作为这些新分配结果释放。
 
+`Tasks.Run` 仅驱动可自行完成或已经就绪的 future，以紧密循环推进到完成；
+等待 socket 等外部就绪事件应使用 `EventLoop` 的 `WaitUntil`/`Run` 配合 `AsyncSocket`，
+避免在返回 EAGAIN 的非阻塞 future 上空转占满 CPU。`Tasks.krt` 的注释记录了同一契约。
+
 内存接口目前使用 Linux x86-64 系统调用。`TryCopy`、`TryMove`、`TrySet`、
 `TryClear` 在负长度、非零长度搭配空地址或地址回绕时返回 false，且不写入；
 零长度成功且不访问地址。原始指针实际容量和可访问性仍由调用方保证。

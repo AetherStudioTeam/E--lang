@@ -1,8 +1,18 @@
 namespace System.Runtime;
 
-
+// 所有返回非 null 字符串的公开方法都返回独立分配的基址（包括空串和 "0"）。
+// 调用方使用 Length(result) + 1 字节释放；输入参数和字面量不可释放。
 public static class StringOps
 {
+    // 分配独立的空字符串
+    private static string EmptyString()
+    {
+        int64 buf = (int64)Memory.Allocate(1);
+        if (buf <= 0) return null;
+        char[] arr = (char[])buf;
+        arr[0] = '\0';
+        return (string)buf;
+    }
 
     // 获取字符串长度 (公开接口)
     public static int32 Length(string s)
@@ -36,32 +46,37 @@ public static class StringOps
     // 多字符串拼接
     public static string ConcatMultiple(string[] parts)
     {
-        if (parts == null || parts.Length() == 0) return "";
-
         int32 totalLen = 0;
-        int32 i = 0;
-        while (i < parts.Length())
+        if (parts != null)
         {
-            if (parts[i] != null)
+            int32 i = 0;
+            while (i < parts.Length())
             {
-                totalLen = totalLen + Length(parts[i]);
+                if (parts[i] != null)
+                {
+                    totalLen = totalLen + Length(parts[i]);
+                }
+                i = i + 1;
             }
-            i = i + 1;
         }
 
-        int64 buf = (int64)Memory.Allocate((int64)(totalLen + 1));
+        int64 buf = (int64)Memory.Allocate((int64)totalLen + 1);
+        if (buf <= 0) return null;
 
         int32 offset = 0;
-        i = 0;
-        while (i < parts.Length())
+        if (parts != null)
         {
-            if (parts[i] != null)
+            int32 i = 0;
+            while (i < parts.Length())
             {
-                int32 len = Length(parts[i]);
-                Memory.Copy((void*)(buf + (int64)offset), (void*)Sys.InternalStringPtr(parts[i]), len);
-                offset = offset + len;
+                if (parts[i] != null)
+                {
+                    int32 len = Length(parts[i]);
+                    Memory.Copy((void*)(buf + (int64)offset), (void*)Sys.InternalStringPtr(parts[i]), len);
+                    offset = offset + len;
+                }
+                i = i + 1;
             }
-            i = i + 1;
         }
 
         char[] arr = (char[])buf;
@@ -77,40 +92,39 @@ public static class StringOps
         return Sys.InternalInt32ToString(value);
     }
 
-    // int64 转字符串
+    // int64 转字符串（使用 uint64 幅值，完整支持 INT64_MIN）
     public static string FromInt64(int64 value)
     {
-        if (value == 0) return "0";
-
-        int64 v = value;
         int32 negative = 0;
-        if (v < 0)
+        uint64 magnitude = (uint64)value;
+        if (value < 0)
         {
             negative = 1;
-            v = -v;
+            magnitude = (uint64)0 - magnitude;
         }
 
-        int64 temp = v;
-        int32 digits = 0;
-        while (temp > 0)
+        uint64 temp = magnitude;
+        int32 digits = 1;
+        while (temp >= (uint64)10)
         {
             digits = digits + 1;
-            temp = temp / 10;
+            temp = temp / (uint64)10;
         }
 
         int32 totalLen = digits + negative;
-        int64 buf = (int64)Memory.Allocate((int64)(totalLen + 1));
+        int64 buf = (int64)Memory.Allocate((int64)totalLen + 1);
+        if (buf <= 0) return null;
         char[] arr = (char[])buf;
 
         // 从后往前填充数字
         int32 pos = totalLen - 1;
-        temp = v;
-        while (temp > 0)
+        temp = magnitude;
+        while (pos >= negative)
         {
-            int32 digit = (int32)(temp % 10);
+            int32 digit = (int32)(temp % (uint64)10);
             arr[pos] = (char)((int32)'0' + digit);
             pos = pos - 1;
-            temp = temp / 10;
+            temp = temp / (uint64)10;
         }
 
         if (negative == 1)
@@ -206,7 +220,7 @@ public static class StringOps
         if (s == null) return null;
         int32 len = Length(s);
         if (start < 0) start = 0;
-        if (start >= len) return "";
+        if (start >= len) return EmptyString();
         return Substring(s, start, len - start);
     }
 
@@ -216,7 +230,7 @@ public static class StringOps
 
         int32 len = Length(s);
         if (start < 0) start = 0;
-        if (start >= len) return "";
+        if (start >= len) return EmptyString();
         if (length < 0) length = 0;
         if (length > len - start) length = len - start;
 

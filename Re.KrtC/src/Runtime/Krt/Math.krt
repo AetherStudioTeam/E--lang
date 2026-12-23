@@ -70,7 +70,8 @@ public static class MathOps
         if (value == 1) return 1;
 
         int32 x = value;
-        int32 y = (x + 1) / 2;
+        // ceil(x / 2) avoids int32 overflow in (x + 1) / 2.
+        int32 y = x / 2 + x % 2;
 
         while (y < x)
         {

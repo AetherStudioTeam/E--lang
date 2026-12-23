@@ -77,7 +77,11 @@ public static class Console
 
     public static void Write(char value)
     {
-        Write((int32)value);
+        unsafe(using krt.mem;)
+        {
+            char local = value;
+            WriteRaw(STDOUT, (int64)&local, 1);
+        }
     }
 
     public static void WriteLine(char value)
@@ -124,7 +128,8 @@ public static class Console
 
         while (i < (int32)len)
         {
-            if (i + 2 < (int32)len && arr[i] == '{' && arr[i + 2] == '}')
+            if (i + 2 < (int32)len && arr[i] == '{' &&
+                (arr[i + 1] == '0' || arr[i + 1] == '1') && arr[i + 2] == '}')
             {
                 if (arr[i + 1] == '0')
                 {
