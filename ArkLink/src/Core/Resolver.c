@@ -17,8 +17,8 @@ static int is_export(const ArkResolverSymbol* sym) {
 }
 
 static int is_strong_abi(const char* name) {
-    return strncmp(name, "_KRT1$", 6) == 0 || strncmp(name, "_KRT2$", 6) == 0 ||
-           strncmp(name, "_KRT3$", 6) == 0 || strncmp(name, "_KRT4$", 6) == 0;
+    return strncmp(name, "_KRT1$", 6) == 0 || strncmp(name, "_KRT2$", 6) == 0 || strncmp(name, "_KRT3$", 6) == 0 ||
+           strncmp(name, "_KRT4$", 6) == 0;
 }
 
 static ArkLinkResult merge_symbol(ArkResolverSymbol* existing, const ArkResolverSymbol* incoming) {
@@ -33,8 +33,7 @@ static ArkLinkResult merge_symbol(ArkResolverSymbol* existing, const ArkResolver
          * versioned interfaces cannot depend on the order of link inputs. */
         return ARK_LINK_ERR_DUPLICATE_SYMBOL;
     }
-    if (is_import(existing) && is_import(incoming) &&
-        strcmp(existing->import_module, incoming->import_module) != 0) {
+    if (is_import(existing) && is_import(incoming) && strcmp(existing->import_module, incoming->import_module) != 0) {
         return ARK_LINK_ERR_DUPLICATE_SYMBOL;
     }
     if ((!existing->defined && (incoming->defined || is_import(incoming))) ||
@@ -51,9 +50,8 @@ static ArkLinkResult merge_symbol(ArkResolverSymbol* existing, const ArkResolver
 /* Input symbols already have stable indices. Preserve them for relocations,
  * including multiple unnamed locals in the same unit. Only external names
  * participate in lookup, so a local never hides another unit's definition. */
-static ArkLinkResult register_symbol(ArkResolverPlan* plan, NameIndexMap* by_name,
-                                     const ArkSymbolDesc* desc, uint32_t section_base,
-                                     int native_object, uint32_t* index) {
+static ArkLinkResult register_symbol(ArkResolverPlan* plan, NameIndexMap* by_name, const ArkSymbolDesc* desc,
+                                     uint32_t section_base, int native_object, uint32_t* index) {
     if (!desc->name) {
         return ARK_LINK_ERR_FORMAT;
     }
@@ -101,11 +99,15 @@ static ArkLinkResult build_interface(ArkResolverPlan* plan) {
     }
     if (imports) {
         input->imports = calloc(imports, sizeof(*input->imports));
-        if (!input->imports) return ARK_LINK_ERR_MEMORY;
+        if (!input->imports) {
+            return ARK_LINK_ERR_MEMORY;
+        }
     }
     if (exports) {
         input->exports = calloc(exports, sizeof(*input->exports));
-        if (!input->exports) return ARK_LINK_ERR_MEMORY;
+        if (!input->exports) {
+            return ARK_LINK_ERR_MEMORY;
+        }
         input->export_ordinal_base = 1;
     }
     for (size_t i = 0; i < plan->symbol_count; ++i) {
@@ -114,13 +116,19 @@ static ArkLinkResult build_interface(ArkResolverPlan* plan) {
             ArkImportEntry* entry = &input->imports[input->import_count++];
             entry->module = strdup(sym->import_module);
             entry->symbol = strdup(sym->name);
-            if (!entry->module || !entry->symbol) return ARK_LINK_ERR_MEMORY;
+            if (!entry->module || !entry->symbol) {
+                return ARK_LINK_ERR_MEMORY;
+            }
             entry->is_function = sym->type == ARK_SYM_FUNC;
         } else if (is_export(sym)) {
-            if (sym->value > UINT32_MAX) return ARK_LINK_ERR_FORMAT;
+            if (sym->value > UINT32_MAX) {
+                return ARK_LINK_ERR_FORMAT;
+            }
             ArkExportEntry* entry = &input->exports[input->export_count++];
             entry->name = strdup(sym->name);
-            if (!entry->name) return ARK_LINK_ERR_MEMORY;
+            if (!entry->name) {
+                return ARK_LINK_ERR_MEMORY;
+            }
             entry->ordinal = (uint32_t)input->export_count;
             entry->section_index = sym->section_index;
             entry->offset = (uint32_t)sym->value;
@@ -152,7 +160,9 @@ static ArkLinkResult choose_entry(ArkResolverPlan* plan, const NameIndexMap* by_
             }
         }
         if (entry) {
-            if (entry->value > UINT32_MAX) return ARK_LINK_ERR_FORMAT;
+            if (entry->value > UINT32_MAX) {
+                return ARK_LINK_ERR_FORMAT;
+            }
             plan->backend_input->entry_section = entry->section_index;
             plan->backend_input->entry_offset = (uint32_t)entry->value;
             found = 1;
@@ -168,10 +178,14 @@ static ArkLinkResult choose_entry(ArkResolverPlan* plan, const NameIndexMap* by_
 
 ArkLinkResult ark_resolver_resolve(ArkLinkContext* ctx, ArkLinkUnit* const* units, size_t unit_count,
                                    ArkResolverPlan* out_plan) {
-    if (!ctx || !units || !unit_count || !out_plan) return ARK_LINK_ERR_INVALID_ARGUMENT;
+    if (!ctx || !units || !unit_count || !out_plan) {
+        return ARK_LINK_ERR_INVALID_ARGUMENT;
+    }
     memset(out_plan, 0, sizeof(*out_plan));
-    ArkLinkResult result = ark_native_abi_validate(units, unit_count);
-    if (result != ARK_LINK_OK) return result;
+    ArkLinkResult result = ark_native_abi_validate(ctx, units, unit_count);
+    if (result != ARK_LINK_OK) {
+        return result;
+    }
 
     /* Count once. Symbol and section addresses must not change after the
      * relocation array starts referring to them. Reserve a final BSS slot
@@ -179,13 +193,18 @@ ArkLinkResult ark_resolver_resolve(ArkLinkContext* ctx, ArkLinkUnit* const* unit
     size_t symbol_count = 0, section_count = 0, reloc_count = 0;
     for (size_t i = 0; i < unit_count; ++i) {
         const ArkLinkUnit* unit = units[i];
-        if (!unit) continue;
-        if (unit->symbol_count > UINT32_MAX - symbol_count ||
-            unit->section_count >= UINT32_MAX - section_count) return ARK_LINK_ERR_FORMAT;
+        if (!unit) {
+            continue;
+        }
+        if (unit->symbol_count > UINT32_MAX - symbol_count || unit->section_count >= UINT32_MAX - section_count) {
+            return ARK_LINK_ERR_FORMAT;
+        }
         symbol_count += unit->symbol_count;
         section_count += unit->section_count;
         for (size_t j = 0; j < unit->section_count; ++j) {
-            if (unit->sections[j].reloc_count > SIZE_MAX - reloc_count) return ARK_LINK_ERR_FORMAT;
+            if (unit->sections[j].reloc_count > SIZE_MAX - reloc_count) {
+                return ARK_LINK_ERR_FORMAT;
+            }
             reloc_count += unit->sections[j].reloc_count;
         }
     }
@@ -193,19 +212,25 @@ ArkLinkResult ark_resolver_resolve(ArkLinkContext* ctx, ArkLinkUnit* const* unit
     NameIndexMap by_name = {0};
     uint32_t* symbol_indices = NULL;
     ArkBackendInput* input = calloc(1, sizeof(*input));
-    if (!input) return ARK_LINK_ERR_MEMORY;
+    if (!input) {
+        return ARK_LINK_ERR_MEMORY;
+    }
     out_plan->backend_input = input;
     result = ARK_LINK_ERR_MEMORY;
     input->sections = calloc(section_count + 1, sizeof(*input->sections));
     out_plan->symbols = calloc(symbol_count ? symbol_count : 1, sizeof(*out_plan->symbols));
     symbol_indices = calloc(symbol_count ? symbol_count : 1, sizeof(*symbol_indices));
     out_plan->relocs = calloc(reloc_count ? reloc_count : 1, sizeof(*out_plan->relocs));
-    if (!input->sections || !out_plan->symbols || !out_plan->relocs || !symbol_indices) goto done;
+    if (!input->sections || !out_plan->symbols || !out_plan->relocs || !symbol_indices) {
+        goto done;
+    }
 
     size_t ordinal = 0;
     for (size_t i = 0; i < unit_count; ++i) {
         const ArkLinkUnit* unit = units[i];
-        if (!unit) continue;
+        if (!unit) {
+            continue;
+        }
         if (unit->arch) {
             if (input->arch && input->arch != unit->arch) {
                 result = ARK_LINK_ERR_FORMAT;
@@ -219,9 +244,11 @@ ArkLinkResult ark_resolver_resolve(ArkLinkContext* ctx, ArkLinkUnit* const* unit
                 result = ARK_LINK_ERR_FORMAT;
                 goto done;
             }
-            result = register_symbol(out_plan, &by_name, desc, (uint32_t)input->section_count,
-                                     unit->native_object, &symbol_indices[ordinal++]);
-            if (result != ARK_LINK_OK) goto done;
+            result = register_symbol(out_plan, &by_name, desc, (uint32_t)input->section_count, unit->native_object,
+                                     &symbol_indices[ordinal++]);
+            if (result != ARK_LINK_OK) {
+                goto done;
+            }
         }
         for (size_t j = 0; j < unit->section_count; ++j) {
             const ArkLinkSection* src = &unit->sections[j];
@@ -252,20 +279,28 @@ ArkLinkResult ark_resolver_resolve(ArkLinkContext* ctx, ArkLinkUnit* const* unit
 
     ArkSectionBuffer* common = &input->sections[section_count];
     result = ark_common_layout(out_plan->symbols, out_plan->symbol_count, (uint32_t)section_count, common);
-    if (result != ARK_LINK_OK) goto done;
-    if (common->size) ++input->section_count;
+    if (result != ARK_LINK_OK) {
+        goto done;
+    }
+    if (common->size) {
+        ++input->section_count;
+    }
     if (!input->section_count) {
         result = ARK_LINK_ERR_FORMAT;
         goto done;
     }
     result = choose_entry(out_plan, &by_name);
-    if (result != ARK_LINK_OK) goto done;
+    if (result != ARK_LINK_OK) {
+        goto done;
+    }
 
     ordinal = 0;
     uint32_t section = 0;
     for (size_t i = 0; i < unit_count; ++i) {
         const ArkLinkUnit* unit = units[i];
-        if (!unit) continue;
+        if (!unit) {
+            continue;
+        }
         for (size_t j = 0; j < unit->section_count; ++j, ++section) {
             const ArkLinkSection* sec = &unit->sections[j];
             for (size_t k = 0; k < sec->reloc_count; ++k) {
@@ -277,12 +312,16 @@ ArkLinkResult ark_resolver_resolve(ArkLinkContext* ctx, ArkLinkUnit* const* unit
                 uint32_t target = symbol_indices[ordinal + from->sym_idx];
                 const ArkResolverSymbol* sym = &out_plan->symbols[target];
                 if (sym->discarded) {
-                    fprintf(stderr, "[KrtError] symbol '%s' is defined in an unloaded section\n", sym->name);
+                    char message[512];
+                    snprintf(message, sizeof(message), "Symbol '%s' is defined in an unloaded section", sym->name);
+                    ark_context_set_error(ctx, message);
                     result = ARK_LINK_ERR_FORMAT;
                     goto done;
                 }
                 if (!sym->defined && !is_import(sym)) {
-                    fprintf(stderr, "Undefined symbol: %s\n", sym->name);
+                    char message[512];
+                    snprintf(message, sizeof(message), "Undefined symbol: %s", sym->name);
+                    ark_context_set_error(ctx, message);
                     result = ARK_LINK_ERR_UNRESOLVED_SYMBOL;
                     goto done;
                 }
@@ -304,7 +343,9 @@ ArkLinkResult ark_resolver_resolve(ArkLinkContext* ctx, ArkLinkUnit* const* unit
 done:
     nim_free(&by_name);
     free(symbol_indices);
-    if (result != ARK_LINK_OK) ark_resolver_plan_destroy(ctx, out_plan);
+    if (result != ARK_LINK_OK) {
+        ark_resolver_plan_destroy(ctx, out_plan);
+    }
     return result;
 }
 

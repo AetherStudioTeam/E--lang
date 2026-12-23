@@ -1,130 +1,12 @@
 #include "ArkLink/BackendElf.h"
+#include "ArkLink/ElfFormat.h"
 #include "ArkLink/Loader.h"
 #include "../Core/NameIndexMap.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
-#pragma pack(push, 1)
-
-typedef struct {
-    uint8_t e_ident[16];
-    uint16_t e_type;
-    uint16_t e_machine;
-    uint32_t e_version;
-    uint64_t e_entry;
-    uint64_t e_phoff;
-    uint64_t e_shoff;
-    uint32_t e_flags;
-    uint16_t e_ehsize;
-    uint16_t e_phentsize;
-    uint16_t e_phnum;
-    uint16_t e_shentsize;
-    uint16_t e_shnum;
-    uint16_t e_shstrndx;
-} Elf64_Ehdr;
-
-typedef struct {
-    uint32_t p_type;
-    uint32_t p_flags;
-    uint64_t p_offset;
-    uint64_t p_vaddr;
-    uint64_t p_paddr;
-    uint64_t p_filesz;
-    uint64_t p_memsz;
-    uint64_t p_align;
-} Elf64_Phdr;
-
-typedef struct {
-    uint32_t sh_name;
-    uint32_t sh_type;
-    uint64_t sh_flags;
-    uint64_t sh_addr;
-    uint64_t sh_offset;
-    uint64_t sh_size;
-    uint32_t sh_link;
-    uint32_t sh_info;
-    uint64_t sh_addralign;
-    uint64_t sh_entsize;
-} Elf64_Shdr;
-
-typedef struct {
-    uint32_t st_name;
-    uint8_t st_info;
-    uint8_t st_other;
-    uint16_t st_shndx;
-    uint64_t st_value;
-    uint64_t st_size;
-} Elf64_Sym;
-
-typedef struct {
-    uint64_t r_offset;
-    uint64_t r_info;
-    int64_t r_addend;
-} Elf64_Rela;
-
-#pragma pack(pop)
-
-#define ELFCLASS64 2
-#define ELFDATA2LSB 1
-#define EV_CURRENT 1
-#define ELFOSABI_NONE 0
-#define ET_EXEC 2
-#define EM_X86_64 0x3E
-#define EM_AARCH64 0xB7
 #define KRO_ARCH_ARM64 0xAA64u
-
-#define PT_LOAD 1
-#define PT_PHDR 6
-#define PT_TLS 7
-#define PT_GNU_STACK 0x6474e551
-#define PF_X 1
-#define PF_W 2
-#define PF_R 4
-
-#define SHT_NULL 0
-#define SHT_PROGBITS 1
-#define SHT_SYMTAB 2
-#define SHT_STRTAB 3
-#define SHT_RELA 4
-#define SHT_NOBITS 8
-#define SHT_TLS 17
-
-#define SHF_WRITE 0x1
-#define SHF_ALLOC 0x2
-#define SHF_EXECINSTR 0x4
-#define SHF_TLS 0x400
-
-#define STB_LOCAL 0
-#define STB_GLOBAL 1
-#define STB_WEAK 2
-#define STT_NOTYPE 0
-#define STT_OBJECT 1
-#define STT_FUNC 2
-#define STT_SECTION 3
-#define STT_FILE 4
-
-#define SHN_UNDEF 0
-#define SHN_ABS 0xfff1
-
-#define R_X86_64_64 1
-#define R_X86_64_PC32 2
-#define R_X86_64_32 10
-#define R_X86_64_GOTPC32 29
-
-#define R_AARCH64_ABS64 257
-#define R_AARCH64_ABS32 258
-#define R_AARCH64_ADR_PREL_PG_HI21 275
-#define R_AARCH64_ADD_ABS_LO12_NC 277
-#define R_AARCH64_LDR_ABS_LO12_NC 278
-#define R_AARCH64_CALL26 283
-
-#define ELF_ST_BIND(i) ((uint8_t)((i) >> 4))
-#define ELF_ST_TYPE(i) ((uint8_t)((i) & 0xf))
-#define ELF_ST_INFO(b, t) ((uint8_t)(((b) << 4) | ((t) & 0xf)))
-#define ELF_R_SYM(i) ((uint32_t)((i) >> 32))
-#define ELF_R_TYPE(i) ((uint32_t)((i) & 0xffffffff))
-#define ELF_R_INFO(s, t) (((uint64_t)(s) << 32) | (uint64_t)(t))
 
 typedef struct {
     ArkBuffer* buffer;
@@ -544,9 +426,9 @@ static ArkLinkResult elf_plan_layout(ElfLinkState* state) {
         }
 
         uint32_t target_sec_idx = (uint32_t)i;
-        int reloc_failures = ark_reloc_process_all(state->input->relocs, state->input->reloc_count, ark_reloc_apply_elf,
-                                                   reloc_filter_by_section, &target_sec_idx, target->data,
-                                                   target->size, state->layout);
+        int reloc_failures =
+            ark_reloc_process_all(state->input->relocs, state->input->reloc_count, ark_reloc_apply_elf,
+                                  reloc_filter_by_section, &target_sec_idx, target->data, target->size, state->layout);
         if (reloc_failures != 0) {
             return ARK_LINK_ERR_FORMAT;
         }
@@ -616,9 +498,13 @@ static ArkLinkResult elf_plan_layout(ElfLinkState* state) {
     /* PT_PHDR describes memory at image_base + e_phoff. Map the reserved
      * header page, normally as part of the first executable segment. */
     state->static_loads[0] = (Elf64_Phdr){
-        .p_type = PT_LOAD, .p_flags = PF_R, .p_offset = 0,
-        .p_vaddr = state->image_base, .p_paddr = state->image_base,
-        .p_filesz = state->layout->headers_size, .p_memsz = state->layout->headers_size,
+        .p_type = PT_LOAD,
+        .p_flags = PF_R,
+        .p_offset = 0,
+        .p_vaddr = state->image_base,
+        .p_paddr = state->image_base,
+        .p_filesz = state->layout->headers_size,
+        .p_memsz = state->layout->headers_size,
         .p_align = state->page_size,
     };
     state->n_static_loads = 1;
@@ -639,8 +525,7 @@ static ArkLinkResult elf_plan_layout(ElfLinkState* state) {
         size_t key = sec_order[i];
         uint64_t key_va = ark_layout_get_section(state->layout, key)->virtual_address;
         size_t j = i;
-        while (j > 0 &&
-               ark_layout_get_section(state->layout, sec_order[j - 1])->virtual_address > key_va) {
+        while (j > 0 && ark_layout_get_section(state->layout, sec_order[j - 1])->virtual_address > key_va) {
             sec_order[j] = sec_order[j - 1];
             j--;
         }
@@ -661,7 +546,9 @@ static ArkLinkResult elf_plan_layout(ElfLinkState* state) {
         uint64_t off = lsec ? lsec->file_offset : state->meta_secs[i + 1].offset;
         uint32_t f = (k == ARK_SECTION_CODE) ? (PF_R | PF_X) : (k == ARK_SECTION_RODATA) ? PF_R : (PF_R | PF_W);
         uint64_t filesz_add = is_bss_kind(k) ? 0 : vsz;
-        if (!vsz) continue;
+        if (!vsz) {
+            continue;
+        }
         if (is_tls_kind(k)) {
             /* The TLS template consists of initialized bytes followed by
              * zero-fill. Its base can differ from image_base + offset
@@ -678,7 +565,9 @@ static ArkLinkResult elf_plan_layout(ElfLinkState* state) {
                 state->tls_filesz = off - state->tls_offset + filesz_add;
             }
             state->tls_memsz = va - state->tls_vaddr + vsz;
-            if (lsec->alignment > state->tls_align) state->tls_align = lsec->alignment;
+            if (lsec->alignment > state->tls_align) {
+                state->tls_align = lsec->alignment;
+            }
         }
 
         /* Span alignment gaps where file offsets and addresses advance
@@ -687,9 +576,12 @@ static ArkLinkResult elf_plan_layout(ElfLinkState* state) {
         Elf64_Phdr* c = &state->static_loads[state->n_static_loads - 1];
         uint32_t merged_flags = c->p_flags | f;
         int runnable_and_writable = (merged_flags & PF_X) && (merged_flags & PF_W);
-        if (!runnable_and_writable && (!filesz_add || va - c->p_vaddr == off - c->p_offset)) {
+        int header_writable = c->p_offset == 0 && (f & PF_W);
+        if (!runnable_and_writable && !header_writable && (!filesz_add || va - c->p_vaddr == off - c->p_offset)) {
             c->p_flags = merged_flags;
-            if (filesz_add) c->p_filesz = off - c->p_offset + filesz_add;
+            if (filesz_add) {
+                c->p_filesz = off - c->p_offset + filesz_add;
+            }
             c->p_memsz = va - c->p_vaddr + vsz;
             continue;
         }
@@ -738,8 +630,9 @@ static ArkLinkResult elf_build_symbols(ElfLinkState* state) {
         if (!nim_lookup(&state->sym_map2, n, &idx)) {
             idx = (uint32_t)state->next_sym_idx++;
             Elf64_Sym* s = &state->symtab[idx];
-            s->st_info = ELF_ST_INFO(STB_GLOBAL, state->input->exports[i].is_function ? STT_FUNC :
-                state->input->exports[i].symbol_type == ARK_SYM_COMMON ? 5 : STT_OBJECT);
+            s->st_info = ELF_ST_INFO(STB_GLOBAL, state->input->exports[i].is_function                     ? STT_FUNC
+                                                 : state->input->exports[i].symbol_type == ARK_SYM_COMMON ? 5
+                                                                                                          : STT_OBJECT);
             s->st_other = 0;
             if (state->input->exports[i].section_index < state->ns) {
                 s->st_shndx = (uint16_t)(1 + state->input->exports[i].section_index);
@@ -816,8 +709,9 @@ static ArkLinkResult elf_build_symbols(ElfLinkState* state) {
             s->st_value = state->input->exports[i].value;
         }
         s->st_size = state->input->exports[i].size;
-        s->st_info = ELF_ST_INFO(STB_GLOBAL, state->input->exports[i].is_function ? STT_FUNC :
-            state->input->exports[i].symbol_type == ARK_SYM_COMMON ? 5 : STT_OBJECT);
+        s->st_info = ELF_ST_INFO(STB_GLOBAL, state->input->exports[i].is_function                     ? STT_FUNC
+                                             : state->input->exports[i].symbol_type == ARK_SYM_COMMON ? 5
+                                                                                                      : STT_OBJECT);
         s->st_other = 0;
         s->st_shndx = state->input->exports[i].section_index < state->ns
                           ? (uint16_t)(state->input->exports[i].section_index + 1)
@@ -918,8 +812,8 @@ static ArkLinkResult elf_build_relocations(ElfLinkState* state) {
             }
             state->rela_arrays[state->rela_idx][cur].r_offset = elf_section_vaddr(state, r->section_index) + r->offset;
             state->rela_arrays[state->rela_idx][cur].r_info = ELF_R_INFO(sym_idx, r_type);
-            state->rela_arrays[state->rela_idx][cur].r_addend = r->addend -
-                ((r->type == ARK_RELOC_PC32 || r->type == ARK_RELOC_GOTPC32) ? 4 : 0);
+            state->rela_arrays[state->rela_idx][cur].r_addend =
+                r->addend - ((r->type == ARK_RELOC_PC32 || r->type == ARK_RELOC_GOTPC32) ? 4 : 0);
             cur++;
         }
         state->rela_idx++;

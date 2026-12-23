@@ -202,7 +202,9 @@ static const char* elf_section_name(ElfContext* ctx, uint32_t sh_name) {
 }
 
 static ArkSectionKind elf_section_kind(const char* name, uint32_t sh_flags) {
-    if(sh_flags&0x400){return ARK_SECTION_TDATA;}
+    if (sh_flags & 0x400) {
+        return ARK_SECTION_TDATA;
+    }
     if (strcmp(name, ".text") == 0) {
         return ARK_SECTION_CODE;
     }
@@ -215,7 +217,7 @@ static ArkSectionKind elf_section_kind(const char* name, uint32_t sh_flags) {
     if (strcmp(name, ".bss") == 0 || strncmp(name, ".bss.", 5) == 0) {
         return ARK_SECTION_BSS;
     }
-    return (sh_flags&4)?ARK_SECTION_CODE:(sh_flags&1)?ARK_SECTION_DATA:ARK_SECTION_RODATA;
+    return (sh_flags & 4) ? ARK_SECTION_CODE : (sh_flags & 1) ? ARK_SECTION_DATA : ARK_SECTION_RODATA;
 }
 
 static uint32_t elf_section_flags(uint32_t sh_flags, ArkSectionKind kind) {
@@ -359,7 +361,9 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
                 return ARK_LINK_ERR_MEMORY;
             }
             sec->kind = elf_section_kind(name, sh->sh_flags);
-            if(sh->sh_type==SHT_NOBITS)sec->kind=(sh->sh_flags&0x400)?ARK_SECTION_TBSS:ARK_SECTION_BSS;
+            if (sh->sh_type == SHT_NOBITS) {
+                sec->kind = (sh->sh_flags & 0x400) ? ARK_SECTION_TBSS : ARK_SECTION_BSS;
+            }
             ctx->elf_sec_to_local[i] = (uint32_t)(new_unit->section_count - 1);
         }
     }
@@ -403,7 +407,9 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
                 const char* name = strtab + sym->st_name;
                 if (name[0] != '\0') {
                     if (!memchr(name, 0, strtab_size - sym->st_name)) {
-                        elf_context_destroy(ctx);ark_link_unit_destroy(new_unit);return ARK_LINK_ERR_FORMAT;
+                        elf_context_destroy(ctx);
+                        ark_link_unit_destroy(new_unit);
+                        return ARK_LINK_ERR_FORMAT;
                     }
                     sym_name = name;
                 }
@@ -432,14 +438,14 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
             desc.size = (uint32_t)sym->st_size;
             if (shndx == SHN_COMMON) {
                 uint64_t alignment = sym->st_value ? sym->st_value : 1;
-                if (sym->st_size > UINT32_MAX || alignment > UINT32_MAX ||
-                    (alignment & (alignment - 1)) ||
+                if (sym->st_size > UINT32_MAX || alignment > UINT32_MAX || (alignment & (alignment - 1)) ||
                     (type != STT_NOTYPE && type != STT_OBJECT && type != 5)) {
                     elf_context_destroy(ctx);
                     ark_link_unit_destroy(new_unit);
                     return ARK_LINK_ERR_FORMAT;
                 }
-                desc.value = 0;desc.common_alignment = (uint32_t)alignment;
+                desc.value = 0;
+                desc.common_alignment = (uint32_t)alignment;
             }
 
             if (shndx == SHN_UNDEF) {
@@ -478,8 +484,10 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
                 desc.binding = ARK_BIND_GLOBAL;
                 break;
             }
-            desc.type = type == STT_FUNC ? ARK_SYM_FUNC : type == STT_OBJECT ? ARK_SYM_OBJECT :
-                        type == 5 ? ARK_SYM_COMMON : ARK_SYM_NOTYPE;
+            desc.type = type == STT_FUNC     ? ARK_SYM_FUNC
+                        : type == STT_OBJECT ? ARK_SYM_OBJECT
+                        : type == 5          ? ARK_SYM_COMMON
+                                             : ARK_SYM_NOTYPE;
 
             if (!ark_link_unit_add_symbol(new_unit, &desc)) {
                 elf_context_destroy(ctx);
@@ -498,8 +506,8 @@ ArkLinkResult ark_link_load_elf(const char* path, ArkLinkUnit** unit) {
             continue;
         }
         if (sh->sh_entsize != 0 && sh->sh_entsize != sizeof(Elf64_Rela_Loader)) {
-            fprintf(stderr, "[KRT_WARNING] relocation section sh_entsize %llu != %zu\n", (unsigned long long)sh->sh_entsize,
-                    sizeof(Elf64_Rela_Loader));
+            fprintf(stderr, "[KRT_WARNING] relocation section sh_entsize %llu != %zu\n",
+                    (unsigned long long)sh->sh_entsize, sizeof(Elf64_Rela_Loader));
             continue;
         }
 

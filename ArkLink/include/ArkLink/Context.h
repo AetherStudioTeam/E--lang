@@ -22,6 +22,10 @@ typedef struct ArkLinkContext ArkLinkContext;
 ArkLinkContext* ark_context_create(ArkLinkTarget target);
 /** @brief Release ctx and its owned data, accepting NULL. */
 void ark_context_destroy(ArkLinkContext* ctx);
+/** @brief Store a diagnostic message on ctx for later retrieval. */
+void ark_context_set_error(ArkLinkContext* ctx, const char* message);
+/** @brief Return the last diagnostic stored on ctx, or an empty string. */
+const char* ark_context_error(const ArkLinkContext* ctx);
 
 #ifdef __cplusplus
 }

@@ -121,7 +121,9 @@ static int ark_main(int argc, char** argv) {
 
     arklink_session_set_logger(session, logger_callback, NULL);
     arklink_session_set_output_kind(session, output_kind);
-    if (minios_target) arklink_session_set_image_base(session, 0x400000ull);
+    if (minios_target) {
+        arklink_session_set_image_base(session, 0x400000ull);
+    }
     ArkLinkResult result;
     if (entry_point) {
         result = arklink_session_set_entry_point(session, entry_point);
@@ -194,17 +196,30 @@ static int ark_main(int argc, char** argv) {
 }
 
 #ifdef _WIN32
-int wmain(int argc,wchar_t** wide){
-    char** argv=calloc((size_t)argc+1,sizeof(*argv));if(!argv){return 1;}
-    int ok=1;
-    for(int index=0;index<argc;++index){
-        int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide[index],-1,NULL,0,NULL,NULL);
-        if(size<=0||(argv[index]=malloc((size_t)size))==NULL||
-           WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide[index],-1,argv[index],size,NULL,NULL)!=size){ok=0;break;}
+int wmain(int argc, wchar_t** wide) {
+    char** argv = calloc((size_t)argc + 1, sizeof(*argv));
+    if (!argv) {
+        return 1;
     }
-    int result=ok?ark_main(argc,argv):1;
-    for(int index=0;index<argc;++index){free(argv[index]);}free(argv);return result;
+    int ok = 1;
+    for (int index = 0; index < argc; ++index) {
+        int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide[index], -1, NULL, 0, NULL, NULL);
+        if (size <= 0 || (argv[index] = malloc((size_t)size)) == NULL ||
+            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide[index], -1, argv[index], size, NULL, NULL) !=
+                size) {
+            ok = 0;
+            break;
+        }
+    }
+    int result = ok ? ark_main(argc, argv) : 1;
+    for (int index = 0; index < argc; ++index) {
+        free(argv[index]);
+    }
+    free(argv);
+    return result;
 }
 #else
-int main(int argc,char** argv){return ark_main(argc,argv);}
+int main(int argc, char** argv) {
+    return ark_main(argc, argv);
+}
 #endif

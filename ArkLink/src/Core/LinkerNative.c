@@ -33,13 +33,26 @@ static void log_message(struct ArkLinkSession* session, ArkLogLevel level, const
     }
 }
 
+static void report_error(struct ArkLinkSession* session, const char* message) {
+    snprintf(session->error_buffer, sizeof(session->error_buffer), "%s", message);
+    log_message(session, ARK_LOG_ERROR, session->error_buffer);
+}
+
+static void report_context_error(struct ArkLinkSession* session, ArkLinkContext* ctx, const char* fallback) {
+    const char* detail = ark_context_error(ctx);
+    report_error(session, detail && detail[0] ? detail : fallback);
+}
+
 ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
-    if (!session || session->input_count == 0) {
+    if (!session) {
+        return ARK_LINK_ERR_INVALID_ARGUMENT;
+    }
+    if (session->input_count == 0) {
+        report_error(session, "No input files specified");
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
     if (session->output_kind == ARK_LINK_OUTPUT_STATIC_LIBRARY) {
-        snprintf(session->error_buffer, sizeof(session->error_buffer),
-                 "Archive output is not a native image; use KRO objects");
+        report_error(session, "Archive output is not a native image; use KRO objects");
         return ARK_LINK_ERR_UNSUPPORTED;
     }
 
@@ -47,7 +60,7 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
 
     ArkLinkUnit** units = (ArkLinkUnit**)calloc(session->input_count, sizeof(ArkLinkUnit*));
     if (!units) {
-        strncpy(session->error_buffer, "Failed to allocate memory for units", sizeof(session->error_buffer) - 1);
+        report_error(session, "Failed to allocate memory for units");
         return ARK_LINK_ERR_MEMORY;
     }
 
@@ -57,15 +70,17 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
     ArkLinkContext* ctx = ark_context_create(session->target);
     if (!ctx) {
         free(units);
-        strncpy(session->error_buffer, "Failed to create context", sizeof(session->error_buffer) - 1);
+        report_error(session, "Failed to create context");
         return ARK_LINK_ERR_MEMORY;
     }
 
     for (size_t i = 0; i < session->input_count; i++) {
         ArkLinkResult result = ark_loader_load_unit(ctx, session->inputs[i], &loader_opts, &units[i], &diag);
         if (result != ARK_LINK_OK) {
-            snprintf(session->error_buffer, sizeof(session->error_buffer), "Failed to load %s: %s", session->inputs[i],
+            char message[1024];
+            snprintf(message, sizeof(message), "Failed to load %s: %s", session->inputs[i],
                      diag.message ? diag.message : "Unknown error");
+            report_error(session, message);
 
             for (size_t j = 0; j < i; j++) {
                 if (units[j]) {
@@ -81,8 +96,12 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
     /* Attach library authority to declarations before resolution. Definitions
      * in any input still take precedence over an import declaration. */
     for (size_t i = 0; i < session->input_count; ++i) {
-        ArkLinkResult imported = ark_foreign_imports_attach(units[i]);
+        ArkLinkResult imported = ark_foreign_imports_attach(ctx, units[i]);
         if (imported != ARK_LINK_OK) {
+            char fallback[1024];
+            snprintf(fallback, sizeof(fallback), "Foreign import attach failed for %s (code %d)", session->inputs[i],
+                     imported);
+            report_context_error(session, ctx, fallback);
             for (size_t u = 0; u < session->input_count; u++) {
                 ark_link_unit_destroy(units[u]);
             }
@@ -101,8 +120,9 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
                     continue;
                 }
                 if (symbol->import_module && strcmp(symbol->import_module, import->module) != 0) {
-                    snprintf(session->error_buffer, sizeof(session->error_buffer), "Conflicting library import: %s",
-                             symbol->name);
+                    char message[1024];
+                    snprintf(message, sizeof(message), "Conflicting library import: %s", symbol->name);
+                    report_error(session, message);
                     for (size_t u = 0; u < session->input_count; u++) {
                         ark_link_unit_destroy(units[u]);
                     }
@@ -114,6 +134,7 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
                 symbol->import_module = strdup(import->module);
                 symbol->type = import->is_function ? ARK_SYM_FUNC : ARK_SYM_OBJECT;
                 if (!symbol->import_module) {
+                    report_error(session, "Failed to allocate import module");
                     for (size_t u = 0; u < session->input_count; ++u) {
                         ark_link_unit_destroy(units[u]);
                     }
@@ -130,8 +151,9 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
     ArkResolverPlan plan = {0};
     ArkLinkResult result = ark_resolver_resolve(ctx, units, session->input_count, &plan);
     if (result != ARK_LINK_OK) {
-        snprintf(session->error_buffer, sizeof(session->error_buffer), "Symbol resolution failed (code %d)", result);
-        log_message(session, ARK_LOG_ERROR, session->error_buffer);
+        char fallback[128];
+        snprintf(fallback, sizeof(fallback), "Symbol resolution failed (code %d)", result);
+        report_context_error(session, ctx, fallback);
 
         for (size_t i = 0; i < session->input_count; i++) {
             if (units[i]) {
@@ -144,8 +166,7 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
     }
 
     if (!plan.backend_input) {
-        snprintf(session->error_buffer, sizeof(session->error_buffer), "Resolver produced no backend input");
-        log_message(session, ARK_LOG_ERROR, session->error_buffer);
+        report_error(session, "Resolver produced no backend input");
         for (size_t i = 0; i < session->input_count; i++) {
             if (units[i]) {
                 ark_link_unit_destroy(units[i]);
@@ -175,14 +196,15 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
             ArkResolverSymbol* symbol = &plan.symbols[i];
             if (symbol->defined && symbol->value <= UINT32_MAX && strcmp(symbol->name, session->entry_point) == 0) {
                 plan.backend_input->entry_section = symbol->section_index;
-                plan.backend_input->entry_offset = symbol->value;
+                plan.backend_input->entry_offset = (uint32_t)symbol->value;
                 found = 1;
                 break;
             }
         }
         if (!found) {
-            snprintf(session->error_buffer, sizeof(session->error_buffer), "Entry symbol not found: %s",
-                     session->entry_point);
+            char message[1024];
+            snprintf(message, sizeof(message), "Entry symbol not found: %s", session->entry_point);
+            report_error(session, message);
             ark_resolver_plan_destroy(ctx, &plan);
             for (size_t u = 0; u < session->input_count; ++u) {
                 ark_link_unit_destroy(units[u]);
@@ -195,7 +217,7 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
         plan.backend_input->entry_section = UINT32_MAX;
         plan.backend_input->entry_offset = 0;
     } else if (plan.backend_input->entry_section == UINT32_MAX) {
-        snprintf(session->error_buffer, sizeof(session->error_buffer), "Entry symbol not found");
+        report_error(session, "Entry symbol not found");
         ark_resolver_plan_destroy(ctx, &plan);
         for (size_t u = 0; u < session->input_count; ++u) {
             ark_link_unit_destroy(units[u]);
@@ -212,7 +234,7 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
     if (session->target == ARK_LINK_TARGET_ELF) {
         result = ark_resolver_static_got(&plan);
         if (result != ARK_LINK_OK) {
-            snprintf(session->error_buffer, sizeof(session->error_buffer), "Invalid static GOT plan");
+            report_error(session, "Invalid static GOT plan");
             ark_resolver_plan_destroy(ctx, &plan);
             for (size_t i = 0; i < session->input_count; ++i) {
                 ark_link_unit_destroy(units[i]);
@@ -248,7 +270,9 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
     }
 
     if (result != ARK_LINK_OK) {
-        strncpy(session->error_buffer, "Backend linking failed", sizeof(session->error_buffer) - 1);
+        char fallback[128];
+        snprintf(fallback, sizeof(fallback), "Backend linking failed (code %d)", result);
+        report_context_error(session, ctx, fallback);
         free(output.data);
         free(output.section_maps);
         ark_resolver_plan_destroy(ctx, &plan);
@@ -266,8 +290,9 @@ ArkLinkResult arklink_session_link_native(ArkLinkSession* session) {
 
     int executable = session->target == ARK_LINK_TARGET_ELF && session->output_kind == ARK_LINK_OUTPUT_EXECUTABLE;
     if (!ark_file_publish_output_utf8(session->output_path, output.data, output.size, executable)) {
-        snprintf(session->error_buffer, sizeof(session->error_buffer), "Failed to publish output file: %s",
-                 session->output_path);
+        char message[1024];
+        snprintf(message, sizeof(message), "Failed to publish output file: %s", session->output_path);
+        report_error(session, message);
         free(output.data);
         free(output.section_maps);
         ark_resolver_plan_destroy(ctx, &plan);

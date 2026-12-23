@@ -185,8 +185,7 @@ static int pe_module_name_equal(const char* a, const char* b) {
 
 static int pe_calc_header_size(size_t total_sections, uint32_t file_alignment, uint32_t* out) {
     uint64_t table_size = (uint64_t)total_sections * sizeof(PE_SECTION_HEADER);
-    uint64_t total =
-        (uint64_t)0x80 + 4 + sizeof(PE_COFF_HEADER) + sizeof(PE_OPTIONAL_HEADER_64) + table_size;
+    uint64_t total = (uint64_t)0x80 + 4 + sizeof(PE_COFF_HEADER) + sizeof(PE_OPTIONAL_HEADER_64) + table_size;
     uint64_t aligned = ark_backend_align_up(total, file_alignment);
     if (aligned == UINT64_MAX || aligned > UINT32_MAX) {
         return -1;
@@ -277,7 +276,7 @@ static int pe_needs_base_relocation(const ArkResolverReloc* reloc) {
  * Preserve the order of first appearance of pages and of entries in each
  * page, without scanning all relocations once per page. */
 static ArkLinkResult generate_relocation_table(const ArkBackendInput* input, const ArkSectionRvaMap* maps,
-                                                uint8_t** out_data, size_t* out_size) {
+                                               uint8_t** out_data, size_t* out_size) {
     typedef struct {
         uint32_t count;
         uint32_t cursor;
@@ -303,8 +302,12 @@ static ArkLinkResult generate_relocation_table(const ArkBackendInput* input, con
             return ARK_LINK_ERR_FORMAT;
         }
         uint32_t page = (maps[reloc->section_index].rva + reloc->offset) / page_size;
-        if (page < first) first = page;
-        if (page > last) last = page;
+        if (page < first) {
+            first = page;
+        }
+        if (page > last) {
+            last = page;
+        }
     }
     if (first > last) {
         return ARK_LINK_OK;
@@ -555,7 +558,8 @@ static uint8_t* generate_import_table(ArkBackendInput* input, uint32_t idata_rva
 
             uint32_t entry_rva = 0;
             if (import_builder_get_rva(builder, hint_name_offset, &entry_rva) != 0 ||
-                import_builder_get_rva(builder, iat_offset + i * sizeof(uint64_t), &input->imports[import_idx].iat_rva) != 0) {
+                import_builder_get_rva(builder, iat_offset + i * sizeof(uint64_t),
+                                       &input->imports[import_idx].iat_rva) != 0) {
                 free(sym_indices);
                 goto fail;
             }
@@ -832,369 +836,321 @@ fail:
     return NULL;
 }
 
-ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, ArkBackendOutput* output) {
-    if (!ctx || !input || !output) {
-        return ARK_LINK_ERR_INVALID_ARGUMENT;
-    }
-    if ((input->section_count > 0 && !input->sections) || (input->import_count > 0 && !input->imports) ||
-        (input->export_count > 0 && !input->exports) || (input->reloc_count > 0 && !input->relocs)) {
-        return ARK_LINK_ERR_INVALID_ARGUMENT;
-    }
-    for (size_t i = 0; i < input->import_count; i++) {
-        if (!input->imports[i].module || !input->imports[i].symbol) {
-            return ARK_LINK_ERR_INVALID_ARGUMENT;
+typedef struct PeLinkState {
+    ArkLinkContext* ctx;
+    ArkBackendInput* input;
+    ArkBackendOutput* output;
+    ArkImageLayout* layout;
+    ArkSectionRvaMap* temp_maps;
+    uint8_t* reloc_data;
+    size_t reloc_data_size;
+    uint8_t* import_data;
+    size_t import_data_size;
+    uint8_t* export_data;
+    size_t export_data_size;
+    uint32_t idata_rva;
+    uint32_t import_iat_rva;
+    size_t import_iat_total_entries;
+    uint32_t edata_rva;
+    uint32_t reloc_rva;
+    uint32_t thunk_rva;
+    size_t thunk_size;
+    uint32_t headers_size;
+    uint32_t image_size;
+    size_t total_file_size;
+    size_t total_sections;
+    uint32_t idata_raw_size;
+    uint32_t edata_raw_size;
+    uint32_t reloc_raw_size;
+    uint32_t entry_point_rva;
+    int has_reloc_section;
+    int has_idata_section;
+    int has_edata_section;
+    int has_import_thunks;
+} PeLinkState;
+
+static void pe_link_cleanup(PeLinkState* state) {
+    ark_layout_destroy(state->layout);
+    state->layout = NULL;
+    free(state->temp_maps);
+    state->temp_maps = NULL;
+    free(state->reloc_data);
+    state->reloc_data = NULL;
+    free(state->import_data);
+    state->import_data = NULL;
+    free(state->export_data);
+    state->export_data = NULL;
+}
+
+static ArkLinkResult pe_link_fail(PeLinkState* state, ArkLinkResult result) {
+    free(state->output->data);
+    free(state->output->section_maps);
+    memset(state->output, 0, sizeof(*state->output));
+    pe_link_cleanup(state);
+    return result;
+}
+
+static ArkLinkResult pe_validate_sections(const ArkBackendInput* input) {
+    for (size_t i = 0; i < input->section_count; i++) {
+        if (input->sections[i].kind == ARK_SECTION_TDATA || input->sections[i].kind == ARK_SECTION_TBSS) {
+            return ARK_LINK_ERR_UNSUPPORTED;
+        }
+        if (input->sections[i].size > UINT32_MAX) {
+            return ARK_LINK_ERR_FORMAT;
         }
     }
+    return ARK_LINK_OK;
+}
 
-    memset(output, 0, sizeof(ArkBackendOutput));
-
+static ArkLinkResult pe_prepare_layout(PeLinkState* state) {
+    ArkBackendInput* input = state->input;
     const uint32_t section_alignment = PE_SECTION_ALIGNMENT;
     const uint32_t file_alignment = PE_FILE_ALIGNMENT;
 
-    for(size_t i=0;i<input->section_count;i++){
-        if(input->sections[i].kind==ARK_SECTION_TDATA||input->sections[i].kind==ARK_SECTION_TBSS)return ARK_LINK_ERR_UNSUPPORTED;
-        if(input->sections[i].size>UINT32_MAX)return ARK_LINK_ERR_FORMAT;
-    }
-
-    ArkImageLayout* layout = ark_layout_create(input, section_alignment, file_alignment);
-    if (!layout) {
+    state->layout = ark_layout_create(input, section_alignment, file_alignment);
+    if (!state->layout) {
         return ARK_LINK_ERR_MEMORY;
     }
     /* Group permissions before assigning addresses. The final PE writer can
      * merge same-permission ranges without exposing a section per input. */
-    uint64_t next_address=layout->image_base+section_alignment;
-    for(int group=1;group<=4;group++){
-        for(size_t i=0;i<input->section_count;i++){
-            int kind=input->sections[i].kind;
-            if(kind==ARK_SECTION_UNKNOWN)kind=ARK_SECTION_DATA;
-            if(kind!=group)continue;
-            ArkSectionLayout* section=&layout->sections[i];
-            uint64_t alignment=section->alignment>section_alignment?section->alignment:section_alignment;
-            next_address=ark_backend_align_up(next_address,alignment);
-            section->virtual_address=next_address;
-            uint64_t extent=ark_backend_align_up(section->virtual_size,section_alignment);
-            if(next_address==SIZE_MAX||extent==SIZE_MAX||next_address>UINT64_MAX-extent){ark_layout_destroy(layout);return ARK_LINK_ERR_FORMAT;}
-            next_address+=extent;
+    uint64_t next_address = state->layout->image_base + section_alignment;
+    for (int group = 1; group <= 4; group++) {
+        for (size_t i = 0; i < input->section_count; i++) {
+            int kind = input->sections[i].kind;
+            if (kind == ARK_SECTION_UNKNOWN) {
+                kind = ARK_SECTION_DATA;
+            }
+            if (kind != group) {
+                continue;
+            }
+            ArkSectionLayout* section = &state->layout->sections[i];
+            uint64_t alignment = section->alignment > section_alignment ? section->alignment : section_alignment;
+            next_address = ark_backend_align_up(next_address, alignment);
+            section->virtual_address = next_address;
+            uint64_t extent = ark_backend_align_up(section->virtual_size, section_alignment);
+            if (next_address == SIZE_MAX || extent == SIZE_MAX || next_address > UINT64_MAX - extent) {
+                return ARK_LINK_ERR_FORMAT;
+            }
+            next_address += extent;
         }
     }
-    layout->image_size=next_address-layout->image_base;
-    if (layout->image_size > UINT32_MAX) {
+    state->layout->image_size = next_address - state->layout->image_base;
+    if (state->layout->image_size > UINT32_MAX) {
         fprintf(stderr, "[KrtError] PE image exceeds 4 GiB\n");
-        ark_layout_destroy(layout);
         return ARK_LINK_ERR_FORMAT;
     }
-
-    size_t reloc_data_size = 0;
-    uint8_t* reloc_data = NULL;
 
     size_t temp_maps_size = 0;
     if (pe_safe_mul(input->section_count, sizeof(ArkSectionRvaMap), &temp_maps_size) != 0) {
-        ark_layout_destroy(layout);
         return ARK_LINK_ERR_FORMAT;
     }
-    ArkSectionRvaMap* temp_maps = (ArkSectionRvaMap*)calloc(temp_maps_size, 1);
-    if (!temp_maps) {
-        ark_layout_destroy(layout);
+    state->temp_maps = (ArkSectionRvaMap*)calloc(temp_maps_size, 1);
+    if (!state->temp_maps) {
         return ARK_LINK_ERR_MEMORY;
     }
-
     for (size_t i = 0; i < input->section_count; i++) {
-        const ArkSectionLayout* sec = ark_layout_get_section(layout, i);
+        const ArkSectionLayout* sec = ark_layout_get_section(state->layout, i);
         if (sec) {
-            if (sec->virtual_size > UINT32_MAX || sec->virtual_address - layout->image_base > UINT32_MAX) {
+            if (sec->virtual_size > UINT32_MAX || sec->virtual_address - state->layout->image_base > UINT32_MAX) {
                 fprintf(stderr, "[KrtError] section %zu address or size exceeds 32 bits\n", i);
-                free(temp_maps);
-                ark_layout_destroy(layout);
                 return ARK_LINK_ERR_FORMAT;
             }
-            temp_maps[i].rva = (uint32_t)(sec->virtual_address - layout->image_base);
-            temp_maps[i].size = (uint32_t)sec->virtual_size;
+            state->temp_maps[i].rva = (uint32_t)(sec->virtual_address - state->layout->image_base);
+            state->temp_maps[i].size = (uint32_t)sec->virtual_size;
         }
     }
+    return generate_relocation_table(input, state->temp_maps, &state->reloc_data, &state->reloc_data_size);
+}
 
-    ArkLinkResult reloc_result = generate_relocation_table(input, temp_maps, &reloc_data, &reloc_data_size);
-    if (reloc_result != ARK_LINK_OK) {
-        free(temp_maps);
-        ark_layout_destroy(layout);
-        return reloc_result;
-    }
+static ArkLinkResult pe_build_directories(PeLinkState* state) {
+    ArkBackendInput* input = state->input;
+    const uint32_t section_alignment = PE_SECTION_ALIGNMENT;
+    const uint32_t file_alignment = PE_FILE_ALIGNMENT;
 
-    size_t import_data_size = 0;
-    uint32_t import_iat_rva = 0;
-    size_t import_iat_total_entries = 0;
-    uint8_t* import_data = NULL;
-
-    uint64_t idata_rva64 = layout->image_size;
+    uint64_t idata_rva64 = state->layout->image_size;
     if (idata_rva64 > UINT32_MAX) {
         fprintf(stderr, "[KrtError] import directory RVA exceeds 32 bits\n");
-        free(reloc_data);
-        free(temp_maps);
-        ark_layout_destroy(layout);
         return ARK_LINK_ERR_FORMAT;
     }
-    uint32_t idata_rva = (uint32_t)idata_rva64;
+    state->idata_rva = (uint32_t)idata_rva64;
     if (input->import_count > 0) {
-        import_data =
-            generate_import_table(input, idata_rva, &import_data_size, &import_iat_rva, &import_iat_total_entries);
-        if (!import_data) {
-            free(reloc_data);
-            free(temp_maps);
-            ark_layout_destroy(layout);
+        state->import_data = generate_import_table(input, state->idata_rva, &state->import_data_size,
+                                                   &state->import_iat_rva, &state->import_iat_total_entries);
+        if (!state->import_data) {
             return ARK_LINK_ERR_MEMORY;
         }
     }
 
-    size_t export_data_size = 0;
-    uint8_t* export_data = NULL;
-
-    uint64_t edata_aligned = ark_backend_align_up(import_data_size, section_alignment);
+    uint64_t edata_aligned = ark_backend_align_up(state->import_data_size, section_alignment);
     if (edata_aligned > UINT32_MAX || idata_rva64 > UINT32_MAX - edata_aligned) {
         fprintf(stderr, "[KrtError] export directory RVA overflow\n");
-        free(reloc_data);
-        free(import_data);
-        free(temp_maps);
-        ark_layout_destroy(layout);
         return ARK_LINK_ERR_FORMAT;
     }
-    uint32_t edata_rva = (uint32_t)(idata_rva64 + edata_aligned);
+    state->edata_rva = (uint32_t)(idata_rva64 + edata_aligned);
     if (input->export_count > (size_t)UINT16_MAX + 1) {
         fprintf(stderr, "[KrtError] export count exceeds 65536\n");
-        free(import_data);
-        free(reloc_data);
-        free(temp_maps);
-        ark_layout_destroy(layout);
         return ARK_LINK_ERR_FORMAT;
     }
     if (input->export_count > 0) {
-        export_data = generate_export_table(input, edata_rva, &export_data_size, temp_maps);
-        if (!export_data) {
-            free(import_data);
-            free(reloc_data);
-            free(temp_maps);
-            ark_layout_destroy(layout);
+        state->export_data = generate_export_table(input, state->edata_rva, &state->export_data_size, state->temp_maps);
+        if (!state->export_data) {
             return ARK_LINK_ERR_MEMORY;
         }
     }
 
-    int has_reloc_section = (reloc_data_size > 0);
-    int has_idata_section = (import_data_size > 0);
-    int has_edata_section = (export_data_size > 0);
-    int has_import_thunks = has_idata_section;
+    state->has_reloc_section = (state->reloc_data_size > 0);
+    state->has_idata_section = (state->import_data_size > 0);
+    state->has_edata_section = (state->export_data_size > 0);
+    state->has_import_thunks = state->has_idata_section;
     if (input->import_count > UINT32_MAX / 16) {
-        free(reloc_data); free(import_data); free(export_data); free(temp_maps);
-        ark_layout_destroy(layout); return ARK_LINK_ERR_FORMAT;
-    }
-    size_t thunk_size = has_import_thunks ? input->import_count * 16 : 0;
-    size_t total_sections =
-        input->section_count + has_idata_section + has_edata_section + has_reloc_section + has_import_thunks;
-
-    uint32_t headers_size = 0;
-    if (pe_calc_header_size(total_sections, file_alignment, &headers_size) != 0) {
-        free(temp_maps);
-        ark_layout_destroy(layout);
-        free(reloc_data);
-        free(import_data);
-        free(export_data);
         return ARK_LINK_ERR_FORMAT;
     }
-    uint32_t image_size = (uint32_t)ark_layout_calc_total_size(layout, 1);
+    state->thunk_size = state->has_import_thunks ? input->import_count * 16 : 0;
+    state->total_sections = input->section_count + state->has_idata_section + state->has_edata_section +
+                            state->has_reloc_section + state->has_import_thunks;
 
-    size_t total_file_size = headers_size;
+    if (pe_calc_header_size(state->total_sections, file_alignment, &state->headers_size) != 0) {
+        return ARK_LINK_ERR_FORMAT;
+    }
+    state->image_size = (uint32_t)ark_layout_calc_total_size(state->layout, 1);
+
+    size_t total_file_size = state->headers_size;
     for (size_t i = 0; i < input->section_count; i++) {
-        const ArkSectionLayout* sec = ark_layout_get_section(layout, i);
+        const ArkSectionLayout* sec = ark_layout_get_section(state->layout, i);
         if (sec && sec->segment_type != ARK_SEGMENT_BSS) {
             if (pe_add_aligned(&total_file_size, sec->file_size, file_alignment) != 0) {
                 fprintf(stderr, "[KrtError] PE file size overflow\n");
-                free(temp_maps);
-                ark_layout_destroy(layout);
-                free(reloc_data);
-                free(import_data);
-                free(export_data);
                 return ARK_LINK_ERR_FORMAT;
             }
         }
     }
-    if (has_idata_section && pe_add_aligned(&total_file_size, import_data_size, file_alignment) != 0) {
+    if (state->has_idata_section && pe_add_aligned(&total_file_size, state->import_data_size, file_alignment) != 0) {
         fprintf(stderr, "[KrtError] PE file size overflow\n");
-        free(temp_maps);
-        ark_layout_destroy(layout);
-        free(reloc_data);
-        free(import_data);
-        free(export_data);
         return ARK_LINK_ERR_FORMAT;
     }
-    if (has_edata_section && pe_add_aligned(&total_file_size, export_data_size, file_alignment) != 0) {
+    if (state->has_edata_section && pe_add_aligned(&total_file_size, state->export_data_size, file_alignment) != 0) {
         fprintf(stderr, "[KrtError] PE file size overflow\n");
-        free(temp_maps);
-        ark_layout_destroy(layout);
-        free(reloc_data);
-        free(import_data);
-        free(export_data);
         return ARK_LINK_ERR_FORMAT;
     }
-    if (has_reloc_section && pe_add_aligned(&total_file_size, reloc_data_size, file_alignment) != 0) {
+    if (state->has_reloc_section && pe_add_aligned(&total_file_size, state->reloc_data_size, file_alignment) != 0) {
         fprintf(stderr, "[KrtError] PE file size overflow\n");
-        free(temp_maps);
-        ark_layout_destroy(layout);
-        free(reloc_data);
-        free(import_data);
-        free(export_data);
         return ARK_LINK_ERR_FORMAT;
     }
-    if ((has_import_thunks && pe_add_aligned(&total_file_size, thunk_size, file_alignment) != 0) ||
+    if ((state->has_import_thunks && pe_add_aligned(&total_file_size, state->thunk_size, file_alignment) != 0) ||
         total_file_size > UINT32_MAX) {
-        free(reloc_data);
-        free(import_data);
-        free(export_data);
-        free(temp_maps);
-        ark_layout_destroy(layout);
         return ARK_LINK_ERR_FORMAT;
     }
+    state->total_file_size = total_file_size;
 
-    output->data = (uint8_t*)calloc(1, total_file_size);
-    if (!output->data) {
-        free(temp_maps);
-        ark_layout_destroy(layout);
-        if (reloc_data) {
-            free(reloc_data);
-        }
-        if (import_data) {
-            free(import_data);
-        }
-        if (export_data) {
-            free(export_data);
-        }
+    state->output->data = (uint8_t*)calloc(1, total_file_size);
+    if (!state->output->data) {
         return ARK_LINK_ERR_MEMORY;
     }
-
-    output->size = total_file_size;
-    output->image_base = layout->image_base;
+    state->output->size = total_file_size;
+    state->output->image_base = state->layout->image_base;
 
     size_t section_maps_size = 0;
-    if (pe_safe_mul(total_sections, sizeof(ArkSectionRvaMap), &section_maps_size) != 0) {
-        free(output->data);
-        output->data = NULL;
-        free(temp_maps);
-        ark_layout_destroy(layout);
-        free(reloc_data);
-        free(import_data);
-        free(export_data);
-        memset(output, 0, sizeof(*output));
+    if (pe_safe_mul(state->total_sections, sizeof(ArkSectionRvaMap), &section_maps_size) != 0) {
         return ARK_LINK_ERR_FORMAT;
     }
-    output->section_maps = (ArkSectionRvaMap*)calloc(section_maps_size, 1);
-    if (!output->section_maps) {
-        free(output->data);
-        free(temp_maps);
-        ark_layout_destroy(layout);
-        if (reloc_data) {
-            free(reloc_data);
-        }
-        if (import_data) {
-            free(import_data);
-        }
-        free(export_data);
-        memset(output, 0, sizeof(*output));
+    state->output->section_maps = (ArkSectionRvaMap*)calloc(section_maps_size, 1);
+    if (!state->output->section_maps) {
         return ARK_LINK_ERR_MEMORY;
     }
+    state->output->section_count = state->total_sections;
+    return ARK_LINK_OK;
+}
 
-    output->section_count = total_sections;
+static ArkLinkResult pe_write_headers(PeLinkState* state) {
+    ArkBackendInput* input = state->input;
+    const uint32_t section_alignment = PE_SECTION_ALIGNMENT;
+    const uint32_t file_alignment = PE_FILE_ALIGNMENT;
 
-    write_dos_header(output->data);
+    write_dos_header(state->output->data);
 
     /* There is no implicit DllMain. Exported functions initialize globals lazily. */
-    uint32_t entry_point_rva = 0;
+    state->entry_point_rva = 0;
     if (input->output_type != ARK_OUTPUT_SHARED_LIB || input->entry_section != UINT32_MAX) {
-        const ArkSectionLayout* entry = ark_layout_get_section(layout, input->entry_section);
+        const ArkSectionLayout* entry = ark_layout_get_section(state->layout, input->entry_section);
         if (!entry || input->entry_section >= input->section_count) {
             fprintf(stderr, "[KrtError] entry section %u out of range\n", input->entry_section);
-            goto pe_link_fail_output;
-        }
-        uint64_t rva = entry->virtual_address - layout->image_base + input->entry_offset;
-        if (rva > UINT32_MAX) goto pe_link_fail_output;
-        entry_point_rva = (uint32_t)rva;
-    }
-
-    uint32_t reloc_rva = 0;
-    if (has_reloc_section) {
-        uint64_t reloc_aligned = ark_backend_align_up(export_data_size, section_alignment);
-        if (reloc_aligned > UINT32_MAX || (uint64_t)edata_rva > UINT32_MAX - reloc_aligned) {
-            fprintf(stderr, "[KrtError] relocation directory RVA overflow\n");
-            free(output->data);
-            free(output->section_maps);
-            memset(output, 0, sizeof(*output));
-            ark_layout_destroy(layout);
-            free(temp_maps);
-            free(reloc_data);
-            free(import_data);
-            free(export_data);
             return ARK_LINK_ERR_FORMAT;
         }
-        reloc_rva = (uint32_t)((uint64_t)edata_rva + reloc_aligned);
+        uint64_t rva = entry->virtual_address - state->layout->image_base + input->entry_offset;
+        if (rva > UINT32_MAX) {
+            return ARK_LINK_ERR_FORMAT;
+        }
+        state->entry_point_rva = (uint32_t)rva;
     }
-    uint64_t thunk_start = has_reloc_section
-        ? (uint64_t)reloc_rva + ark_backend_align_up(reloc_data_size, section_alignment)
-        : (uint64_t)edata_rva + ark_backend_align_up(export_data_size, section_alignment);
-    if (thunk_start > UINT32_MAX) goto pe_link_fail_output;
-    uint32_t thunk_rva = (uint32_t)thunk_start;
+
+    state->reloc_rva = 0;
+    if (state->has_reloc_section) {
+        uint64_t reloc_aligned = ark_backend_align_up(state->export_data_size, section_alignment);
+        if (reloc_aligned > UINT32_MAX || (uint64_t)state->edata_rva > UINT32_MAX - reloc_aligned) {
+            fprintf(stderr, "[KrtError] relocation directory RVA overflow\n");
+            return ARK_LINK_ERR_FORMAT;
+        }
+        state->reloc_rva = (uint32_t)((uint64_t)state->edata_rva + reloc_aligned);
+    }
+    uint64_t thunk_start =
+        state->has_reloc_section
+            ? (uint64_t)state->reloc_rva + ark_backend_align_up(state->reloc_data_size, section_alignment)
+            : (uint64_t)state->edata_rva + ark_backend_align_up(state->export_data_size, section_alignment);
+    if (thunk_start > UINT32_MAX) {
+        return ARK_LINK_ERR_FORMAT;
+    }
+    state->thunk_rva = (uint32_t)thunk_start;
     /* Loader-visible synthetic sections belong to the mapped image too. */
-    uint64_t mapped_end = image_size;
-    const uint64_t synthetic_ends[] = {
-        (uint64_t)idata_rva + import_data_size,
-        (uint64_t)edata_rva + export_data_size,
-        (uint64_t)reloc_rva + reloc_data_size,
-        has_import_thunks ? (uint64_t)thunk_rva + thunk_size : 0
-    };
+    uint64_t mapped_end = state->image_size;
+    const uint64_t synthetic_ends[] = {(uint64_t)state->idata_rva + state->import_data_size,
+                                       (uint64_t)state->edata_rva + state->export_data_size,
+                                       (uint64_t)state->reloc_rva + state->reloc_data_size,
+                                       state->has_import_thunks ? (uint64_t)state->thunk_rva + state->thunk_size : 0};
     for (size_t i = 0; i < sizeof(synthetic_ends) / sizeof(synthetic_ends[0]); ++i) {
-        if (synthetic_ends[i] > mapped_end) mapped_end = synthetic_ends[i];
+        if (synthetic_ends[i] > mapped_end) {
+            mapped_end = synthetic_ends[i];
+        }
     }
     mapped_end = (mapped_end + section_alignment - 1) & ~(uint64_t)(section_alignment - 1);
     if (mapped_end > UINT32_MAX) {
-        free(output->data); free(output->section_maps); free(temp_maps);
-        free(reloc_data); free(import_data); free(export_data);
-        ark_layout_destroy(layout); memset(output, 0, sizeof(*output));
         return ARK_LINK_ERR_FORMAT;
     }
-    image_size = (uint32_t)mapped_end;
+    state->image_size = (uint32_t)mapped_end;
 
-    uint32_t idata_raw_size = 0;
-    uint32_t edata_raw_size = 0;
-    uint32_t reloc_raw_size = 0;
-
-    if (has_idata_section) {
-        if (pe_align_u32(import_data_size, file_alignment, &idata_raw_size) != 0) {
+    state->idata_raw_size = 0;
+    state->edata_raw_size = 0;
+    state->reloc_raw_size = 0;
+    if (state->has_idata_section) {
+        if (pe_align_u32(state->import_data_size, file_alignment, &state->idata_raw_size) != 0) {
             fprintf(stderr, "[KrtError] import section size overflow\n");
-            goto pe_link_fail_output;
+            return ARK_LINK_ERR_FORMAT;
         }
     }
-
-    if (has_edata_section) {
-        if (pe_align_u32(export_data_size, file_alignment, &edata_raw_size) != 0) {
+    if (state->has_edata_section) {
+        if (pe_align_u32(state->export_data_size, file_alignment, &state->edata_raw_size) != 0) {
             fprintf(stderr, "[KrtError] export section size overflow\n");
-            goto pe_link_fail_output;
+            return ARK_LINK_ERR_FORMAT;
         }
     }
-
-    if (has_reloc_section) {
-        if (pe_align_u32(reloc_data_size, file_alignment, &reloc_raw_size) != 0) {
+    if (state->has_reloc_section) {
+        if (pe_align_u32(state->reloc_data_size, file_alignment, &state->reloc_raw_size) != 0) {
             fprintf(stderr, "[KrtError] relocation section size overflow\n");
-            goto pe_link_fail_output;
+            return ARK_LINK_ERR_FORMAT;
         }
     }
 
     uint32_t pe_offset = 0x80;
-
-    uint8_t* pe_sig_ptr = output->data + pe_offset;
+    uint8_t* pe_sig_ptr = state->output->data + pe_offset;
     const uint32_t signature = PE_SIGNATURE;
     memcpy(pe_sig_ptr, &signature, sizeof(signature));
 
-    PE_COFF_HEADER* coff = (PE_COFF_HEADER*)(output->data + pe_offset + 4);
+    PE_COFF_HEADER* coff = (PE_COFF_HEADER*)(state->output->data + pe_offset + 4);
     coff->Machine = PE_MACHINE_AMD64;
-    if (total_sections > UINT16_MAX) {
-        fprintf(stderr, "[KrtError] PE section count %zu exceeds 16 bits\n", total_sections);
-        goto pe_link_fail_output;
+    if (state->total_sections > UINT16_MAX) {
+        fprintf(stderr, "[KrtError] PE section count %zu exceeds 16 bits\n", state->total_sections);
+        return ARK_LINK_ERR_FORMAT;
     }
-    coff->NumberOfSections = (uint16_t)total_sections;
+    coff->NumberOfSections = (uint16_t)state->total_sections;
     coff->TimeDateStamp = 0;
     coff->PointerToSymbolTable = 0;
     coff->NumberOfSymbols = 0;
@@ -1206,23 +1162,23 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
     coff->Characteristics = characteristics;
 
     size_t opt_offset = pe_offset + 4 + sizeof(PE_COFF_HEADER);
-    if (opt_offset + sizeof(PE_OPTIONAL_HEADER_64) > total_file_size) {
+    if (opt_offset + sizeof(PE_OPTIONAL_HEADER_64) > state->total_file_size) {
         fprintf(stderr, "[KrtError] PE optional header exceeds image\n");
-        goto pe_link_fail_output;
+        return ARK_LINK_ERR_FORMAT;
     }
-    uint8_t* opt_ptr = output->data + opt_offset;
+    uint8_t* opt_ptr = state->output->data + opt_offset;
     PE_OPTIONAL_HEADER_64* opt = (PE_OPTIONAL_HEADER_64*)opt_ptr;
     opt->Magic = PE_OPT_HDR_MAGIC_PE32_PLUS;
     opt->MajorLinkerVersion = 1;
     opt->MinorLinkerVersion = 0;
 
-    uint64_t size_of_code = ark_backend_align_up(thunk_size, file_alignment);
+    uint64_t size_of_code = ark_backend_align_up(state->thunk_size, file_alignment);
     for (size_t i = 0; i < input->section_count; i++) {
         if (input->sections[i].kind == ARK_SECTION_CODE) {
             uint64_t aligned_size = ark_backend_align_up(input->sections[i].size, file_alignment);
             if (aligned_size > UINT32_MAX || size_of_code > UINT32_MAX - aligned_size) {
                 fprintf(stderr, "[KrtError] SizeOfCode overflow\n");
-                goto pe_link_fail_output;
+                return ARK_LINK_ERR_FORMAT;
             }
             size_of_code += aligned_size;
         }
@@ -1235,30 +1191,32 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
             uint64_t aligned_size = ark_backend_align_up(input->sections[i].size, file_alignment);
             if (aligned_size > UINT32_MAX || size_of_initialized_data > UINT32_MAX - aligned_size) {
                 fprintf(stderr, "[KrtError] SizeOfInitializedData overflow\n");
-                goto pe_link_fail_output;
+                return ARK_LINK_ERR_FORMAT;
             }
             size_of_initialized_data += aligned_size;
         }
     }
-    size_of_initialized_data += (uint64_t)idata_raw_size + edata_raw_size + reloc_raw_size;
-
+    size_of_initialized_data += (uint64_t)state->idata_raw_size + state->edata_raw_size + state->reloc_raw_size;
     if (size_of_initialized_data > UINT32_MAX) {
-        goto pe_link_fail_output;
+        return ARK_LINK_ERR_FORMAT;
     }
     opt->SizeOfInitializedData = (uint32_t)size_of_initialized_data;
 
     opt->SizeOfUninitializedData = 0;
-    for(size_t i=0;i<input->section_count;i++)if(input->sections[i].kind==ARK_SECTION_BSS)
-        opt->SizeOfUninitializedData += (uint32_t)input->sections[i].size;
-    opt->AddressOfEntryPoint = entry_point_rva;
+    for (size_t i = 0; i < input->section_count; i++) {
+        if (input->sections[i].kind == ARK_SECTION_BSS) {
+            opt->SizeOfUninitializedData += (uint32_t)input->sections[i].size;
+        }
+    }
+    opt->AddressOfEntryPoint = state->entry_point_rva;
     opt->BaseOfCode = 0;
     for (size_t i = 0; i < input->section_count; i++) {
         if (input->sections[i].kind == ARK_SECTION_CODE) {
-            opt->BaseOfCode = temp_maps[i].rva;
+            opt->BaseOfCode = state->temp_maps[i].rva;
             break;
         }
     }
-    opt->ImageBase = output->image_base;
+    opt->ImageBase = state->output->image_base;
     opt->SectionAlignment = section_alignment;
     opt->FileAlignment = file_alignment;
     opt->MajorOperatingSystemVersion = 6;
@@ -1268,12 +1226,10 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
     opt->MajorSubsystemVersion = 6;
     opt->MinorSubsystemVersion = 0;
     opt->Win32VersionValue = 0;
-    opt->SizeOfImage = image_size;
-
-    opt->SizeOfHeaders = headers_size;
+    opt->SizeOfImage = state->image_size;
+    opt->SizeOfHeaders = state->headers_size;
     opt->CheckSum = 0;
     opt->Subsystem = input->subsystem ? input->subsystem : PE_SUBSYSTEM_WINDOWS_CUI;
-
     opt->DllCharacteristics = 0x0120;
     opt->SizeOfStackReserve = input->stack_size ? input->stack_size : 0x4000000;
     opt->SizeOfStackCommit = 0x1000;
@@ -1281,52 +1237,51 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
     opt->SizeOfHeapCommit = 0x1000;
     opt->LoaderFlags = 0;
     opt->NumberOfRvaAndSizes = 16;
-
     for (int i = 0; i < 16; i++) {
         opt->DataDirectory[i].VirtualAddress = 0;
         opt->DataDirectory[i].Size = 0;
     }
-
-    if (has_edata_section) {
-        opt->DataDirectory[PE_DD_EXPORT].VirtualAddress = edata_rva;
-        opt->DataDirectory[PE_DD_EXPORT].Size = (uint32_t)export_data_size;
+    if (state->has_edata_section) {
+        opt->DataDirectory[PE_DD_EXPORT].VirtualAddress = state->edata_rva;
+        opt->DataDirectory[PE_DD_EXPORT].Size = (uint32_t)state->export_data_size;
     }
-
-    if (has_idata_section) {
-        opt->DataDirectory[PE_DD_IMPORT].VirtualAddress = idata_rva;
-        opt->DataDirectory[PE_DD_IMPORT].Size = (uint32_t)import_data_size;
-
+    if (state->has_idata_section) {
+        opt->DataDirectory[PE_DD_IMPORT].VirtualAddress = state->idata_rva;
+        opt->DataDirectory[PE_DD_IMPORT].Size = (uint32_t)state->import_data_size;
         /* The import builder reserves one IAT slot per import plus one
          * terminator per module; the data directory describes that array. */
-        uint64_t iat_size = import_iat_total_entries * sizeof(PE_IMPORT_LOOKUP_ENTRY);
+        uint64_t iat_size = state->import_iat_total_entries * sizeof(PE_IMPORT_LOOKUP_ENTRY);
         if (iat_size > UINT32_MAX) {
             fprintf(stderr, "[KrtError] IAT directory size exceeds 32 bits\n");
-            goto pe_link_fail_output;
+            return ARK_LINK_ERR_FORMAT;
         }
-        opt->DataDirectory[PE_DD_IAT].VirtualAddress = import_iat_rva;
+        opt->DataDirectory[PE_DD_IAT].VirtualAddress = state->import_iat_rva;
         opt->DataDirectory[PE_DD_IAT].Size = (uint32_t)iat_size;
     }
-
-    if (has_reloc_section) {
-        opt->DataDirectory[PE_DD_BASE_RELOCATION].VirtualAddress = reloc_rva;
-        opt->DataDirectory[PE_DD_BASE_RELOCATION].Size = (uint32_t)reloc_data_size;
+    if (state->has_reloc_section) {
+        opt->DataDirectory[PE_DD_BASE_RELOCATION].VirtualAddress = state->reloc_rva;
+        opt->DataDirectory[PE_DD_BASE_RELOCATION].Size = (uint32_t)state->reloc_data_size;
     }
+    return ARK_LINK_OK;
+}
 
-    uint32_t current_file_offset = headers_size;
+static ArkLinkResult pe_write_sections(PeLinkState* state) {
+    ArkBackendInput* input = state->input;
+    const uint32_t file_alignment = PE_FILE_ALIGNMENT;
+    uint32_t current_file_offset = state->headers_size;
 
     for (size_t i = 0; i < input->section_count; i++) {
         ArkSectionBuffer* sec = &input->sections[i];
-
         if (sec->size > UINT32_MAX) {
             fprintf(stderr, "[KrtError] section %zu size exceeds 32 bits\n", i);
-            goto pe_link_fail_output;
+            return ARK_LINK_ERR_FORMAT;
         }
         uint32_t virtual_size = (uint32_t)sec->size;
-        uint32_t virtual_address = temp_maps[i].rva;
+        uint32_t virtual_address = state->temp_maps[i].rva;
         uint64_t raw_aligned = sec->kind == ARK_SECTION_BSS ? 0 : ark_backend_align_up(sec->size, file_alignment);
         if (raw_aligned == UINT64_MAX || raw_aligned > UINT32_MAX) {
             fprintf(stderr, "[KrtError] section %zu raw size overflow\n", i);
-            goto pe_link_fail_output;
+            return ARK_LINK_ERR_FORMAT;
         }
         uint32_t raw_size = (uint32_t)raw_aligned;
         uint32_t raw_offset = raw_size ? current_file_offset : 0;
@@ -1339,7 +1294,8 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
             characteristics |= PE_SCN_MEM_WRITE;
         }
         if (!(sec->flags & ARK_SECTION_EXEC) && (sec->flags & ARK_SECTION_READ)) {
-            characteristics |= sec->kind==ARK_SECTION_BSS ? PE_SCN_CNT_UNINITIALIZED_DATA : PE_SCN_CNT_INITIALIZED_DATA;
+            characteristics |=
+                sec->kind == ARK_SECTION_BSS ? PE_SCN_CNT_UNINITIALIZED_DATA : PE_SCN_CNT_INITIALIZED_DATA;
         }
 
         char section_name[9] = {0};
@@ -1356,241 +1312,267 @@ ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, A
 #pragma GCC diagnostic pop
             if (written < 0 || (size_t)written >= sizeof(section_name)) {
                 fprintf(stderr, "[KrtError] section %zu name exceeds 8 characters\n", i);
-                goto pe_link_fail_output;
+                return ARK_LINK_ERR_FORMAT;
             }
         }
-        write_section_header(output->data, i, section_name, virtual_size, virtual_address, raw_size, raw_offset,
+        write_section_header(state->output->data, i, section_name, virtual_size, virtual_address, raw_size, raw_offset,
                              characteristics);
 
-        output->section_maps[i].rva = virtual_address;
-        output->section_maps[i].size = virtual_size;
-        output->section_maps[i].file_offset = raw_offset;
-        output->section_maps[i].flags = sec->flags;
+        state->output->section_maps[i].rva = virtual_address;
+        state->output->section_maps[i].size = virtual_size;
+        state->output->section_maps[i].file_offset = raw_offset;
+        state->output->section_maps[i].flags = sec->flags;
 
         if (raw_size && !sec->data) {
             fprintf(stderr, "[KrtError] section %zu has no data\n", i);
-            goto pe_link_fail_output;
+            return ARK_LINK_ERR_FORMAT;
         }
         if (raw_size) {
-            if ((uint64_t)raw_offset + sec->size > output->size) {
+            if ((uint64_t)raw_offset + sec->size > state->output->size) {
                 fprintf(stderr, "[KrtError] section %zu data exceeds image\n", i);
-                goto pe_link_fail_output;
+                return ARK_LINK_ERR_FORMAT;
             }
-            memcpy(output->data + raw_offset, sec->data, sec->size);
+            memcpy(state->output->data + raw_offset, sec->data, sec->size);
         }
-
-        if ((uint64_t)current_file_offset + raw_size > output->size) {
+        if ((uint64_t)current_file_offset + raw_size > state->output->size) {
             fprintf(stderr, "[KrtError] section %zu file offset exceeds image\n", i);
-            goto pe_link_fail_output;
+            return ARK_LINK_ERR_FORMAT;
         }
         current_file_offset += raw_size;
     }
 
-    if (has_idata_section) {
+    if (state->has_idata_section) {
         uint32_t idata_section_idx = (uint32_t)input->section_count;
         uint32_t idata_file_offset = current_file_offset;
-
-        write_section_header(output->data, idata_section_idx, ".idata", (uint32_t)import_data_size, idata_rva,
-                             idata_raw_size, idata_file_offset, PE_SCN_CNT_INITIALIZED_DATA | PE_SCN_MEM_READ);
-
-        output->section_maps[idata_section_idx].rva = idata_rva;
-        output->section_maps[idata_section_idx].size = (uint32_t)import_data_size;
-        output->section_maps[idata_section_idx].file_offset = idata_file_offset;
-        output->section_maps[idata_section_idx].flags = ARK_SECTION_READ;
-
-        if (import_data) {
-            if ((uint64_t)idata_file_offset + import_data_size > output->size) {
+        write_section_header(state->output->data, idata_section_idx, ".idata", (uint32_t)state->import_data_size,
+                             state->idata_rva, state->idata_raw_size, idata_file_offset,
+                             PE_SCN_CNT_INITIALIZED_DATA | PE_SCN_MEM_READ);
+        state->output->section_maps[idata_section_idx].rva = state->idata_rva;
+        state->output->section_maps[idata_section_idx].size = (uint32_t)state->import_data_size;
+        state->output->section_maps[idata_section_idx].file_offset = idata_file_offset;
+        state->output->section_maps[idata_section_idx].flags = ARK_SECTION_READ;
+        if (state->import_data) {
+            if ((uint64_t)idata_file_offset + state->import_data_size > state->output->size) {
                 fprintf(stderr, "[KrtError] import data exceeds image\n");
-                goto pe_link_fail_output;
+                return ARK_LINK_ERR_FORMAT;
             }
-            memcpy(output->data + idata_file_offset, import_data, import_data_size);
+            memcpy(state->output->data + idata_file_offset, state->import_data, state->import_data_size);
         }
-
-        current_file_offset += idata_raw_size;
+        current_file_offset += state->idata_raw_size;
     }
 
-    if (has_edata_section) {
-        uint32_t edata_section_idx = (uint32_t)(input->section_count + (has_idata_section ? 1 : 0));
+    if (state->has_edata_section) {
+        uint32_t edata_section_idx = (uint32_t)(input->section_count + (state->has_idata_section ? 1 : 0));
         uint32_t edata_file_offset = current_file_offset;
-
-        write_section_header(output->data, edata_section_idx, ".edata", (uint32_t)export_data_size, edata_rva,
-                             edata_raw_size, edata_file_offset, PE_SCN_CNT_INITIALIZED_DATA | PE_SCN_MEM_READ);
-
-        output->section_maps[edata_section_idx].rva = edata_rva;
-        output->section_maps[edata_section_idx].size = (uint32_t)export_data_size;
-        output->section_maps[edata_section_idx].file_offset = edata_file_offset;
-        output->section_maps[edata_section_idx].flags = ARK_SECTION_READ;
-
-        if (export_data) {
-            if ((uint64_t)edata_file_offset + export_data_size > output->size) {
+        write_section_header(state->output->data, edata_section_idx, ".edata", (uint32_t)state->export_data_size,
+                             state->edata_rva, state->edata_raw_size, edata_file_offset,
+                             PE_SCN_CNT_INITIALIZED_DATA | PE_SCN_MEM_READ);
+        state->output->section_maps[edata_section_idx].rva = state->edata_rva;
+        state->output->section_maps[edata_section_idx].size = (uint32_t)state->export_data_size;
+        state->output->section_maps[edata_section_idx].file_offset = edata_file_offset;
+        state->output->section_maps[edata_section_idx].flags = ARK_SECTION_READ;
+        if (state->export_data) {
+            if ((uint64_t)edata_file_offset + state->export_data_size > state->output->size) {
                 fprintf(stderr, "[KrtError] export data exceeds image\n");
-                goto pe_link_fail_output;
+                return ARK_LINK_ERR_FORMAT;
             }
-            memcpy(output->data + edata_file_offset, export_data, export_data_size);
+            memcpy(state->output->data + edata_file_offset, state->export_data, state->export_data_size);
         }
-
-        current_file_offset += edata_raw_size;
+        current_file_offset += state->edata_raw_size;
     }
 
-    if (has_reloc_section) {
+    if (state->has_reloc_section) {
         uint32_t reloc_section_idx =
-            (uint32_t)(input->section_count + (has_idata_section ? 1 : 0) + (has_edata_section ? 1 : 0));
+            (uint32_t)(input->section_count + (state->has_idata_section ? 1 : 0) + (state->has_edata_section ? 1 : 0));
         uint32_t reloc_file_offset = current_file_offset;
-
-        write_section_header(output->data, reloc_section_idx, ".reloc", (uint32_t)reloc_data_size, reloc_rva,
-                             reloc_raw_size, reloc_file_offset, PE_SCN_CNT_INITIALIZED_DATA | PE_SCN_MEM_READ);
-
-        output->section_maps[reloc_section_idx].rva = reloc_rva;
-        output->section_maps[reloc_section_idx].size = (uint32_t)reloc_data_size;
-        output->section_maps[reloc_section_idx].file_offset = reloc_file_offset;
-        output->section_maps[reloc_section_idx].flags = ARK_SECTION_READ;
-
-        if (reloc_data) {
-            if ((uint64_t)reloc_file_offset + reloc_data_size > output->size) {
+        write_section_header(state->output->data, reloc_section_idx, ".reloc", (uint32_t)state->reloc_data_size,
+                             state->reloc_rva, state->reloc_raw_size, reloc_file_offset,
+                             PE_SCN_CNT_INITIALIZED_DATA | PE_SCN_MEM_READ);
+        state->output->section_maps[reloc_section_idx].rva = state->reloc_rva;
+        state->output->section_maps[reloc_section_idx].size = (uint32_t)state->reloc_data_size;
+        state->output->section_maps[reloc_section_idx].file_offset = reloc_file_offset;
+        state->output->section_maps[reloc_section_idx].flags = ARK_SECTION_READ;
+        if (state->reloc_data) {
+            if ((uint64_t)reloc_file_offset + state->reloc_data_size > state->output->size) {
                 fprintf(stderr, "[KrtError] relocation data exceeds image\n");
-                goto pe_link_fail_output;
+                return ARK_LINK_ERR_FORMAT;
             }
-            memcpy(output->data + reloc_file_offset, reloc_data, reloc_data_size);
+            memcpy(state->output->data + reloc_file_offset, state->reloc_data, state->reloc_data_size);
         }
-        current_file_offset += reloc_raw_size;
+        current_file_offset += state->reloc_raw_size;
     }
-    if (has_import_thunks) {
-        size_t index = total_sections - 1;
-        write_section_header(output->data, index, ".krtimp", (uint32_t)thunk_size, thunk_rva,
-                             (uint32_t)ark_backend_align_up(thunk_size, file_alignment), current_file_offset,
+
+    if (state->has_import_thunks) {
+        size_t index = state->total_sections - 1;
+        write_section_header(state->output->data, index, ".krtimp", (uint32_t)state->thunk_size, state->thunk_rva,
+                             (uint32_t)ark_backend_align_up(state->thunk_size, file_alignment), current_file_offset,
                              PE_SCN_CNT_CODE | PE_SCN_MEM_EXECUTE | PE_SCN_MEM_READ);
-        output->section_maps[index].rva = thunk_rva;
-        output->section_maps[index].size = (uint32_t)thunk_size;
-        output->section_maps[index].file_offset = current_file_offset;
-        output->section_maps[index].flags = ARK_SECTION_READ | ARK_SECTION_EXEC;
+        state->output->section_maps[index].rva = state->thunk_rva;
+        state->output->section_maps[index].size = (uint32_t)state->thunk_size;
+        state->output->section_maps[index].file_offset = current_file_offset;
+        state->output->section_maps[index].flags = ARK_SECTION_READ | ARK_SECTION_EXEC;
         for (size_t i = 0; i < input->import_count; ++i) {
-            uint8_t* thunk = output->data + current_file_offset + i * 16;
-            int64_t displacement = (int64_t)input->imports[i].iat_rva - ((int64_t)thunk_rva + i * 16 + 6);
+            uint8_t* thunk = state->output->data + current_file_offset + i * 16;
+            int64_t displacement = (int64_t)input->imports[i].iat_rva - ((int64_t)state->thunk_rva + i * 16 + 6);
             if (displacement < INT32_MIN || displacement > INT32_MAX) {
-                free(output->data); free(output->section_maps); free(temp_maps);
-                free(reloc_data); free(import_data); free(export_data); ark_layout_destroy(layout);
-                memset(output, 0, sizeof(*output)); return ARK_LINK_ERR_FORMAT;
+                return ARK_LINK_ERR_FORMAT;
             }
-            thunk[0] = 0xff; thunk[1] = 0x25;
+            thunk[0] = 0xff;
+            thunk[1] = 0x25;
             int32_t encoded = (int32_t)displacement;
             memcpy(thunk + 2, &encoded, sizeof(encoded));
             memset(thunk + 6, 0xcc, 10);
         }
     }
+    return ARK_LINK_OK;
+}
 
-    if (input->reloc_count > 0) {
-        for (size_t i = 0; i < input->reloc_count; i++) {
-            ArkResolverReloc* reloc = &input->relocs[i];
-            if (!reloc->symbol) {
-                continue;
-            }
-
-            if (reloc->section_index >= output->section_count) {
-                fprintf(stderr, "[KrtError] relocation %zu section index %u out of range\n", i, reloc->section_index);
-                goto pe_link_fail_output;
-            }
-
-            uint64_t symbol_addr;
-            if (reloc->symbol->import_module != NULL) {
-
-                uint32_t import_idx = 0;
-                int found = 0;
-                for (size_t j = 0; j < input->import_count; j++) {
-                    const char* imp_sym = input->imports[j].symbol;
-                    if (imp_sym && reloc->symbol->name && strcmp(imp_sym, reloc->symbol->name) == 0) {
-                        import_idx = (uint32_t)j;
-                        found = 1;
-                        break;
-                    }
-                }
-                if (!found) {
-                    fprintf(stderr, "[KrtError] relocation %zu import symbol not found: %s\n", i,
-                            reloc->symbol->name ? reloc->symbol->name : "(null)");
-                    goto pe_link_fail_output;
-                }
-                /* PE data imports use __imp_ semantics: the relocation field
-                 * points at the IAT slot and the loader stores the imported
-                 * data address in that slot. */
-                symbol_addr = output->image_base + (input->imports[import_idx].is_function ?
-                    thunk_rva + import_idx * 16 : input->imports[import_idx].iat_rva);
-            } else if (reloc->symbol->defined && reloc->symbol->section_index >= output->section_count) {
-                symbol_addr = reloc->symbol->value;
-            } else {
-
-                if (reloc->symbol->section_index >= output->section_count) {
-                    fprintf(stderr, "[KrtError] relocation %zu symbol section index %u out of range\n", i,
-                            reloc->symbol->section_index);
-                    goto pe_link_fail_output;
-                }
-                symbol_addr =
-                    output->image_base + output->section_maps[reloc->symbol->section_index].rva + reloc->symbol->value;
-            }
-
-            size_t width = reloc->type == ARK_RELOC_ABS64 ? 8 : reloc->type == ARK_RELOC_SECTION16 ? 2 : 4;
-            if (reloc->section_index >= input->section_count ||
-                input->sections[reloc->section_index].kind == ARK_SECTION_BSS ||
-                reloc->offset > input->sections[reloc->section_index].size ||
-                width > input->sections[reloc->section_index].size - reloc->offset) {
-                goto pe_link_fail_output;
-            }
-            uint64_t file_offset=(uint64_t)output->section_maps[reloc->section_index].file_offset+reloc->offset;
-            if (file_offset>output->size || width>output->size-file_offset) {
-                goto pe_link_fail_output;
-            }
-            uint64_t value=0;
-            if (reloc->type == ARK_RELOC_PC32) {
-                uint64_t place=output->image_base+output->section_maps[reloc->section_index].rva+reloc->offset+4;
-                int64_t difference=(int64_t)symbol_addr-(int64_t)place;
-                if ((reloc->addend>0 && difference>INT64_MAX-reloc->addend) ||
-                    (reloc->addend<0 && difference<INT64_MIN-reloc->addend)) {
-                    goto pe_link_fail_output;
-                }
-                difference+=reloc->addend;
-                if (difference<INT32_MIN || difference>INT32_MAX) { goto pe_link_fail_output; }
-                value=(uint32_t)difference;
-            } else {
-                switch (reloc->type) {
-                case ARK_RELOC_ABS64: case ARK_RELOC_ADDR32: value=symbol_addr; break;
-                case ARK_RELOC_RVA32: value=symbol_addr-output->image_base; break;
-                case ARK_RELOC_SECREL32: value=reloc->symbol->value; break;
-                case ARK_RELOC_SECTION16: value=reloc->symbol->section_index+1; break;
-                default: goto pe_link_fail_output;
-                }
-                if ((reloc->addend<0 && value<(uint64_t)(-(reloc->addend+1))+1) ||
-                    (reloc->addend>=0 && value>UINT64_MAX-(uint64_t)reloc->addend)) {
-                    goto pe_link_fail_output;
-                }
-                value+=(uint64_t)reloc->addend;
-                if ((width==2 && value>UINT16_MAX) || (width==4 && value>UINT32_MAX)) {
-                    goto pe_link_fail_output;
+static ArkLinkResult pe_apply_relocations(PeLinkState* state) {
+    ArkBackendInput* input = state->input;
+    for (size_t i = 0; i < input->reloc_count; i++) {
+        ArkResolverReloc* reloc = &input->relocs[i];
+        if (!reloc->symbol) {
+            continue;
+        }
+        if (reloc->section_index >= state->output->section_count) {
+            fprintf(stderr, "[KrtError] relocation %zu section index %u out of range\n", i, reloc->section_index);
+            return ARK_LINK_ERR_FORMAT;
+        }
+        uint64_t symbol_addr;
+        if (reloc->symbol->import_module != NULL) {
+            uint32_t import_idx = 0;
+            int found = 0;
+            for (size_t j = 0; j < input->import_count; j++) {
+                const char* imp_sym = input->imports[j].symbol;
+                if (imp_sym && reloc->symbol->name && strcmp(imp_sym, reloc->symbol->name) == 0) {
+                    import_idx = (uint32_t)j;
+                    found = 1;
+                    break;
                 }
             }
-            for (size_t byte=0;byte<width;++byte) output->data[file_offset+byte]=(uint8_t)(value>>(8*byte));
+            if (!found) {
+                fprintf(stderr, "[KrtError] relocation %zu import symbol not found: %s\n", i,
+                        reloc->symbol->name ? reloc->symbol->name : "(null)");
+                return ARK_LINK_ERR_FORMAT;
+            }
+            /* PE data imports use __imp_ semantics: the relocation field
+             * points at the IAT slot and the loader stores the imported
+             * data address in that slot. */
+            symbol_addr = state->output->image_base + (input->imports[import_idx].is_function
+                                                           ? state->thunk_rva + import_idx * 16
+                                                           : input->imports[import_idx].iat_rva);
+        } else if (reloc->symbol->defined && reloc->symbol->section_index >= state->output->section_count) {
+            symbol_addr = reloc->symbol->value;
+        } else {
+            if (reloc->symbol->section_index >= state->output->section_count) {
+                fprintf(stderr, "[KrtError] relocation %zu symbol section index %u out of range\n", i,
+                        reloc->symbol->section_index);
+                return ARK_LINK_ERR_FORMAT;
+            }
+            symbol_addr = state->output->image_base + state->output->section_maps[reloc->symbol->section_index].rva +
+                          reloc->symbol->value;
+        }
+
+        size_t width = reloc->type == ARK_RELOC_ABS64 ? 8 : reloc->type == ARK_RELOC_SECTION16 ? 2 : 4;
+        if (reloc->section_index >= input->section_count ||
+            input->sections[reloc->section_index].kind == ARK_SECTION_BSS ||
+            reloc->offset > input->sections[reloc->section_index].size ||
+            width > input->sections[reloc->section_index].size - reloc->offset) {
+            return ARK_LINK_ERR_FORMAT;
+        }
+        uint64_t file_offset = (uint64_t)state->output->section_maps[reloc->section_index].file_offset + reloc->offset;
+        if (file_offset > state->output->size || width > state->output->size - file_offset) {
+            return ARK_LINK_ERR_FORMAT;
+        }
+        uint64_t value = 0;
+        if (reloc->type == ARK_RELOC_PC32) {
+            uint64_t place =
+                state->output->image_base + state->output->section_maps[reloc->section_index].rva + reloc->offset + 4;
+            int64_t difference = (int64_t)symbol_addr - (int64_t)place;
+            if ((reloc->addend > 0 && difference > INT64_MAX - reloc->addend) ||
+                (reloc->addend < 0 && difference < INT64_MIN - reloc->addend)) {
+                return ARK_LINK_ERR_FORMAT;
+            }
+            difference += reloc->addend;
+            if (difference < INT32_MIN || difference > INT32_MAX) {
+                return ARK_LINK_ERR_FORMAT;
+            }
+            value = (uint32_t)difference;
+        } else {
+            switch (reloc->type) {
+            case ARK_RELOC_ABS64:
+            case ARK_RELOC_ADDR32:
+                value = symbol_addr;
+                break;
+            case ARK_RELOC_RVA32:
+                value = symbol_addr - state->output->image_base;
+                break;
+            case ARK_RELOC_SECREL32:
+                value = reloc->symbol->value;
+                break;
+            case ARK_RELOC_SECTION16:
+                value = reloc->symbol->section_index + 1;
+                break;
+            default:
+                return ARK_LINK_ERR_FORMAT;
+            }
+            if ((reloc->addend < 0 && value < (uint64_t)(-(reloc->addend + 1)) + 1) ||
+                (reloc->addend >= 0 && value > UINT64_MAX - (uint64_t)reloc->addend)) {
+                return ARK_LINK_ERR_FORMAT;
+            }
+            value += (uint64_t)reloc->addend;
+            if ((width == 2 && value > UINT16_MAX) || (width == 4 && value > UINT32_MAX)) {
+                return ARK_LINK_ERR_FORMAT;
+            }
+        }
+        for (size_t byte = 0; byte < width; ++byte) {
+            state->output->data[file_offset + byte] = (uint8_t)(value >> (8 * byte));
+        }
+    }
+    return ARK_LINK_OK;
+}
+
+ArkLinkResult ark_backend_pe_link(ArkLinkContext* ctx, ArkBackendInput* input, ArkBackendOutput* output) {
+    if (!ctx || !input || !output) {
+        return ARK_LINK_ERR_INVALID_ARGUMENT;
+    }
+    if ((input->section_count > 0 && !input->sections) || (input->import_count > 0 && !input->imports) ||
+        (input->export_count > 0 && !input->exports) || (input->reloc_count > 0 && !input->relocs)) {
+        return ARK_LINK_ERR_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0; i < input->import_count; i++) {
+        if (!input->imports[i].module || !input->imports[i].symbol) {
+            return ARK_LINK_ERR_INVALID_ARGUMENT;
         }
     }
 
-    ark_layout_destroy(layout);
-    free(temp_maps);
-    if (reloc_data) {
-        free(reloc_data);
-    }
-    if (import_data) {
-        free(import_data);
-    }
-    if (export_data) {
-        free(export_data);
+    memset(output, 0, sizeof(ArkBackendOutput));
+
+    ArkLinkResult result = pe_validate_sections(input);
+    if (result != ARK_LINK_OK) {
+        return result;
     }
 
+    PeLinkState state = {0};
+    state.ctx = ctx;
+    state.input = input;
+    state.output = output;
+    result = pe_prepare_layout(&state);
+    if (result == ARK_LINK_OK) {
+        result = pe_build_directories(&state);
+    }
+    if (result == ARK_LINK_OK) {
+        result = pe_write_headers(&state);
+    }
+    if (result == ARK_LINK_OK) {
+        result = pe_write_sections(&state);
+    }
+    if (result == ARK_LINK_OK) {
+        result = pe_apply_relocations(&state);
+    }
+    if (result != ARK_LINK_OK) {
+        return pe_link_fail(&state, result);
+    }
+    pe_link_cleanup(&state);
     return ARK_LINK_OK;
-
-pe_link_fail_output:
-    free(output->data);
-    free(output->section_maps);
-    memset(output, 0, sizeof(*output));
-    ark_layout_destroy(layout);
-    free(temp_maps);
-    free(reloc_data);
-    free(import_data);
-    free(export_data);
-    return ARK_LINK_ERR_FORMAT;
 }

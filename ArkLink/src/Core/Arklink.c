@@ -64,14 +64,18 @@ void arklink_session_destroy(ArkLinkSession* session) {
 }
 
 ArkLinkResult arklink_session_add_import(ArkLinkSession* session, const char* module, const char* symbol,
-                                        int is_function) {
+                                         int is_function) {
     if (!session || !module || !module[0] || !symbol || !symbol[0]) {
-        if (session) session_record_error(session, "Invalid import module or symbol");
+        if (session) {
+            session_record_error(session, "Invalid import module or symbol");
+        }
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
     for (size_t i = 0; i < session->import_count; ++i) {
         ArkSessionImport* existing = &session->imports[i];
-        if (strcmp(existing->symbol, symbol) != 0) continue;
+        if (strcmp(existing->symbol, symbol) != 0) {
+            continue;
+        }
         if (strcmp(existing->module, module) == 0 && existing->is_function == !!is_function) {
             return ARK_LINK_OK;
         }
@@ -112,7 +116,9 @@ ArkLinkResult arklink_session_set_target(ArkLinkSession* session, ArkLinkTarget 
 
 ArkLinkResult arklink_session_set_output(ArkLinkSession* session, const char* output_path) {
     if (!session || !output_path) {
-        if (session) session_record_error(session, "Invalid output path");
+        if (session) {
+            session_record_error(session, "Invalid output path");
+        }
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
 
@@ -141,7 +147,9 @@ ArkLinkResult arklink_session_set_output_kind(ArkLinkSession* session, ArkLinkOu
 
 ArkLinkResult arklink_session_set_entry_point(ArkLinkSession* session, const char* entry_point) {
     if (!session || !entry_point) {
-        if (session) session_record_error(session, "Invalid entry point");
+        if (session) {
+            session_record_error(session, "Invalid entry point");
+        }
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
 
@@ -190,7 +198,9 @@ ArkLinkResult arklink_session_set_stack_size(ArkLinkSession* session, uint64_t s
 
 ArkLinkResult arklink_session_add_input(ArkLinkSession* session, const char* path) {
     if (!session || !path) {
-        if (session) session_record_error(session, "Invalid input path");
+        if (session) {
+            session_record_error(session, "Invalid input path");
+        }
         return ARK_LINK_ERR_INVALID_ARGUMENT;
     }
     if (session->input_count >= SIZE_MAX / sizeof(char*)) {
