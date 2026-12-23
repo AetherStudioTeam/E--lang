@@ -206,8 +206,9 @@ bool KrtNativePrepareDispatch(KrtAstNode type, KrtAstNode module, int64 source) 
             base_type = base_type.native_base;
         }
     }
+    if (!KrtNativeValidateInterfaces(type, module, source)) { type.native_dispatch_state = 3; return false; }
     type.native_dispatch_state = 2;
-    return KrtNativeValidateInterfaces(type, module, source);
+    return true;
 }
 
 bool KrtNativeBindDispatchCall(KrtAstNode node, KrtNativeBinding binding) {
@@ -714,6 +715,20 @@ KrtAstNode KrtNativeCloneAst(KrtAstNode node, KrtAstNode context, bool siblings)
     return copy;
 }
 
+void KrtNativeReleaseCloneAst(KrtAstNode node) {
+    while (node != null) {
+        KrtAstNode next = node.next;
+        KrtNativeReleaseCloneAst(node.left);
+        KrtNativeReleaseCloneAst(node.right);
+        KrtNativeReleaseCloneAst(node.alternate);
+        KrtNativeReleaseCloneAst(node.body);
+        KrtNativeReleaseCloneAst(node.syntax_ambiguous_expression);
+        KrtNativeReleaseCloneAst(node.native_base_call);
+        delete node;
+        node = next;
+    }
+}
+
 KrtAstNode KrtNativeInstantiateClass(KrtAstNode declaration, KrtAstNode arguments, KrtAstNode module) {
     return KrtNativeInstantiateClassOwned(declaration,arguments,module,declaration.native_owner);
 }
@@ -730,8 +745,11 @@ KrtAstNode KrtNativeInstantiateFunction(KrtAstNode declaration, KrtAstNode argum
     instance = KrtNativeCloneAst(declaration, context, false);
     KrtNativeClosureProbeJournal(module,declaration);
     instance.native_generic_parameters = null; instance.native_type_arguments = arguments; instance.native_generic_origin = declaration;
+    if (!KrtGenericRegistryAdd(module,declaration,arguments,instance)) {
+        if (instance.native_probe_owner == null) { KrtNativeReleaseCloneAst(instance); }
+        return null;
+    }
     instance.native_instances = declaration.native_instances; declaration.native_instances = instance;
-    if (!KrtGenericRegistryAdd(module,declaration,arguments,instance)) { return null; }
     KrtParserAppendDeclaration(module, instance); return instance;
 }
 
@@ -882,7 +900,6 @@ bool KrtNativeInferPattern(KrtAstNode formal, KrtAstNode actual, KrtGenericInfer
         return KrtNativeInferNestedPattern(formal,candidate,state,depth + 1);
     }
     KrtAstNode last = formal;
-    while (last.right != null) { last = last.right; }
     if (formal.right != null) { last = formal.right; while (last.next != null) { last = last.next; } }
     if (last.left == null || candidate.native_type == null || candidate.native_pointer_depth != 0 || candidate.native_array) { return false; }
     int64 name_length = last.name_start + last.name_length - formal.type_start;
@@ -2692,8 +2709,12 @@ KrtAstNode KrtNativeInstantiateClassOwned(KrtAstNode declaration, KrtAstNode arg
     instance.native_imported = declaration.native_imported;
     instance.native_external_constructor = declaration.native_external_constructor;
     instance.native_generic_origin = declaration; instance.native_type_arguments = arguments;
+    if (!KrtGenericRegistryAdd(module,declaration,registry_arguments,instance)) {
+        if (instance.native_probe_owner == null) { delete instance; }
+        if (owner != null && registry_arguments.native_probe_owner == null) { delete registry_arguments; }
+        return null;
+    }
     instance.native_instances = declaration.native_instances; declaration.native_instances = instance;
-    if (!KrtGenericRegistryAdd(module,declaration,registry_arguments,instance)) { return null; }
     KrtParserAppendDeclaration(module, instance);
     instance.left = KrtNativeCloneAst(declaration.left, instance, true);
     instance.native_abstract = declaration.native_abstract;
@@ -2834,6 +2855,7 @@ KrtAstNode KrtNativeInferenceClosure(KrtGenericInferenceArgument argument,KrtAst
     if (!KrtNativeInferenceCallableInputsReady(argument.formal,states,binding.source)) { return null; }
     KrtNativeClosureProbeState transaction = KrtNativeClosureProbeBegin(binding.module);
     KrtNativeBinding probe = KrtNativeMakeBindingProbe(binding);
+    if (probe == null) { KrtNativeClosureProbeEnd(binding.module,transaction); return null; }
     KrtAstNode expected = KrtNativeInferenceCallable(argument.formal,declaration,states,probe);
     KrtParserProbeRoot(expected);
     KrtAstNode copy = KrtNativeCloneAst(argument.actual,binding.unit.native_context,false);
@@ -2850,6 +2872,7 @@ KrtAstNode KrtNativeInferenceClosure(KrtGenericInferenceArgument argument,KrtAst
 KrtAstNode KrtNativeInferenceDeclaredClosureType(KrtAstNode lambda,int64 start,int64 length,KrtNativeBinding binding) {
     KrtNativeClosureProbeState transaction = KrtNativeClosureProbeBegin(binding.module);
     KrtNativeBinding probe = KrtNativeMakeBindingProbe(binding);
+    if (probe == null) { KrtNativeClosureProbeEnd(binding.module,transaction); return null; }
     KrtAstNode type = KrtNativeClosureType(lambda,probe.unit,probe,start,length);
     KrtParserProbeRoot(type);
     KrtAstNode inferred = type == null ? null : KrtNativeClosureReifyType(type,probe,0);
@@ -2898,6 +2921,7 @@ bool KrtNativeInferenceLiteralElementReady(KrtAstNode element, KrtNativeBinding 
     KrtNativeClosureProbeState transaction = KrtNativeClosureProbeBegin(binding.module);
     if (transaction == null) { return false; }
     KrtNativeBinding probe = KrtNativeMakeBindingProbe(binding);
+    if (probe == null) { KrtNativeClosureProbeEnd(binding.module,transaction); return false; }
     KrtAstNode copy = KrtNativeCloneAst(element,binding.unit.native_context,false);
     bool valid = KrtNativeMethodGroupNeedsContext(copy,probe) ? KrtNativeBindMethodGroup(copy,null,probe) :
         KrtNativeBindContextExpression(copy,null,probe);
@@ -2930,6 +2954,7 @@ KrtAstNode KrtNativeInferenceLiteralType(KrtAstNode array, KrtNativeBinding bind
     KrtNativeClosureProbeState transaction = KrtNativeClosureProbeBegin(binding.module);
     if (transaction == null) { return null; }
     KrtNativeBinding probe = KrtNativeMakeBindingProbe(binding);
+    if (probe == null) { KrtNativeClosureProbeEnd(binding.module,transaction); return null; }
     KrtAstNode copy = KrtNativeCloneAst(array,binding.unit.native_context,false);
     bool valid = KrtNativeInferenceBindLiteral(copy,probe,0);
     KrtAstNode inferred = valid ? KrtNativeClosureReifyType(copy,probe,0) : null;

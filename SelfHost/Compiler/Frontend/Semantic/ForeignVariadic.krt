@@ -9,7 +9,7 @@ KrtAstNode KrtNativeForeignPromotion(KrtAstNode argument){
 
 // Zero means ordinary overload resolution should proceed; -1 is a diagnostic.
 int32 KrtNativeBindForeignVariadic(KrtAstNode node,KrtNativeBinding binding,int64 start,int64 length){
-    KrtAstNode selected=null;int64 best=-1;bool ambiguous=false;bool saw=false;
+    KrtAstNode selected=null;int64 best=-1;bool ambiguous=false;bool saw=false;bool too_few=false;
     KrtAstNode ranked_selected=null;bool group_eligible=true;bool ranked_ambiguous=false;
     int32 best_worst=0;int32 best_converted=0;int64 best_distance=0;
     int64 ranked_scope=-1;int32 ranked_fixed=-1;
@@ -18,6 +18,7 @@ int32 KrtNativeBindForeignVariadic(KrtAstNode node,KrtNativeBinding binding,int6
         if(candidate.syntax_foreign_c&&candidate.syntax_foreign_variadic&&candidate.native_owner==null&&
            KrtSemanticSameName(binding.source,start,length,candidate.name_start,candidate.name_length)&&KrtNativeFunctionScopeScore(candidate,node.left,binding)>=0){
             saw=true;
+            if(candidate.parameter_count>node.parameter_count&&KrtNativeAccessAllowed(candidate,binding,null,false)){too_few=true;}
             if(candidate.parameter_count<=node.parameter_count&&KrtNativeAccessAllowed(candidate,binding,null,false)){
                 int64 score=KrtNativeFunctionScopeScore(candidate,node.left,binding)*KrtNativeRankingUnit;
                 bool eligible=true;int32 worst=0;int32 converted=0;int64 distance=0;
@@ -42,22 +43,29 @@ int32 KrtNativeBindForeignVariadic(KrtAstNode node,KrtNativeBinding binding,int6
         }entry=KrtNativeFunctionCandidateNext(entry,binding.module,binding.source);
     }
     if(group_eligible&&ranked_selected!=null){selected=ranked_selected;ambiguous=ranked_ambiguous;}
-    if(!saw){return 0;}if(selected==null||ambiguous||!KrtNativeRejectNamedArguments(node.right,binding)){KrtNativeBindingError(binding,node);return -1;}
+    if(!saw){return 0;}
+    if(!KrtNativeRejectNamedArguments(node.right,binding)){return -1;}
+    if(selected==null||ambiguous){
+        binding.module.native_error=ambiguous?4:(too_few?2:4);
+        KrtNativeBindingError(binding,node);return -1;
+    }
     KrtAstNode argument=node.right;int32 index=0;
     while(argument!=null){
         argument.native_argument_index=index;
         KrtAstNode expected=null;bool reference=false;
         if(index<selected.parameter_count){expected=KrtAstMake(KrtAstKind.Type,argument.start,0);reference=selected.parameter_refs[index];
-            if(!KrtNativeSignatureType(expected,selected,index,binding.module,binding.source)||!KrtNativeBindContextExpression(argument,expected,binding)){return -1;}
+            if(!KrtNativeSignatureType(expected,selected,index,binding.module,binding.source)||!KrtNativeBindContextExpression(argument,expected,binding)){KrtNativeBindingError(binding,argument);return -1;}
         }else{
             expected=KrtNativeForeignPromotion(argument);KrtForeignShape shape=KrtForeignShapeFromType(expected,0);
             if(!shape.ok||shape.kind==0||argument.native_function_pointer!=null||(argument.kind==KrtAstKind.Unary&&argument.op==200)){
                 binding.module.native_error=13;KrtNativeBindingError(binding,argument);return -1;
             }
         }
-        if(KrtNativeInlineValue(expected)&&!reference&&argument.native_argument_frame_offset<0){argument.native_argument_frame_offset=KrtNativeReserveFrame(binding,expected);if(argument.native_argument_frame_offset<0){return -1;}}
+        if(KrtNativeInlineValue(expected)&&!reference&&argument.native_argument_frame_offset<0){argument.native_argument_frame_offset=KrtNativeReserveFrame(binding,expected);if(argument.native_argument_frame_offset<0){binding.module.native_error=12;KrtNativeBindingError(binding,argument);return -1;}}
         index++;argument=argument.next;
     }
     node.native_target=selected;node.value=selected.value;
-    if(!KrtNativeSignatureType(node,selected,-1,binding.module,binding.source)||!KrtNativeBindAggregateFrame(node,binding)){return -1;}return 1;
+    if(!KrtNativeSignatureType(node,selected,-1,binding.module,binding.source)){KrtNativeBindingError(binding,node);return -1;}
+    if(!KrtNativeBindAggregateFrame(node,binding)){KrtNativeBindingError(binding,node);return -1;}
+    return 1;
 }

@@ -13,15 +13,64 @@ bool KrtNativeDescribeFixedArray(KrtAstNode node,int64 count) {
     return true;
 }
 
+class KrtNativeCloneNodes {
+    public KrtAstNode[] items;
+    public int32 count;
+    public int32 capacity;
+}
+
+void KrtNativeCloneCollect(KrtNativeCloneNodes list, KrtAstNode node) {
+    while (node != null) {
+        KrtAstNode next = node.next;
+        if (list.count == list.capacity) {
+            int32 capacity = list.capacity == 0 ? 16 : list.capacity * 2;
+            KrtAstNode[] grown = new KrtAstNode[capacity];
+            if (grown == null) { return; }
+            int32 index = 0; while (index < list.count) { grown[index] = list.items[index]; index = index + 1; }
+            if (list.items != null) { delete list.items; }
+            list.items = grown; list.capacity = capacity;
+        }
+        list.items[list.count] = node; list.count = list.count + 1;
+        KrtNativeCloneCollect(list, node.left);
+        KrtNativeCloneCollect(list, node.right);
+        KrtNativeCloneCollect(list, node.alternate);
+        KrtNativeCloneCollect(list, node.body);
+        KrtNativeCloneCollect(list, node.syntax_ambiguous_expression);
+        KrtNativeCloneCollect(list, node.native_base_call);
+        node = next;
+    }
+}
+
+void KrtNativeCloneRelease(KrtNativeCloneNodes list) {
+    if (list == null) { return; }
+    int32 index = 0;
+    while (index < list.count) { delete list.items[index]; index = index + 1; }
+    if (list.items != null) { delete list.items; }
+    delete list;
+}
+
 bool KrtNativeFoldFixedArrayConstants(KrtAstNode node,KrtNativeBinding binding,int32 depth) {
     if(node==null){return true;}if(depth>=64){return false;}
     if(node.kind==KrtAstKind.Identifier&&node.native_variable!=null){
         KrtAstNode declaration=node.native_variable;
         if((declaration.syntax_modifiers&32)==0||declaration.left==null){return false;}
-        KrtAstNode value=KrtNativeCloneAst(declaration.left,binding.unit,false);
-        if(!KrtNativeBindExpression(value,binding)||!KrtNativeFoldFixedArrayConstants(value,binding,depth+1)){return false;}
-        int64 count=0;if(!KrtNativeConstantCount(value,binding.source,ref count)){return false;}
-        node.kind=KrtAstKind.Integer;node.value=count;node.left=null;node.native_readonly=true;return true;
+        KrtAstNode value=KrtNativeCloneAstNode(declaration.left,binding.unit,false);
+        if(value==null){return false;}
+        KrtNativeCloneNodes owned=new KrtNativeCloneNodes();
+        if(owned==null){delete value;return false;}
+        KrtNativeCloneCollect(owned,value);
+        bool valid=false;
+        try {
+            int64 count=0;
+            if(KrtNativeBindExpression(value,binding)&&KrtNativeFoldFixedArrayConstants(value,binding,depth+1)&&
+                KrtNativeConstantCount(value,binding.source,ref count)){
+                node.kind=KrtAstKind.Integer;node.value=count;node.left=null;node.native_readonly=true;valid=true;
+            }
+        } finally {
+            if(value.native_probe_owner==null){KrtNativeCloneRelease(owned);}
+            else{delete owned.items;delete owned;}
+        }
+        return valid;
     }
     return KrtNativeFoldFixedArrayConstants(node.left,binding,depth+1)&&
         KrtNativeFoldFixedArrayConstants(node.right,binding,depth+1)&&
@@ -30,12 +79,21 @@ bool KrtNativeFoldFixedArrayConstants(KrtAstNode node,KrtNativeBinding binding,i
 
 bool KrtNativeFixedArrayCount(KrtAstNode node,KrtNativeBinding binding,ref int64 count) {
     if(node.syntax_array_size==null){return false;}
-    node.syntax_array_size=KrtNativeCloneAst(node.syntax_array_size,binding.unit,false);
-    if(!KrtNativeBindExpression(node.syntax_array_size,binding)){return false;}
-    KrtAstNode size=node.syntax_array_size;
-    return !KrtNativeInlineValue(size)&&KrtNativeSemanticStride(size)==0&&size.native_type==null&&
-        size.native_float==0&&!KrtNativeVoidValue(size)&&KrtNativeFoldFixedArrayConstants(size,binding,0)&&
-        KrtNativeConstantCount(size,binding.source,ref count)&&count>0;
+    KrtAstNode size=KrtNativeCloneAstNode(node.syntax_array_size,binding.unit,false);
+    if(size==null){return false;}
+    KrtNativeCloneNodes owned=new KrtNativeCloneNodes();
+    if(owned==null){delete size;return false;}
+    KrtNativeCloneCollect(owned,size);
+    bool valid=false;
+    try {
+        valid=KrtNativeBindExpression(size,binding)&&!KrtNativeInlineValue(size)&&KrtNativeSemanticStride(size)==0&&size.native_type==null&&
+            size.native_float==0&&!KrtNativeVoidValue(size)&&KrtNativeFoldFixedArrayConstants(size,binding,0)&&
+            KrtNativeConstantCount(size,binding.source,ref count)&&count>0;
+    } finally {
+        if(size.native_probe_owner==null){KrtNativeCloneRelease(owned);}
+        else{delete owned.items;delete owned;}
+    }
+    return valid;
 }
 
 bool KrtNativeBindFixedArrayDeclaration(KrtAstNode node,KrtNativeBinding binding) {

@@ -88,7 +88,7 @@ bool KrtNativePrepareAsync(KrtAstNode unit,KrtNativeBinding binding) {
         return KrtNativeAsyncError(binding,unit);
     }
     plan.element_type = KrtAstMake(KrtAstKind.Type,unit.start,0);
-    if (!KrtNativeSignatureType(plan.element_type,plan.current_requirement,-1,binding.module,binding.source)) { return false; }
+    if (!KrtNativeSignatureType(plan.element_type,plan.current_requirement,-1,binding.module,binding.source)) { return KrtNativeAsyncError(binding,unit); }
     if (!KrtNativeSignatureType(result,plan.awaiter_requirement,-1,binding.module,binding.source) ||
         result.native_type != unit.native_type || result.native_array || result.native_pointer_depth != 0) { return KrtNativeAsyncError(binding,unit); }
     if (!KrtNativeSignatureType(result,plan.dispose_future_requirement,-1,binding.module,binding.source) ||
