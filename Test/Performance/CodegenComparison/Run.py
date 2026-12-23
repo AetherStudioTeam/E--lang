@@ -61,25 +61,43 @@ def save_disassembly(binary, symbol, stem):
 
 def check_kro(kro, binary, details, artifacts):
     data = kro.read_bytes()
-    header = struct.unpack_from("<16I", data)
+    header_size = 17 * struct.calcsize("<I")
+    if len(data) < header_size:
+        raise RuntimeError(f"Truncated KRO header: file has {len(data)} bytes, header needs {header_size}")
+    header = struct.unpack_from("<17I", data)
     if header[0:2] != (0x004F524B, 2):
-        raise RuntimeError("Expected KRO v2")
+        raise RuntimeError(f"Expected KRO v2, got magic=0x{header[0]:08x}, version={header[1]}")
     text_size, rodata_size, data_size = header[4:7]
-    text_reloc_count, rodata_reloc_count, data_reloc_count = header[8:11]
-    symbol_count, string_size = header[12:14]
-    symbol_offset = 64 + text_size + rodata_size + data_size
+    text_reloc_count, rodata_reloc_count, data_reloc_count, bss_reloc_count = header[8:12]
+    symbol_count, string_size, total_reloc_count = header[13:16]
+    section_reloc_total = text_reloc_count + rodata_reloc_count + data_reloc_count + bss_reloc_count
+    if total_reloc_count != section_reloc_total:
+        raise RuntimeError(
+            f"Unexpected KRO relocation counts: total={total_reloc_count}, "
+            f"sections={text_reloc_count}+{rodata_reloc_count}+{data_reloc_count}+{bss_reloc_count}")
+    symbol_offset = header_size + text_size + rodata_size + data_size
     relocation_offset = symbol_offset + symbol_count * 32
-    string_offset = relocation_offset + 16 * (text_reloc_count + rodata_reloc_count + data_reloc_count)
-    if string_offset + string_size != len(data):
-        raise RuntimeError("Unexpected KRO section sizes")
+    string_offset = relocation_offset + 16 * total_reloc_count
+    string_bytes = string_size if string_size > 1 else 0
+    if symbol_offset > len(data) or string_offset > len(data) or string_offset + string_bytes != len(data):
+        raise RuntimeError(
+            f"Unexpected KRO section sizes: file={len(data)}, text={text_size}, rodata={rodata_size}, "
+            f"data={data_size}, symbols={symbol_count}@{symbol_offset}, "
+            f"relocations={total_reloc_count}@{relocation_offset}, strings={string_size}@{string_offset}")
     symbols = []
     for index in range(symbol_count):
         fields = struct.unpack_from("<8I", data, symbol_offset + index * 32)
-        name = data[string_offset + fields[0]:].split(b"\0", 1)[0].decode()
+        if fields[0] >= string_bytes:
+            raise RuntimeError(f"KRO symbol {index} name offset {fields[0]} outside string table of {string_size}")
+        name = data[string_offset + fields[0]:string_offset + string_bytes].split(b"\0", 1)[0].decode()
         symbols.append({"name": name, "value": fields[1], "section": fields[3], "type": fields[5]})
-    symbol = next(entry for entry in symbols if entry["name"] == FIB_SYMBOL)
+    symbol = next((entry for entry in symbols if entry["name"] == FIB_SYMBOL), None)
+    if symbol is None:
+        raise RuntimeError(f"KRO symbol {FIB_SYMBOL} missing from {len(symbols)} symbols")
     start, size = symbol["value"], details["code_bytes"]
-    raw = bytearray(data[64 + start:64 + start + size])
+    if start + size > text_size:
+        raise RuntimeError(f"KRO symbol {FIB_SYMBOL} at {start}+{size} exceeds text size {text_size}")
+    raw = bytearray(data[header_size + start:header_size + start + size])
     linked = bytearray.fromhex(" ".join(byte for row in details["instructions"] for byte in row["bytes"]))
     if len(raw) != len(linked):
         raise RuntimeError("Non-contiguous function disassembly")
@@ -91,6 +109,8 @@ def check_kro(kro, binary, details, artifacts):
     relocations = []
     for index in range(text_reloc_count):
         offset, symbol_index, kind, addend = struct.unpack_from("<IIIi", data, relocation_offset + index * 16)
+        if symbol_index >= len(symbols) or offset >= text_size:
+            raise RuntimeError(f"Relocation {index} out of range: offset={offset}, symbol={symbol_index}")
         if start <= offset < start + size:
             width = 8 if kind == 1 else 4
             if kind not in (1, 2, 3) or offset + width > start + size:

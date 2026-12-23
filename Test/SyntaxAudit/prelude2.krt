@@ -14,6 +14,10 @@ function OutDigit(int32 d) {
     else { P("?", 1); }
 }
 function PrintNum(int32 v) {
+    if (v == -2147483648) {
+        P("-2147483648", 11);
+        return;
+    }
     if (v < 0) {
         P("-", 1);
         PrintNum(0 - v);
