@@ -1291,9 +1291,8 @@ static void generate_block(KROCodegenContext* ctx, KrtIRBasicBlock* block) {
         }
         if (can_fuse_integer_branch(ctx, block, inst)) {
             KrtTokenType type = KrtTokenIntegerCommon(inst->operands[0].value_type, inst->operands[1].value_type);
-            int compare_unsigned = KrtTokenIsUnsigned(type) || KrtTokenIsUnsigned(inst->operands[0].value_type) ||
-                                   KrtTokenIsUnsigned(inst->operands[1].value_type);
-            emit_scalar_compare_flags(ctx, inst, type, compare_unsigned);
+            int compare_unsigned = KrtTokenIsUnsigned(type);
+            emit_scalar_compare_flags(ctx, inst, type);
             emit_branch_targets(ctx, integer_condition(inst->opcode, compare_unsigned) - 0x10);
             break;
         }
@@ -1408,14 +1407,22 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
 
     int reg_index = 0, incoming_stack = 16 + KRT_KRO_SHADOW_SPACE_SIZE;
     for (int i = 0; i < ctx->current_param_count; i++) {
+        bool bool_param = !func->params[i].is_array && func->params[i].type == TOKEN_BOOL;
         int words = !func->params[i].is_array && KrtTokenIntegerBits(func->params[i].type) > 64 ? 2 : 1;
         if (reg_index + words <= g_arg_reg_count) {
-            emit_store_parameter_word(ctx, func, i, 0, g_arg_regs[reg_index++]);
+            int source = g_arg_regs[reg_index++];
+            if (bool_param) {
+                emit_normalize_bool(ctx, source);
+            }
+            emit_store_parameter_word(ctx, func, i, 0, source);
             if (words == 2) {
                 emit_store_parameter_word(ctx, func, i, 1, g_arg_regs[reg_index++]);
             }
         } else {
             emit_load_from_stack(ctx, -incoming_stack, KRT_REG_RAX);
+            if (bool_param) {
+                emit_normalize_bool(ctx, KRT_REG_RAX);
+            }
             emit_store_parameter_word(ctx, func, i, 0, KRT_REG_RAX);
             if (words == 2) {
                 emit_load_from_stack(ctx, -incoming_stack - 8, KRT_REG_RAX);
