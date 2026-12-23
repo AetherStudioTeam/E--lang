@@ -55,7 +55,7 @@ static bool values_equal(KrtIRValue* a, KrtIRValue* b) {
     case KRT_IR_VALUE_INTEGER:
         return a->data.integer == b->data.integer;
     case KRT_IR_VALUE_VAR:
-        return strcmp(a->data.name, b->data.name) == 0;
+        return a->data.name && b->data.name && strcmp(a->data.name, b->data.name) == 0;
     case KRT_IR_VALUE_TEMP:
     case KRT_IR_VALUE_ARG:
         return a->data.index == b->data.index;
@@ -374,7 +374,78 @@ typedef struct {
     KrtIRValue left;
     KrtIRValue right;
     int temp_result;
+    KrtTokenType result_value_type;
 } Expression;
+
+static void cse_remove_expression(Expression* exprs, int* count, int index) {
+    if (!exprs || !count || index < 0 || index >= *count) {
+        return;
+    }
+    for (int i = index; i + 1 < *count; i++) {
+        exprs[i] = exprs[i + 1];
+    }
+    (*count)--;
+}
+
+static void cse_invalidate_var(Expression* exprs, int* count, const char* name) {
+    if (!exprs || !count) {
+        return;
+    }
+    int i = 0;
+    while (i < *count) {
+        bool invalid = false;
+        if (name) {
+            if (exprs[i].left.type == KRT_IR_VALUE_VAR && exprs[i].left.data.name &&
+                strcmp(exprs[i].left.data.name, name) == 0) {
+                invalid = true;
+            }
+            if (exprs[i].right.type == KRT_IR_VALUE_VAR && exprs[i].right.data.name &&
+                strcmp(exprs[i].right.data.name, name) == 0) {
+                invalid = true;
+            }
+        }
+        if (invalid) {
+            cse_remove_expression(exprs, count, i);
+        } else {
+            i++;
+        }
+    }
+}
+
+static void cse_invalidate_var_operands(Expression* exprs, int* count) {
+    if (!exprs || !count) {
+        return;
+    }
+    int i = 0;
+    while (i < *count) {
+        if (exprs[i].left.type == KRT_IR_VALUE_VAR || exprs[i].right.type == KRT_IR_VALUE_VAR) {
+            cse_remove_expression(exprs, count, i);
+        } else {
+            i++;
+        }
+    }
+}
+
+static void cse_invalidate_temp(Expression* exprs, int* count, int temp_index) {
+    if (!exprs || !count) {
+        return;
+    }
+    int i = 0;
+    while (i < *count) {
+        bool invalid = exprs[i].temp_result == temp_index;
+        if (!invalid && exprs[i].left.type == KRT_IR_VALUE_TEMP && exprs[i].left.data.index == temp_index) {
+            invalid = true;
+        }
+        if (!invalid && exprs[i].right.type == KRT_IR_VALUE_TEMP && exprs[i].right.data.index == temp_index) {
+            invalid = true;
+        }
+        if (invalid) {
+            cse_remove_expression(exprs, count, i);
+        } else {
+            i++;
+        }
+    }
+}
 
 bool ir_optimize_common_subexpression_elimination(KrtIRModule* module, IROptimizer* stats) {
     if (!module) {
@@ -392,34 +463,61 @@ bool ir_optimize_common_subexpression_elimination(KrtIRModule* module, IROptimiz
             func = func->next;
             continue;
         }
-        int expr_count = 0;
 
         KrtIRBasicBlock* block = func->entry_block;
         while (block) {
+            int expr_count = 0;
             KrtIRInst* inst = block->first_inst;
             while (inst) {
+                if (inst->result.type == KRT_IR_VALUE_TEMP) {
+                    cse_invalidate_temp(exprs, &expr_count, inst->result.data.index);
+                }
+
+                if (inst->opcode == KRT_IR_COPY && inst->result.type == KRT_IR_VALUE_VAR && inst->result.data.name) {
+                    cse_invalidate_var(exprs, &expr_count, inst->result.data.name);
+                } else if (inst->opcode == KRT_IR_STORE && inst->operand_count > 0) {
+                    if (inst->operands[0].type == KRT_IR_VALUE_VAR && inst->operands[0].data.name) {
+                        cse_invalidate_var(exprs, &expr_count, inst->operands[0].data.name);
+                    } else {
+                        cse_invalidate_var_operands(exprs, &expr_count);
+                    }
+                } else if (inst->opcode == KRT_IR_ALLOC && inst->operand_count > 0 &&
+                           inst->operands[0].type == KRT_IR_VALUE_VAR && inst->operands[0].data.name) {
+                    cse_invalidate_var(exprs, &expr_count, inst->operands[0].data.name);
+                } else if (inst->opcode == KRT_IR_STOREPTR || inst->opcode == KRT_IR_ARRAY_STORE ||
+                           inst->opcode == KRT_IR_CALL || inst->opcode == KRT_IR_CALL_INDIRECT ||
+                           inst->opcode == KRT_IR_SYSCALL) {
+                    cse_invalidate_var_operands(exprs, &expr_count);
+                }
+
                 if (is_pure_operation(inst->opcode) && inst->operand_count >= 2) {
-                    bool found = false;
+                    int found = -1;
                     for (int i = 0; i < expr_count; i++) {
                         if (exprs[i].opcode == inst->opcode && values_equal(&exprs[i].left, &inst->operands[0]) &&
                             values_equal(&exprs[i].right, &inst->operands[1])) {
-
-                            inst->opcode = KRT_IR_COPY;
-                            inst->operand_count = 1;
-                            inst->operands[0].type = KRT_IR_VALUE_TEMP;
-                            inst->operands[0].data.index = exprs[i].temp_result;
-                            changed = true;
-                            found = true;
-                            cse_count++;
+                            found = i;
                             break;
                         }
                     }
 
-                    if (!found && expr_count < expr_capacity && inst->result.type == KRT_IR_VALUE_TEMP) {
+                    if (found >= 0) {
+                        KrtIRValue replacement = {0};
+                        replacement.type = KRT_IR_VALUE_TEMP;
+                        replacement.value_type = exprs[found].result_value_type != TOKEN_EOF
+                                                     ? exprs[found].result_value_type
+                                                     : inst->result.value_type;
+                        replacement.data.index = exprs[found].temp_result;
+                        inst->opcode = KRT_IR_COPY;
+                        inst->operand_count = 1;
+                        inst->operands[0] = replacement;
+                        changed = true;
+                        cse_count++;
+                    } else if (expr_count < expr_capacity && inst->result.type == KRT_IR_VALUE_TEMP) {
                         exprs[expr_count].opcode = inst->opcode;
                         exprs[expr_count].left = inst->operands[0];
                         exprs[expr_count].right = inst->operands[1];
                         exprs[expr_count].temp_result = inst->result.data.index;
+                        exprs[expr_count].result_value_type = inst->result.value_type;
                         expr_count++;
                     }
                 }
@@ -456,22 +554,46 @@ bool ir_optimize_copy_propagation(KrtIRModule* module, IROptimizer* stats) {
             KrtIRInst* inst = block->first_inst;
             while (inst) {
                 if (inst->opcode == KRT_IR_COPY && inst->operand_count == 1 && inst->result.type == KRT_IR_VALUE_TEMP) {
-                    int copy_from = inst->operands[0].data.index;
                     int copy_to = inst->result.data.index;
+                    KrtIRValue source = inst->operands[0];
+                    bool source_is_temp = source.type == KRT_IR_VALUE_TEMP;
+                    bool source_is_value = source.type == KRT_IR_VALUE_IMM || source.type == KRT_IR_VALUE_IMM_F ||
+                                           source.type == KRT_IR_VALUE_INTEGER || source.type == KRT_IR_VALUE_ARG;
 
-                    KrtIRInst* use = inst->next;
-                    while (use) {
-                        if (use->result.type == KRT_IR_VALUE_TEMP && use->result.data.index == copy_to) {
-                            break;
-                        }
-                        for (int i = 0; i < use->operand_count; i++) {
-                            if (use->operands[i].type == KRT_IR_VALUE_TEMP && use->operands[i].data.index == copy_to) {
-                                use->operands[i].data.index = copy_from;
-                                changed = true;
-                                copy_count++;
+                    if ((source_is_temp || source_is_value) && !(source_is_temp && source.data.index == copy_to)) {
+                        KrtIRInst* use = inst->next;
+                        while (use) {
+                            if (use->result.type == KRT_IR_VALUE_TEMP) {
+                                if (use->result.data.index == copy_to) {
+                                    break;
+                                }
+                                if (source_is_temp && use->result.data.index == source.data.index) {
+                                    break;
+                                }
                             }
+                            for (int i = 0; i < use->operand_count; i++) {
+                                if (use->operands[i].type == KRT_IR_VALUE_TEMP &&
+                                    use->operands[i].data.index == copy_to) {
+                                    if (source_is_temp) {
+                                        use->operands[i].data.index = source.data.index;
+                                        if (inst->result.value_type != TOKEN_EOF) {
+                                            use->operands[i].value_type = inst->result.value_type;
+                                        }
+                                    } else {
+                                        KrtIRValue replacement = source;
+                                        if (replacement.value_type == TOKEN_EOF) {
+                                            replacement.value_type = inst->result.value_type != TOKEN_EOF
+                                                                         ? inst->result.value_type
+                                                                         : use->operands[i].value_type;
+                                        }
+                                        use->operands[i] = replacement;
+                                    }
+                                    changed = true;
+                                    copy_count++;
+                                }
+                            }
+                            use = use->next;
                         }
-                        use = use->next;
                     }
                 }
                 inst = inst->next;
@@ -506,8 +628,12 @@ bool ir_optimize_strength_reduction(KrtIRModule* module, IROptimizer* stats) {
                     if (is_constant_value(&inst->operands[1])) {
                         double val = inst->operands[1].data.imm;
                         if (val == 0) {
+                            KrtIRValue zero = {0};
+                            zero.type = KRT_IR_VALUE_IMM;
+                            zero.value_type = inst->result.value_type;
+                            zero.data.imm = 0;
                             inst->opcode = KRT_IR_IMM;
-                            inst->operands[0].data.imm = 0;
+                            inst->operands[0] = zero;
                             inst->operand_count = 1;
                             changed = true;
                             reduce_count++;
@@ -535,8 +661,12 @@ bool ir_optimize_strength_reduction(KrtIRModule* module, IROptimizer* stats) {
                     if (is_constant_value(&inst->operands[1])) {
                         double exp = inst->operands[1].data.imm;
                         if (exp == 0) {
+                            KrtIRValue one = {0};
+                            one.type = KRT_IR_VALUE_IMM;
+                            one.value_type = inst->result.value_type;
+                            one.data.imm = 1;
                             inst->opcode = KRT_IR_IMM;
-                            inst->operands[0].data.imm = 1;
+                            inst->operands[0] = one;
                             inst->operand_count = 1;
                             changed = true;
                             reduce_count++;

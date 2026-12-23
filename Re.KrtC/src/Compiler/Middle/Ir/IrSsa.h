@@ -43,12 +43,6 @@ typedef struct {
     KrtIRBuilder* builder;
     KrtIRVarTable* var_table;
     KrtIRMemoryArena* arena;
-
-    int* version_counters;
-    int var_capacity;
-
-    char** current_var_stack;
-    int stack_capacity;
 } KrtIRSSABuilder;
 
 typedef struct {
@@ -59,6 +53,7 @@ typedef struct {
     int* postorder;
     int postorder_count;
     int* block_to_index;
+    int block_to_index_capacity;
     int block_count;
 } KrtIRDominanceInfo;
 
