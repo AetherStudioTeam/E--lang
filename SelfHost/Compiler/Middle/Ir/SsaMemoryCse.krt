@@ -1,79 +1,152 @@
 // Block-local value numbering after layout folding includes pointer arithmetic.
 // Addresses are immutable SSA values; loads additionally require an unchanged
 // memory epoch. No read is moved before its first successful execution.
-bool KrtSsaMemoryAddressExpression(KrtSsaModule ssa,int32 value) {
-    if(!ssa.results[value]){return false;}
-    int32 op=ssa.ops[value];
-    if(op==21){return ssa.args[value]<2;}
-    if(op==29||op==44||op==45||op==70||op==74){return true;}
-    return op==28&&ssa.semantic_types[value]==3&&(ssa.args[value]==8||ssa.args[value]== -8);
+bool KrtSsaMemoryAddressExpression(KrtSsaModule ssa, int32 value) {
+    if (!ssa.results[value]) {
+        return false;
+    }
+    int32 op = ssa.ops[value];
+    if (op == 21) {
+        return ssa.args[value] < 2;
+    }
+    if (op == 29 || op == 44 || op == 45 || op == 70 || op == 74) {
+        return true;
+    }
+    return op == 28 && ssa.semantic_types[value] == 3 && (ssa.args[value] == 8 || ssa.args[value] == -8);
 }
 
-bool KrtSsaMemoryValueShape(KrtSsaModule ssa,int32 first,int32 second) {
-    return ssa.types[first]==ssa.types[second]&&ssa.widths[first]==ssa.widths[second]&&
-        ssa.semantic_types[first]==ssa.semantic_types[second]&&ssa.semantic_widths[first]==ssa.semantic_widths[second];
+bool KrtSsaMemoryValueShape(KrtSsaModule ssa, int32 first, int32 second) {
+    return ssa.types[first] == ssa.types[second] && ssa.widths[first] == ssa.widths[second] &&
+        ssa.semantic_types[first] == ssa.semantic_types[second] &&
+        ssa.semantic_widths[first] == ssa.semantic_widths[second];
 }
 
-uint64 KrtSsaMemoryLocationHash(int32 address,int64 offset) {
-    uint64 hash=(14695981039346656037^(uint64)address)*1099511628211;
-    return (hash^(uint64)offset)*1099511628211;
+uint64 KrtSsaMemoryLocationHash(int32 address, int64 offset) {
+    uint64 hash = (14695981039346656037 ^ (uint64)address) *1099511628211;
+    return (hash ^ (uint64)offset) *1099511628211;
 }
 
-void KrtSsaMemoryAlias(KrtSsaModule ssa,int32[] aliases,int32 value,int32 replacement) {
-    aliases[value]=replacement;ssa.ops[value]=0;ssa.results[value]=false;
-    ssa.operand_counts[value]=0;ssa.types[value]=0;ssa.widths[value]=0;
+void KrtSsaMemoryAlias(KrtSsaModule ssa, int32[] aliases, int32 value, int32 replacement) {
+    aliases[value] = replacement;
+    ssa.ops[value] = 0;
+    ssa.results[value] = false;
+    ssa.operand_counts[value] = 0;
+    ssa.types[value] = 0;
+    ssa.widths[value] = 0;
 }
 
 bool KrtSsaEliminateMemoryExpressions(KrtSsaModule ssa) {
-    KrtSsaPureInfo info=KrtSsaFindMemoryFreeFunctions(ssa);
-    int32[] aliases=new int32[ssa.count];int32 value=0;
-    while(value<ssa.count){aliases[value]=value;value++;}
-    int32[] expressions=new int32[4096];int32[] expression_epochs=new int32[4096];
-    int32[] addresses=new int32[4096];int64[] offsets=new int64[4096];
-    int32[] memories=new int32[4096];int32[] memory_epochs=new int32[4096];bool[] stores=new bool[4096];
-    int32 block=0;int32 expression_epoch=0;int32 memory_epoch=0;
-    while(block<ssa.block_count){
-        expression_epoch++;memory_epoch++;
-        int32 first=ssa.block_starts[block];int32 last=ssa.block_ends[block];
+    KrtSsaPureInfo info = KrtSsaFindMemoryFreeFunctions(ssa);
+    if (info == null || info.functions == null) {
+        return false;
+    }
+    int32[] aliases = new int32[ssa.count];
+    int32[] expressions = new int32[4096];
+    int32[] expression_epochs = new int32[4096];
+    int32[] addresses = new int32[4096];
+    int64[] offsets = new int64[4096];
+    int32[] memories = new int32[4096];
+    int32[] memory_epochs = new int32[4096];
+    bool[] stores = new bool[4096];
+    if (aliases == null || expressions == null || expression_epochs == null || addresses == null || offsets == null ||
+        memories == null || memory_epochs == null || stores == null) {
+        delete aliases;
+        delete expressions;
+        delete expression_epochs;
+        delete addresses;
+        delete offsets;
+        delete memories;
+        delete memory_epochs;
+        delete stores;
+        delete info.functions;
+        delete info;
+        return false;
+    }
+    int32 value = 0;
+    while (value < ssa.count) {
+        aliases[value] = value;
+        value++;
+    }
+    int32 block = 0;
+    int32 expression_epoch = 0;
+    int32 memory_epoch = 0;
+    while (block < ssa.block_count) {
+        expression_epoch++;
+        memory_epoch++;
+        int32 first = ssa.block_starts[block];
+        int32 last = ssa.block_ends[block];
         // Bound optional optimizer work; large blocks keep their exact IR.
-        if(last-first<=2048){
-            value=first;
-            while(value<last){
-                int32 operand=0;int32 start=ssa.operand_starts[value];
-                while(operand<ssa.operand_counts[value]){
-                    int32 position=start+operand;ssa.operands[position]=KrtSsaCanonicalAlias(aliases,ssa.operands[position]);operand++;
+        if (last - first <= 2048) {
+            value = first;
+            while (value < last) {
+                int32 operand = 0;
+                int32 start = ssa.operand_starts[value];
+                while (operand < ssa.operand_counts[value]) {
+                    int32 position = start + operand;
+                    ssa.operands[position] = KrtSsaCanonicalAlias(aliases, ssa.operands[position]);
+                    operand++;
                 }
-                int32 op=ssa.ops[value];
-                if(KrtSsaMemoryAddressExpression(ssa,value)||KrtSsaPureExpression(ssa,value,info)){
-                    int32 slot=(int32)(KrtSsaPureExpressionHash(ssa,value)&4095);
-                    while(expression_epochs[slot]==expression_epoch&&!KrtSsaPureExpressionEqual(ssa,value,expressions[slot])){slot=(slot+1)&4095;}
-                    if(expression_epochs[slot]==expression_epoch){KrtSsaMemoryAlias(ssa,aliases,value,expressions[slot]);}
-                    else{expressions[slot]=value;expression_epochs[slot]=expression_epoch;}
-                }else if(op==22&&ssa.operand_counts[value]==1&&ssa.extra[value]!=16&&ssa.extra[value]!= -16){
-                    int32 address=ssa.operands[start];int64 offset=ssa.args[value];
-                    int32 slot=(int32)(KrtSsaMemoryLocationHash(address,offset)&4095);
-                    while(memory_epochs[slot]==memory_epoch&&(addresses[slot]!=address||offsets[slot]!=offset)){slot=(slot+1)&4095;}
-                    bool reusable=false;int32 replacement= -1;
-                    if(memory_epochs[slot]==memory_epoch){
-                        int32 previous=memories[slot];
-                        if(stores[slot]){
-                            int64 width=ssa.extra[value];if(width<0){width= -width;}
-                            replacement=ssa.operands[ssa.operand_starts[previous]+1];
-                            reusable=ssa.extra[previous]==width&&KrtSsaMemoryValueShape(ssa,value,replacement);
-                        }else{
-                            replacement=previous;
-                            reusable=ssa.extra[value]==ssa.extra[previous]&&KrtSsaMemoryValueShape(ssa,value,previous);
+                int32 op = ssa.ops[value];
+                if (KrtSsaMemoryAddressExpression(ssa, value) || KrtSsaPureExpression(ssa, value, info)) {
+                    int32 slot = (int32)(KrtSsaPureExpressionHash(ssa, value) &4095);
+                    while (expression_epochs[slot] == expression_epoch &&
+                        !KrtSsaPureExpressionEqual(ssa, value, expressions[slot])) {
+                        slot = (slot + 1) &4095;
+                    }
+                    if (expression_epochs[slot] == expression_epoch) {
+                        KrtSsaMemoryAlias(ssa, aliases, value, expressions[slot]);
+                    } else {
+                        expressions[slot] = value;
+                        expression_epochs[slot] = expression_epoch;
+                    }
+                } else if (op == 22 && ssa.operand_counts[value] == 1 && ssa.extra[value] != 16 &&
+                    ssa.extra[value] != -16) {
+                    int32 address = ssa.operands[start];
+                    int64 offset = ssa.args[value];
+                    int32 slot = (int32)(KrtSsaMemoryLocationHash(address, offset) &4095);
+                    while (memory_epochs[slot] == memory_epoch &&
+                        (addresses[slot] != address || offsets[slot] != offset)) {
+                        slot = (slot + 1) &4095;
+                    }
+                    bool reusable = false;
+                    int32 replacement = -1;
+                    if (memory_epochs[slot] == memory_epoch) {
+                        int32 previous = memories[slot];
+                        if (stores[slot]) {
+                            int64 width = ssa.extra[value];
+                            if (width < 0) {
+                                width = -width;
+                            }
+                            replacement = ssa.operands[ssa.operand_starts[previous] + 1];
+                            reusable = ssa.extra[previous] == width && KrtSsaMemoryValueShape(ssa, value, replacement);
+                        } else {
+                            replacement = previous;
+                            reusable = ssa.extra[value] == ssa.extra[previous] &&
+                                KrtSsaMemoryValueShape(ssa, value, previous);
                         }
                     }
-                    if(reusable){KrtSsaMemoryAlias(ssa,aliases,value,replacement);}
-                    else{addresses[slot]=address;offsets[slot]=offset;memories[slot]=value;stores[slot]=false;memory_epochs[slot]=memory_epoch;}
-                }else if(op==23&&ssa.operand_counts[value]==2){
+                    if (reusable) {
+                        KrtSsaMemoryAlias(ssa, aliases, value, replacement);
+                    } else {
+                        addresses[slot] = address;
+                        offsets[slot] = offset;
+                        memories[slot] = value;
+                        stores[slot] = false;
+                        memory_epochs[slot] = memory_epoch;
+                    }
+                } else if (op == 23 && ssa.operand_counts[value] == 2) {
                     // Any write can alias cached locations. Keep only its exact
                     // address, width and normalized value for a later load.
-                    memory_epoch++;int32 address=ssa.operands[start];int64 offset=ssa.args[value];
-                    int32 slot=(int32)(KrtSsaMemoryLocationHash(address,offset)&4095);
-                    addresses[slot]=address;offsets[slot]=offset;memories[slot]=value;stores[slot]=true;memory_epochs[slot]=memory_epoch;
-                }else if(op!=0&&op!=17&&op!=18&&op!=20&&op!=100&&op!=101){
+                    memory_epoch++;
+                    int32 address = ssa.operands[start];
+                    int64 offset = ssa.args[value];
+                    int32 slot = (int32)(KrtSsaMemoryLocationHash(address, offset) &4095);
+                    addresses[slot] = address;
+                    offsets[slot] = offset;
+                    memories[slot] = value;
+                    stores[slot] = true;
+                    memory_epochs[slot] = memory_epoch;
+                } else if (op != 0 && op != 17 && op != 18 && op != 20 && op != 100 && op != 101) {
                     // This includes calls with memory, foreign boundaries,
                     // syscalls, atomics, aggregate/wide writes and lifetime ends.
                     memory_epoch++;
@@ -83,17 +156,35 @@ bool KrtSsaEliminateMemoryExpressions(KrtSsaModule ssa) {
         }
         block++;
     }
-    value=0;
-    while(value<ssa.count){
-        int32 operand=0;while(operand<ssa.operand_counts[value]){
-            int32 position=ssa.operand_starts[value]+operand;
-            ssa.operands[position]=KrtSsaCanonicalAlias(aliases,ssa.operands[position]);operand++;
+    value = 0;
+    while (value < ssa.count) {
+        int32 operand = 0;
+        while (operand < ssa.operand_counts[value]) {
+            int32 position = ssa.operand_starts[value] + operand;
+            ssa.operands[position] = KrtSsaCanonicalAlias(aliases, ssa.operands[position]);
+            operand++;
         }
-        ssa.uses[value]=0;value++;
+        ssa.uses[value] = 0;
+        value++;
     }
-    value=0;while(value<ssa.count){
-        int32 operand=0;while(operand<ssa.operand_counts[value]){ssa.uses[ssa.operands[ssa.operand_starts[value]+operand]]++;operand++;}value++;
+    value = 0;
+    while (value < ssa.count) {
+        int32 operand = 0;
+        while (operand < ssa.operand_counts[value]) {
+            ssa.uses[ssa.operands[ssa.operand_starts[value] + operand]]++;
+            operand++;
+        }
+        value++;
     }
-    delete info.functions;delete info;delete aliases;delete expressions;delete expression_epochs;
-    delete addresses;delete offsets;delete memories;delete memory_epochs;delete stores;return true;
+    delete info.functions;
+    delete info;
+    delete aliases;
+    delete expressions;
+    delete expression_epochs;
+    delete addresses;
+    delete offsets;
+    delete memories;
+    delete memory_epochs;
+    delete stores;
+    return true;
 }

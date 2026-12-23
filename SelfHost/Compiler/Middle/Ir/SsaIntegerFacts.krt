@@ -8,94 +8,172 @@ class KrtSsaReturnRanges {
 }
 
 void KrtSsaReturnRangesDispose(KrtSsaReturnRanges ranges) {
-    if(ranges!=null){delete ranges.signed32;delete ranges.unsigned32;delete ranges;}
+    if (ranges != null) {
+        delete ranges.signed32;
+        delete ranges.unsigned32;
+        delete ranges;
+    }
 }
 
 // A positive target is the actual body in this SSA module. External symbols,
 // indirect calls and per-instruction C ABI overrides have no word-range
 // contract, even when their declared return type is a narrow integer.
-int32 KrtSsaIntegerLocalCall(KrtSsaModule ssa,int32 value) {
-    if(KrtDriverDebug||ssa.ops[value]!=19||ssa.source==null||ssa.source.parameter_counts==null||
-        ssa.handlers[ssa.block_functions[ssa.value_blocks[value]]]){return -1;}
-    int64 target=ssa.args[value];
-    if(target<0||target>=ssa.function_count||ssa.operand_counts[value]!=ssa.source.parameter_counts[(int32)target]){return -1;}
-    int32 original=ssa.source_indices[value];
-    if(original>=0&&original<ssa.source.foreign_call_plan_capacity&&ssa.source.foreign_call_plans!=null&&
-        ssa.source.foreign_call_plans[original]!=null){return -1;}
+int32 KrtSsaIntegerLocalCall(KrtSsaModule ssa, int32 value) {
+    if (KrtDriverDebug || ssa.ops[value] != 19 || ssa.source == null || ssa.source.parameter_counts == null ||
+        ssa.handlers[ssa.block_functions[ssa.value_blocks[value]]]) {
+        return -1;
+    }
+    int64 target = ssa.args[value];
+    if (target < 0 || target >= ssa.function_count ||
+        ssa.operand_counts[value] != ssa.source.parameter_counts[(int32)target]) {
+        return -1;
+    }
+    int32 original = ssa.source_indices[value];
+    if (original >= 0 && original < ssa.source.foreign_call_plan_capacity && ssa.source.foreign_call_plans != null &&
+        ssa.source.foreign_call_plans[original] != null) {
+        return -1;
+    }
     return (int32)target;
 }
 
 bool KrtSsaIntegerWidth(int64 width) {
-    if(width==1||width==-1||width==2||width==-2||width==4||width==-4||width==8||width==-8){return true;}
-    int64 bits=(width<0?-width:width)-1000;return bits>=2&&bits<=64&&(bits&1)==0;
+    if (width == 1 || width == -1 || width == 2 || width == -2 || width == 4 || width == -4 || width == 8 ||
+        width == -8) {
+        return true;
+    }
+    int64 bits = (width < 0 ? -width : width) -1000;
+    return bits >= 2 && bits <= 64 && (bits & 1) == 0;
 }
 
 int32 KrtSsaIntegerBits(int64 width) {
-    if(width==1||width==-1){return 8;}if(width==2||width==-2){return 16;}
-    if(width==4||width==-4){return 32;}if(width==8||width==-8){return 64;}
-    return KrtSsaIntegerWidth(width)?(int32)((width<0?-width:width)-1000):0;
+    if (width == 1 || width == -1) {
+        return 8;
+    }
+    if (width == 2 || width == -2) {
+        return 16;
+    }
+    if (width == 4 || width == -4) {
+        return 32;
+    }
+    if (width == 8 || width == -8) {
+        return 64;
+    }
+    return KrtSsaIntegerWidth(width) ? (int32)((width < 0 ? -width : width) -1000) : 0;
 }
 
 bool KrtSsaIntegerUnsigned(int64 width) {
-    if(width==1||width==2){return true;}if(width==-1||width==-2){return false;}return width<0;
+    if (width == 1 || width == 2) {
+        return true;
+    }
+    if (width == -1 || width == -2) {
+        return false;
+    }
+    return width < 0;
 }
 
-bool KrtSsaIntegerRangeFits(int64 source,int64 target) {
-    if(!KrtSsaIntegerWidth(source)||!KrtSsaIntegerWidth(target)){return false;}
-    int32 target_bits=KrtSsaIntegerBits(target);if(target_bits==64){return true;}
-    int32 source_bits=KrtSsaIntegerBits(source);bool source_unsigned=KrtSsaIntegerUnsigned(source);
-    bool target_unsigned=KrtSsaIntegerUnsigned(target);
-    if(source_unsigned){return target_unsigned?source_bits<=target_bits:source_bits<target_bits;}
-    return !target_unsigned&&source_bits<=target_bits;
+bool KrtSsaIntegerRangeFits(int64 source, int64 target) {
+    if (!KrtSsaIntegerWidth(source) || !KrtSsaIntegerWidth(target)) {
+        return false;
+    }
+    int32 target_bits = KrtSsaIntegerBits(target);
+    if (target_bits == 64) {
+        return true;
+    }
+    int32 source_bits = KrtSsaIntegerBits(source);
+    bool source_unsigned = KrtSsaIntegerUnsigned(source);
+    bool target_unsigned = KrtSsaIntegerUnsigned(target);
+    if (source_unsigned) {
+        return target_unsigned ? source_bits <= target_bits : source_bits < target_bits;
+    }
+    return !target_unsigned && source_bits <= target_bits;
 }
 
-bool KrtSsaIntegerConstantFits(int64 constant,int64 width) {
-    int32 bits=KrtSsaIntegerBits(width);if(bits==0){return false;}if(bits==64){return true;}
-    if(KrtSsaIntegerUnsigned(width)){return constant>=0&&(uint64)constant<((uint64)1<<bits);}
-    int64 limit=(int64)1<<(bits-1);return constant>=-limit&&constant<limit;
+bool KrtSsaIntegerConstantFits(int64 constant, int64 width) {
+    int32 bits = KrtSsaIntegerBits(width);
+    if (bits == 0) {
+        return false;
+    }
+    if (bits == 64) {
+        return true;
+    }
+    if (KrtSsaIntegerUnsigned(width)) {
+        return constant >= 0 && (uint64)constant < ((uint64)1 << bits);
+    }
+    int64 limit = (int64)1 << (bits - 1);
+    return constant >= -limit && constant < limit;
 }
 
-bool KrtSsaIntegerNormalized(KrtSsaModule ssa,int32 value,int64 width,int32 depth,ref int32 budget) {
-    if(!KrtSsaIntegerWidth(width)||!KrtSsaPureScalar(ssa,value)||depth>8||budget<=0){return false;}
-    budget--;if(KrtSsaIntegerBits(width)==64){return true;}
-    int32 op=ssa.ops[value];
-    if(op==1){return KrtSsaIntegerConstantFits(ssa.args[value],width);}
-    if(op==16||op==31){return true;}
-    if(op==28){return KrtSsaIntegerRangeFits(ssa.args[value],width);}
-    if(op==22){return KrtSsaIntegerRangeFits(ssa.extra[value],width);}
+bool KrtSsaIntegerNormalized(KrtSsaModule ssa, int32 value, int64 width, int32 depth, ref int32 budget) {
+    if (!KrtSsaIntegerWidth(width) || !KrtSsaPureScalar(ssa, value) || depth > 8 || budget <= 0) {
+        return false;
+    }
+    budget--;
+    if (KrtSsaIntegerBits(width) == 64) {
+        return true;
+    }
+    int32 op = ssa.ops[value];
+    if (op == 1) {
+        return KrtSsaIntegerConstantFits(ssa.args[value], width);
+    }
+    if (op == 16 || op == 31) {
+        return true;
+    }
+    if (op == 28) {
+        return KrtSsaIntegerRangeFits(ssa.args[value], width);
+    }
+    if (op == 22) {
+        return KrtSsaIntegerRangeFits(ssa.extra[value], width);
+    }
     // The normal and frame-free SSA emitters normalize Parameter100 from the
     // declared formal shape before exposing its value to any later operation.
-    if(op==100){return KrtSsaIntegerRangeFits(ssa.semantic_widths[value],width);}
-    if(op==19&&ssa.integer_returns!=null){
-        int32 target=KrtSsaIntegerLocalCall(ssa,value);
-        return target>=0&&target<ssa.integer_returns.function_count&&
-            ((ssa.integer_returns.signed32[target]&&KrtSsaIntegerRangeFits(4,width))||
-             (ssa.integer_returns.unsigned32[target]&&KrtSsaIntegerRangeFits(-4,width)));
+    if (op == 100) {
+        return KrtSsaIntegerRangeFits(ssa.semantic_widths[value], width);
     }
-    if(op!=101||ssa.operand_counts[value]==0){return false;}
-    int32 operand=0;int32 start=ssa.operand_starts[value];
-    while(operand<ssa.operand_counts[value]){
-        if(!KrtSsaIntegerNormalized(ssa,ssa.operands[start+operand],width,depth+1,ref budget)){return false;}operand++;
+    if (op == 19 && ssa.integer_returns != null) {
+        int32 target = KrtSsaIntegerLocalCall(ssa, value);
+        return target >= 0 && target < ssa.integer_returns.function_count &&
+            ((ssa.integer_returns.signed32[target] && KrtSsaIntegerRangeFits(4, width)) ||
+            (ssa.integer_returns.unsigned32[target] && KrtSsaIntegerRangeFits(-4, width)));
+    }
+    if (op != 101 || ssa.operand_counts[value] == 0) {
+        return false;
+    }
+    int32 operand = 0;
+    int32 start = ssa.operand_starts[value];
+    while (operand < ssa.operand_counts[value]) {
+        if (!KrtSsaIntegerNormalized(ssa, ssa.operands[start + operand], width, depth + 1, ref budget)) {
+            return false;
+        }
+        operand++;
     }
     return true;
 }
 
-bool KrtSsaReturnRangeSignature(KrtSsaModule ssa,int32 function_index,KrtAstNode declaration) {
-    if(KrtDriverDebug||declaration==null||declaration.left==null||!declaration.native_bound||declaration.native_abstract||
-        declaration.syntax_foreign_c||ssa.handlers[function_index]||ssa.source.aggregate_return_sizes==null||
-        ssa.source.aggregate_return_sizes[function_index]!=0||declaration.native_ref||declaration.native_float!=0||
-        declaration.native_wide||declaration.native_type!=null||declaration.native_string||declaration.native_array||
-        declaration.native_pointer_depth!=0||declaration.native_function_pointer!=null){return false;}
-    int32 bits=declaration.native_bits;
-    if(!declaration.native_boolean&&bits!=8&&bits!=16&&bits!=32&&bits!=64){return false;}
-    int32 count=ssa.source.parameter_counts[function_index];
+bool KrtSsaReturnRangeSignature(KrtSsaModule ssa, int32 function_index, KrtAstNode declaration) {
+    if (KrtDriverDebug || declaration == null || declaration.left == null || !declaration.native_bound ||
+        declaration.native_abstract || declaration.syntax_foreign_c || ssa.handlers[function_index] ||
+        ssa.source.aggregate_return_sizes == null || ssa.source.aggregate_return_sizes[function_index] != 0 ||
+        declaration.native_ref || declaration.native_float != 0 || declaration.native_wide ||
+        declaration.native_type != null || declaration.native_string || declaration.native_array ||
+        declaration.native_pointer_depth != 0 || declaration.native_function_pointer != null) {
+        return false;
+    }
+    int32 bits = declaration.native_bits;
+    if (!declaration.native_boolean && bits != 8 && bits != 16 && bits != 32 && bits != 64) {
+        return false;
+    }
+    int32 count = ssa.source.parameter_counts[function_index];
     // Implicit receiver/capture and aggregate-result parameters keep their
     // complete existing ABI. Do not index source parameter arrays past them.
-    if(count!=declaration.parameter_count){return false;}
-    int32 parameter=0;
-    while(parameter<count){
-        if(declaration.parameter_refs==null||declaration.parameter_refs[parameter]||
-            !KrtSsaPureScalar(ssa,ssa.starts[function_index]+parameter)){return false;}
+    if (count != declaration.parameter_count) {
+        return false;
+    }
+    int32 parameter = 0;
+    while (parameter < count) {
+        if (declaration.parameter_refs == null || declaration.parameter_refs[parameter] ||
+            !KrtSsaPureScalar(ssa, ssa.starts[function_index] + parameter)) {
+            return false;
+        }
         parameter++;
     }
     return true;
@@ -106,58 +184,162 @@ bool KrtSsaReturnRangeSignature(KrtSsaModule ssa,int32 function_index,KrtAstNode
 // newly established range; cycles with no normalized return anchor stay false.
 // Every actual Return is checked, including values in otherwise dead blocks.
 void KrtSsaPrepareReturnRanges(KrtSsaModule ssa) {
-    if(ssa.integer_returns!=null){return;}
-    KrtSsaReturnRanges ranges=new KrtSsaReturnRanges();ranges.function_count=ssa.function_count;
-    ranges.signed32=new bool[ssa.function_count];ranges.unsigned32=new bool[ssa.function_count];ssa.integer_returns=ranges;
-    if(KrtDriverDebug||ssa.source==null||ssa.source.parameter_counts==null){return;}
-    int32 values=0;int32 calls=0;int32 value=0;
-    while(value<ssa.count){if(ssa.ops[value]==20){values++;}if(ssa.ops[value]==19){calls++;}value++;}
-    int32[] return_heads=new int32[ssa.function_count];int32[] return_values=new int32[values];int32[] return_next=new int32[values];
-    int32[] heads=new int32[ssa.function_count];int32[] callers=new int32[calls];int32[] next=new int32[calls];
-    int32[] queue=new int32[ssa.function_count];bool[] pending=new bool[ssa.function_count];bool[] eligible=new bool[ssa.function_count];
-    int32 function_index=0;int32 edge=0;int32 returned=0;KrtAstNode declaration=ssa.source.function_ast;
-    while(function_index<ssa.function_count){return_heads[function_index]= -1;heads[function_index]= -1;function_index++;}
-    function_index=0;int32 queued=0;
-    while(function_index<ssa.function_count){
-        bool valid=KrtSsaReturnRangeSignature(ssa,function_index,declaration);
-        value=ssa.starts[function_index];
-        while(value<ssa.ends[function_index]){
-            if(ssa.ops[value]==20){
-                if(ssa.operand_counts[value]!=1||!KrtSsaPureScalar(ssa,ssa.operands[ssa.operand_starts[value]])){valid=false;}
-                return_values[returned]=value;return_next[returned]=return_heads[function_index];return_heads[function_index]=returned;returned++;
+    if (ssa.integer_returns != null) {
+        return;
+    }
+    KrtSsaReturnRanges ranges = new KrtSsaReturnRanges();
+    if (ranges == null) {
+        return;
+    }
+    ranges.function_count = ssa.function_count;
+    ranges.signed32 = new bool[ssa.function_count];
+    ranges.unsigned32 = new bool[ssa.function_count];
+    if (ranges.signed32 == null || ranges.unsigned32 == null) {
+        delete ranges.signed32;
+        delete ranges.unsigned32;
+        delete ranges;
+        return;
+    }
+    if (KrtDriverDebug || ssa.source == null || ssa.source.parameter_counts == null) {
+        ssa.integer_returns = ranges;
+        return;
+    }
+    int32 values = 0;
+    int32 calls = 0;
+    int32 value = 0;
+    while (value < ssa.count) {
+        if (ssa.ops[value] == 20) {
+            values++;
+        }
+        if (ssa.ops[value] == 19) {
+            calls++;
+        }
+        value++;
+    }
+    int32[] return_heads = new int32[ssa.function_count];
+    int32[] return_values = new int32[values];
+    int32[] return_next = new int32[values];
+    int32[] heads = new int32[ssa.function_count];
+    int32[] callers = new int32[calls];
+    int32[] next = new int32[calls];
+    int32[] queue = new int32[ssa.function_count];
+    bool[] pending = new bool[ssa.function_count];
+    bool[] eligible = new bool[ssa.function_count];
+    if (return_heads == null || return_values == null || return_next == null || heads == null || callers == null ||
+        next == null || queue == null || pending == null || eligible == null) {
+        delete return_heads;
+        delete return_values;
+        delete return_next;
+        delete heads;
+        delete callers;
+        delete next;
+        delete queue;
+        delete pending;
+        delete eligible;
+        delete ranges.signed32;
+        delete ranges.unsigned32;
+        delete ranges;
+        return;
+    }
+    ssa.integer_returns = ranges;
+    int32 function_index = 0;
+    int32 edge = 0;
+    int32 returned = 0;
+    KrtAstNode declaration = ssa.source.function_ast;
+    while (function_index < ssa.function_count) {
+        return_heads[function_index] = -1;
+        heads[function_index] = -1;
+        function_index++;
+    }
+    function_index = 0;
+    int32 queued = 0;
+    while (function_index < ssa.function_count) {
+        bool valid = KrtSsaReturnRangeSignature(ssa, function_index, declaration);
+        value = ssa.starts[function_index];
+        while (value < ssa.ends[function_index]) {
+            if (ssa.ops[value] == 20) {
+                if (ssa.operand_counts[value] != 1 || !KrtSsaPureScalar(ssa, ssa.operands[ssa.operand_starts[value]])) {
+                    valid = false;
+                }
+                return_values[returned] = value;
+                return_next[returned] = return_heads[function_index];
+                return_heads[function_index] = returned;
+                returned++;
             }
-            int32 target=KrtSsaIntegerLocalCall(ssa,value);
-            if(target>=0){callers[edge]=function_index;next[edge]=heads[target];heads[target]=edge;edge++;}
+            int32 target = KrtSsaIntegerLocalCall(ssa, value);
+            if (target >= 0) {
+                callers[edge] = function_index;
+                next[edge] = heads[target];
+                heads[target] = edge;
+                edge++;
+            }
             value++;
         }
-        eligible[function_index]=valid&&return_heads[function_index]>=0;
-        if(eligible[function_index]){queue[queued]=function_index;pending[function_index]=true;queued++;}
-        if(declaration!=null){declaration=declaration.next;}function_index++;
-    }
-    int32 read=0;int32 write=queued==ssa.function_count?0:queued;
-    while(queued>0){
-        function_index=queue[read];read++;if(read==ssa.function_count){read=0;}queued--;pending[function_index]=false;
-        bool signed_range=true;bool unsigned_range=true;int32 entry=return_heads[function_index];
-        while(entry>=0&&(signed_range||unsigned_range)){
-            value=return_values[entry];int32 incoming=ssa.operands[ssa.operand_starts[value]];int32 budget=64;
-            if(signed_range){signed_range=KrtSsaIntegerNormalized(ssa,incoming,4,0,ref budget);}
-            budget=64;if(unsigned_range){unsigned_range=KrtSsaIntegerNormalized(ssa,incoming,-4,0,ref budget);}
-            entry=return_next[entry];
+        eligible[function_index] = valid && return_heads[function_index] >= 0;
+        if (eligible[function_index]) {
+            queue[queued] = function_index;
+            pending[function_index] = true;
+            queued++;
         }
-        bool changed=(signed_range&&!ranges.signed32[function_index])||(unsigned_range&&!ranges.unsigned32[function_index]);
-        ranges.signed32[function_index]=ranges.signed32[function_index]||signed_range;
-        ranges.unsigned32[function_index]=ranges.unsigned32[function_index]||unsigned_range;
-        if(changed){
-            edge=heads[function_index];
-            while(edge>=0){
-                int32 caller=callers[edge];
-                if(eligible[caller]&&!pending[caller]&&(!ranges.signed32[caller]||!ranges.unsigned32[caller])){
-                    queue[write]=caller;write++;if(write==ssa.function_count){write=0;}queued++;pending[caller]=true;
+        if (declaration != null) {
+            declaration = declaration.next;
+        }
+        function_index++;
+    }
+    int32 read = 0;
+    int32 write = queued == ssa.function_count ? 0 : queued;
+    while (queued > 0) {
+        function_index = queue[read];
+        read++;
+        if (read == ssa.function_count) {
+            read = 0;
+        }
+        queued--;
+        pending[function_index] = false;
+        bool signed_range = true;
+        bool unsigned_range = true;
+        int32 entry = return_heads[function_index];
+        while (entry >= 0 && (signed_range || unsigned_range)) {
+            value = return_values[entry];
+            int32 incoming = ssa.operands[ssa.operand_starts[value]];
+            int32 budget = 64;
+            if (signed_range) {
+                signed_range = KrtSsaIntegerNormalized(ssa, incoming, 4, 0, ref budget);
+            }
+            budget = 64;
+            if (unsigned_range) {
+                unsigned_range = KrtSsaIntegerNormalized(ssa, incoming, -4, 0, ref budget);
+            }
+            entry = return_next[entry];
+        }
+        bool changed = (signed_range && !ranges.signed32[function_index]) ||
+            (unsigned_range && !ranges.unsigned32[function_index]);
+        ranges.signed32[function_index] = ranges.signed32[function_index] || signed_range;
+        ranges.unsigned32[function_index] = ranges.unsigned32[function_index] || unsigned_range;
+        if (changed) {
+            edge = heads[function_index];
+            while (edge >= 0) {
+                int32 caller = callers[edge];
+                if (eligible[caller] && !pending[caller] && (!ranges.signed32[caller] || !ranges.unsigned32[caller])) {
+                    queue[write] = caller;
+                    write++;
+                    if (write == ssa.function_count) {
+                        write = 0;
+                    }
+                    queued++;
+                    pending[caller] = true;
                 }
-                edge=next[edge];
+                edge = next[edge];
             }
         }
     }
-    delete return_heads;delete return_values;delete return_next;delete heads;delete callers;delete next;
-    delete queue;delete pending;delete eligible;
+    delete return_heads;
+    delete return_values;
+    delete return_next;
+    delete heads;
+    delete callers;
+    delete next;
+    delete queue;
+    delete pending;
+    delete eligible;
 }

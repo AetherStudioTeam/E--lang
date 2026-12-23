@@ -3,31 +3,46 @@
 // nullable arguments remain legal; a secondary field area is rejected before
 // handing the pointer to code compiled with that older contract.
 bool KrtNativeLowerLegacyClassGuard(KrtAstNode expected, KrtNativeModule module) {
-    if (expected == null || expected.native_type == null || expected.native_type.value != 1 ||
-        expected.native_array || expected.native_pointer_depth != 0 ||
-        KrtModulesSourceProtocol(expected.native_type.start) != 3) { return true; }
+    if (expected == null || expected.native_type == null || expected.native_type.value != 1 || expected.native_array ||
+        expected.native_pointer_depth != 0 || KrtModulesSourceProtocol(expected.native_type.start) != 3) {
+        return true;
+    }
     int32 pointer = KrtNativeBoxTemporary(module);
-    if (pointer < 0 || KrtNativeEmit(module,(int32)KrtNativeOp.Dup,0,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,pointer,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,pointer,0) < 0) { return false; }
-    int32 present = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
-    if (present < 0) { return false; } module.args[present] = module.count;
-    if (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,pointer,0) < 0 ||
-        !KrtNativeLowerRuntimeDescriptor(expected,module) ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.ClassFieldAddress,0,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,pointer,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.Compare,61,0) < 0) { return false; }
-    int32 compatible = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
-    if (compatible < 0 || !KrtNativeLowerDispatchTrap(module)) { return false; }
-    module.args[compatible] = module.count; module.extra[compatible] = compatible + 1;
-    module.extra[present] = module.count; return true;
+    if (pointer < 0 || KrtNativeEmit(module, (int32)KrtNativeOp.Dup, 0, 0) < 0 ||
+        KrtNativeEmit(module, (int32)KrtNativeOp.StoreLocal, pointer, 0) < 0 ||
+        KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, pointer, 0) < 0) {
+        return false;
+    }
+    int32 present = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
+    if (present < 0) {
+        return false;
+    }
+    module.args[present] = module.count;
+    if (KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, pointer, 0) < 0 ||
+        !KrtNativeLowerRuntimeDescriptor(expected, module) ||
+        KrtNativeEmit(module, (int32)KrtNativeOp.ClassFieldAddress, 0, 0) < 0 ||
+        KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, pointer, 0) < 0 ||
+        KrtNativeEmit(module, (int32)KrtNativeOp.Compare, 61, 0) < 0) {
+        return false;
+    }
+    int32 compatible = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
+    if (compatible < 0 || !KrtNativeLowerDispatchTrap(module)) {
+        return false;
+    }
+    module.args[compatible] = module.count;
+    module.extra[compatible] = compatible + 1;
+    module.extra[present] = module.count;
+    return true;
 }
 
 bool KrtNativeLegacyClassCompatible(KrtAstNode expected, KrtAstNode actual) {
     if (expected == null || actual == null || expected.native_type == null || expected.native_type.value != 1 ||
-        expected.native_array || expected.native_pointer_depth != 0 || actual.native_array || actual.native_pointer_depth != 0 ||
-        actual.native_type == null || KrtModulesSourceProtocol(expected.native_type.start) != 3) { return true; }
-    KrtAstNode area = KrtNativeClassBaseEntry(actual.native_type,expected.native_type);
+        expected.native_array || expected.native_pointer_depth != 0 || actual.native_array ||
+        actual.native_pointer_depth != 0 || actual.native_type == null ||
+        KrtModulesSourceProtocol(expected.native_type.start) != 3) {
+        return true;
+    }
+    KrtAstNode area = KrtNativeClassBaseEntry(actual.native_type, expected.native_type);
     return area == null || area.native_offset == expected.native_type.native_class_own_offset;
 }
 
@@ -36,42 +51,80 @@ bool KrtNativeLegacyClassCompatible(KrtAstNode expected, KrtAstNode actual) {
 // and calls its own monomorphized implementation with the established ABI.
 bool KrtNativeLowerGenericDispatch(KrtAstNode expression, KrtAstNode ast, KrtNativeModule module, int64 source) {
     KrtAstNode selected = expression.native_target;
-    if (!KrtNativeLowerCallReceiver(expression,expression.left.left,ast,module,source) ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,expression.local_slot,0) < 0 ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,expression.local_slot,0) < 0) { return false; }
-    int32 present = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
-    if (present < 0 || !KrtNativeLowerDispatchTrap(module)) { return false; }
-    module.extra[present] = present + 1; module.args[present] = module.count;
+    if (!KrtNativeLowerCallReceiver(expression, expression.left.left, ast, module, source) ||
+        KrtNativeEmit(module, (int32)KrtNativeOp.StoreLocal, expression.local_slot, 0) < 0 ||
+        KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, expression.local_slot, 0) < 0) {
+        return false;
+    }
+    int32 present = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
+    if (present < 0 || !KrtNativeLowerDispatchTrap(module)) {
+        return false;
+    }
+    module.extra[present] = present + 1;
+    module.args[present] = module.count;
     int32 descriptor = KrtNativeBoxTemporary(module);
-    if (descriptor < 0 || !KrtNativeRuntimeLoad(module,expression.local_slot,0) ||
-        KrtNativeEmit(module,(int32)KrtNativeOp.StoreLocal,descriptor,0) < 0) { return false; }
-    KrtAstNode entry = selected.native_generic_dispatch; KrtAstNode done = null;
+    if (descriptor < 0 || !KrtNativeRuntimeLoad(module, expression.local_slot, 0) ||
+        KrtNativeEmit(module, (int32)KrtNativeOp.StoreLocal, descriptor, 0) < 0) {
+        return false;
+    }
+    KrtAstNode entry = selected.native_generic_dispatch;
+    KrtAstNode done = null;
     try {
         while (entry != null) {
             KrtAstNode shape = KrtNativeRuntimeDeclaredShape(entry.native_type);
-            if (!KrtNativeLowerRuntimeDescriptorMatch(module,descriptor,shape,true)) { return false; }
-            int32 matched = KrtNativeEmit(module,(int32)KrtNativeOp.Branch,-1,-1);
-            if (matched < 0) { return false; } module.args[matched] = module.count;
+            if (!KrtNativeLowerRuntimeDescriptorMatch(module, descriptor, shape, true)) {
+                return false;
+            }
+            int32 matched = KrtNativeEmit(module, (int32)KrtNativeOp.Branch, -1, -1);
+            if (matched < 0) {
+                return false;
+            }
+            module.args[matched] = module.count;
             KrtAstNode target = entry.native_target;
-            if (KrtNativeInlineValue(expression) && !KrtNativeLowerAggregateFrame(expression,module)) { return false; }
-            if (KrtNativeEmit(module,(int32)KrtNativeOp.LoadLocal,expression.local_slot,0) < 0 ||
-                (entry.native_offset != 0 && KrtNativeEmit(module,(int32)KrtNativeOp.Address,0,entry.native_offset) < 0) ||
-                !KrtNativeLowerArguments(expression.right,target,1,ast,module,source) ||
-                KrtNativeEmit(module,(int32)KrtNativeOp.Call,target.value,target.parameter_count + (KrtNativeInlineValue(expression) ? 1 : 0)) < 0) { return false; }
-            if (!KrtNativeInlineValue(expression) && KrtNativeEmit(module,(int32)KrtNativeOp.Cast,KrtNativeValueWidth(expression),0) < 0) { return false; }
-            KrtAstNode patch = KrtAstMake(KrtAstKind.Type,expression.start,0);
-            if (patch == null) { return false; }
-            patch.value = KrtNativeEmit(module,(int32)KrtNativeOp.Jump,-1,0);
-            if (patch.value < 0) { delete patch; return false; } patch.next = done; done = patch;
-            module.extra[matched] = module.count; entry = entry.next;
+            if (KrtNativeInlineValue(expression) && !KrtNativeLowerAggregateFrame(expression, module)) {
+                return false;
+            }
+            if (KrtNativeEmit(module, (int32)KrtNativeOp.LoadLocal, expression.local_slot, 0) < 0 ||
+                (entry.native_offset != 0 &&
+                KrtNativeEmit(module, (int32)KrtNativeOp.Address, 0, entry.native_offset) < 0) ||
+                !KrtNativeLowerArguments(expression.right, target, 1, ast, module, source) || KrtNativeEmit(module,
+                (int32)KrtNativeOp.Call, target.value,
+                target.parameter_count + (KrtNativeInlineValue(expression) ? 1 : 0)) < 0) {
+                return false;
+            }
+            if (!KrtNativeInlineValue(expression) &&
+                KrtNativeEmit(module, (int32)KrtNativeOp.Cast, KrtNativeValueWidth(expression), 0) < 0) {
+                return false;
+            }
+            KrtAstNode patch = KrtAstMake(KrtAstKind.Type, expression.start, 0);
+            if (patch == null) {
+                return false;
+            }
+            patch.value = KrtNativeEmit(module, (int32)KrtNativeOp.Jump, -1, 0);
+            if (patch.value < 0) {
+                delete patch;
+                return false;
+            }
+            patch.next = done;
+            done = patch;
+            module.extra[matched] = module.count;
+            entry = entry.next;
         }
-        if (!KrtNativeLowerDispatchTrap(module) || KrtNativeEmit(module,(int32)KrtNativeOp.Const,0,0) < 0) { return false; }
+        if (!KrtNativeLowerDispatchTrap(module) || KrtNativeEmit(module, (int32)KrtNativeOp.Const, 0, 0) < 0) {
+            return false;
+        }
         while (done != null) {
             module.args[(int32)done.value] = module.count;
-            KrtAstNode next = done.next; delete done; done = next;
+            KrtAstNode next = done.next;
+            delete done;
+            done = next;
         }
         return true;
     } finally {
-        while (done != null) { KrtAstNode remaining = done.next; delete done; done = remaining; }
+        while (done != null) {
+            KrtAstNode remaining = done.next;
+            delete done;
+            done = remaining;
+        }
     }
 }

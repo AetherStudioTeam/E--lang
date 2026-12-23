@@ -7,25 +7,49 @@ class KrtForeignCallbackSignature {
 }
 
 KrtForeignCallbackSignature KrtForeignCallbackRegister(KrtAstNode signature,KrtNativeModule module){
-    KrtAstNode shape=KrtAstMake(KrtAstKind.Type,signature.start,0);shape.native_function_pointer=signature;
-    KrtLinkName identity=KrtLinkNameNew();KrtLinkType(identity,shape,module.source,0);if(!identity.valid){return null;}
+    KrtAstNode shape=KrtAstMake(KrtAstKind.Type,signature.start,0);
+    if(shape==null){return null;}
+    shape.native_function_pointer=signature;
+    KrtLinkName identity=KrtLinkNameNew();
+    if(identity==null){delete shape;return null;}
+    KrtLinkType(identity,shape,module.source,0);delete shape;
+    if(!identity.valid){delete identity.bytes;delete identity;return null;}
     KrtForeignCallbackSignature record=module.foreign_callbacks;KrtForeignCallbackSignature tail=null;
-    while(record!=null){if(KrtLinkNamesEqual(record.identity,identity)){return record;}tail=record;record=record.next;}
-    record=new KrtForeignCallbackSignature();record.signature=signature;record.identity=identity;record.index=module.foreign_callback_count;module.foreign_callback_count=module.foreign_callback_count+1;
-    if(tail==null){module.foreign_callbacks=record;}else{tail.next=record;}
-    KrtForeignShape[] arguments=new KrtForeignShape[signature.parameter_count];KrtAstNode parameter=signature.declarations;
-    record.entry=KrtAstMake(KrtAstKind.Function,signature.start,0);record.entry.parameter_count=signature.parameter_count;
-    KrtAstNode entry_tail=null;int32 index=0;
+    while(record!=null){if(KrtLinkNamesEqual(record.identity,identity)){delete identity.bytes;delete identity;return record;}tail=record;record=record.next;}
+    record=new KrtForeignCallbackSignature();
+    if(record==null){return null;}
+    record.signature=signature;record.identity=identity;
+    KrtForeignShape[] arguments=new KrtForeignShape[signature.parameter_count];
+    record.entry=KrtAstMake(KrtAstKind.Function,signature.start,0);
+    if(arguments==null||record.entry==null){delete arguments;if(record.entry!=null){delete record.entry;}delete record;return null;}
+    record.entry.parameter_count=signature.parameter_count;
+    KrtAstNode parameter=signature.declarations;
+    KrtAstNode entry_tail=null;int32 index=0;bool valid=true;
     while(index<signature.parameter_count){
-        if(parameter==null){return null;}arguments[index]=KrtForeignShapeFromType(parameter,0);
-        KrtAstNode entry_parameter=KrtAstMake(KrtAstKind.Variable,parameter.start,0);KrtNativeCopyType(entry_parameter,parameter);entry_parameter.native_ref=parameter.native_ref;
+        if(parameter==null){valid=false;break;}
+        arguments[index]=KrtForeignShapeFromType(parameter,0);
+        KrtAstNode entry_parameter=KrtAstMake(KrtAstKind.Variable,parameter.start,0);
+        if(entry_parameter==null){valid=false;break;}
+        KrtNativeCopyType(entry_parameter,parameter);entry_parameter.native_ref=parameter.native_ref;
         if(KrtForeignInline(arguments[index])){record.arena=KrtForeignAlign(record.arena,arguments[index].alignment);entry_parameter.native_frame_offset=record.arena;record.arena=record.arena+arguments[index].size;}
         if(entry_tail==null){record.entry.declarations=entry_parameter;}else{entry_tail.next=entry_parameter;}entry_tail=entry_parameter;
         parameter=parameter.next;index++;
     }
-    KrtForeignShape result=signature.native_readonly?KrtForeignScalar(0,0,1):KrtForeignShapeFromType(signature.native_type,0);
-    record.plan=KrtForeignPlan(arguments,signature.parameter_count,result,KrtDriverPlatformTarget==1?KrtForeignAbi.Windows:KrtForeignAbi.SystemV,false,signature.parameter_count);
-    if(!record.plan.ok){return null;}record.entry.native_hidden_result_slot=signature.parameter_count;record.arena=KrtForeignAlign(record.arena,16);return record;
+    if(valid){
+        KrtForeignShape result=signature.native_readonly?KrtForeignScalar(0,0,1):KrtForeignShapeFromType(signature.native_type,0);
+        record.plan=KrtForeignPlan(arguments,signature.parameter_count,result,KrtDriverPlatformTarget==1?KrtForeignAbi.Windows:KrtForeignAbi.SystemV,false,signature.parameter_count);
+        valid=record.plan!=null&&record.plan.ok;
+    }
+    if(!valid){
+        KrtAstNode entry_node=record.entry.declarations;
+        while(entry_node!=null){KrtAstNode next=entry_node.next;delete entry_node;entry_node=next;}
+        if(record.plan!=null){delete record.plan.parameters;delete record.plan;}
+        delete arguments;delete record.entry;delete record;return null;
+    }
+    record.entry.native_hidden_result_slot=signature.parameter_count;record.arena=KrtForeignAlign(record.arena,16);
+    record.index=module.foreign_callback_count;module.foreign_callback_count=module.foreign_callback_count+1;
+    if(tail==null){module.foreign_callbacks=record;}else{tail.next=record;}
+    return record;
 }
 
 bool KrtNativeLowerForeignCallbackCreate(KrtAstNode expression,KrtAstNode ast,KrtNativeModule module,int64 source){
