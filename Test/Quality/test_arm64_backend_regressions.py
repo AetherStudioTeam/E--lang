@@ -66,15 +66,23 @@ static void build_shadow(KrtIRBuilder* builder) {
     KrtIrReturn(builder, KrtIrLoad(builder, "counter"));
 }
 
+static KrtIRValue pow_value(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs) {
+    KrtIRValue result = KrtIrAdd(builder, lhs, rhs);
+    if (builder && builder->current_block && builder->current_block->last_inst) {
+        builder->current_block->last_inst->opcode = KRT_IR_POW;
+    }
+    return result;
+}
+
 static void build_pow(KrtIRBuilder* builder) {
     begin(builder, "pow64", 2, TOKEN_INT64, TOKEN_INT64, TOKEN_INT32);
-    KrtIrReturn(builder, KrtIrPow(builder, KrtIrArg(builder, 0), KrtIrArg(builder, 1)));
+    KrtIrReturn(builder, pow_value(builder, KrtIrArg(builder, 0), KrtIrArg(builder, 1)));
     begin(builder, "pow64_narrow_base", 2, TOKEN_INT64, TOKEN_INT32, TOKEN_INT64);
-    KrtIrReturn(builder, KrtIrPow(builder, KrtIrArg(builder, 0), KrtIrArg(builder, 1)));
+    KrtIrReturn(builder, pow_value(builder, KrtIrArg(builder, 0), KrtIrArg(builder, 1)));
     begin(builder, "pow32", 2, TOKEN_INT32, TOKEN_INT32, TOKEN_INT32);
-    KrtIrReturn(builder, KrtIrPow(builder, KrtIrArg(builder, 0), KrtIrArg(builder, 1)));
+    KrtIrReturn(builder, pow_value(builder, KrtIrArg(builder, 0), KrtIrArg(builder, 1)));
     begin(builder, "pow128", 2, TOKEN_INT128, TOKEN_INT128, TOKEN_INT128);
-    KrtIrReturn(builder, KrtIrPow(builder, KrtIrArg(builder, 0), KrtIrArg(builder, 1)));
+    KrtIrReturn(builder, pow_value(builder, KrtIrArg(builder, 0), KrtIrArg(builder, 1)));
 }
 
 static void build_widths(KrtIRBuilder* builder) {
@@ -254,7 +262,6 @@ class Arm64BackendRegressions(unittest.TestCase):
             prefix / "Compiler/Backend/Kro/Arm64/Arm64Codegen.c",
             prefix / "Tools/KroWriter.c",
             prefix / "Compiler/Middle/Ir/Ir.c",
-            prefix / "Compiler/Middle/Ir/IrType.c",
             prefix / "Compiler/Middle/Ir/IrMemory.c",
             prefix / "Compiler/Frontend/Lexer/Tokenizer.c",
             prefix / "Compiler/Frontend/Semantic/SymbolTable.c",

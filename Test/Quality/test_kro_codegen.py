@@ -13,7 +13,6 @@ SOURCES = [
     PREFIX + "Core/Memory/Arena.c",
     PREFIX + "Compiler/Middle/Ir/IrMemory.c",
     PREFIX + "Compiler/Middle/Ir/Ir.c",
-    PREFIX + "Compiler/Middle/Ir/IrType.c",
     PREFIX + "Compiler/Frontend/Lexer/Tokenizer.c",
     PREFIX + "Compiler/Frontend/Semantic/SymbolTable.c",
     PREFIX + "Compiler/Frontend/Semantic/NameMangling.c",
