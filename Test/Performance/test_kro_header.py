@@ -82,7 +82,7 @@ class KroHeaderChecks(unittest.TestCase):
             work = Path(directory)
             program, binary = work / "KrtFib35.krt", work / "KrtFib35.elf"
             shutil.copy2(HERE / "Runtime/test_fib35.krt", program)
-            built = subprocess.run([str(KRTC), str(program), "output", str(binary)], cwd=work,
+            built = subprocess.run([str(KRTC), "--keep-temp", str(program), "output", str(binary)], cwd=work,
                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
             kro = program.with_suffix(".kro")

@@ -240,6 +240,13 @@ int32 main() {{
             library.mkdir()
             compiler=path/"bin/KrtC"
             shutil.copy2(COMPILER,compiler)
+            # The driver probes next to the executable for runtime objects; the
+            # KRO output is self-contained and the build ships none, so provide a
+            # minimal valid object for the copied compiler to find.
+            stub=path/"runtime_stub.c"
+            stub.write_text("int krt_runtime_stub;\n")
+            subprocess.run([os.environ.get("CC","cc"),"-c",str(stub),"-o",str(path/"bin/runtime.o")],
+                           check=True,capture_output=True,text=True,timeout=30)
             # Test inlining within the imported module. The call from Main crosses an object boundary.
             (library/"Helper.krt").write_text(
                 "int64 CachedHelper(int64 n) { return n+1; } "
