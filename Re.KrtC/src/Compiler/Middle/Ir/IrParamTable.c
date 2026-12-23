@@ -115,7 +115,19 @@ KrtIRParamNode* KrtIrFunctionFindParam(KrtIRFunction* func, const char* name) {
     }
 
     if (func->param_table) {
-        return KrtIrParamTableFind(func->param_table, name);
+        KrtIRParamNode* found = KrtIrParamTableFind(func->param_table, name);
+        if (!found) {
+            return NULL;
+        }
+        KrtIRParamNode* copy = (KrtIRParamNode*)KRT_CALLOC(1, sizeof(KrtIRParamNode));
+        if (!copy) {
+            return NULL;
+        }
+        copy->name = found->name;
+        copy->type = found->type;
+        copy->index = found->index;
+        copy->next = NULL;
+        return copy;
     }
 
     for (int i = 0; i < func->param_count; i++) {
@@ -136,11 +148,17 @@ KrtIRParamNode* KrtIrFunctionFindParam(KrtIRFunction* func, const char* name) {
 }
 
 int KrtIrFunctionGetParamIndex(KrtIRFunction* func, const char* name) {
-    KrtIRParamNode* param = KrtIrFunctionFindParam(func, name);
-    if (!param) {
+    if (!func || !name) {
         return -1;
     }
-    int index = param->index;
-    KRT_FREE(param);
-    return index;
+    if (func->param_table) {
+        KrtIRParamNode* found = KrtIrParamTableFind(func->param_table, name);
+        return found ? found->index : -1;
+    }
+    for (int i = 0; i < func->param_count; i++) {
+        if (func->params[i].name && strcmp(func->params[i].name, name) == 0) {
+            return i;
+        }
+    }
+    return -1;
 }
