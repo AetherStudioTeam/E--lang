@@ -358,6 +358,12 @@ void semantic_analyzer_collect_exports(SemanticAnalyzer* analyzer, ASTNode* ast)
     if (!analyzer || !ast) {
         return;
     }
+    if (analyzer->error_report && analyzer->error_report_baseline_set) {
+        if (analyzer->error_report->error_count > analyzer->error_report_baseline_errors) {
+            analyzer->error_report->error_count = analyzer->error_report_baseline_errors;
+        }
+        analyzer->error_report->warning_count = analyzer->error_report_baseline_warnings;
+    }
 
     semantic_analyzer_collect_project_namespaces(analyzer, ast);
     analyzer->project_namespaces_collected_from_exports = true;
@@ -368,6 +374,11 @@ void semantic_analyzer_collect_exports(SemanticAnalyzer* analyzer, ASTNode* ast)
         }
     } else {
         collect_exports_from_node(analyzer, ast);
+    }
+    if (analyzer->error_report) {
+        analyzer->error_report_baseline_errors = analyzer->error_report->error_count;
+        analyzer->error_report_baseline_warnings = analyzer->error_report->warning_count;
+        analyzer->error_report_baseline_set = true;
     }
 }
 
@@ -458,7 +469,19 @@ static void semantic_analyzer_set_project_libs_path(SemanticAnalyzer* analyzer) 
                                                      : snprintf(libs_path, sizeof(libs_path), "%s/libs", project_root);
     if (libs_length >= 0 && (size_t)libs_length < sizeof(libs_path)) {
         analyzer->libs_path = KRT_STRDUP(libs_path);
+        if (!analyzer->libs_path) {
+            semantic_analyzer_add_error(analyzer, "Out of memory while recording library path");
+        }
     }
+}
+
+static bool semantic_analyzer_set_input_path(SemanticAnalyzer* analyzer, const char* path) {
+    analyzer->input_file_path = KRT_STRDUP(path);
+    if (!analyzer->input_file_path) {
+        semantic_analyzer_add_error(analyzer, "Out of memory while recording source file path");
+        return false;
+    }
+    return true;
 }
 
 void semantic_analyzer_set_input_file(SemanticAnalyzer* analyzer, const char* file_path) {
@@ -480,27 +503,33 @@ void semantic_analyzer_set_input_file(SemanticAnalyzer* analyzer, const char* fi
         char abs_path[PATH_MAX];
 #ifdef _WIN32
         const char* resolved = _fullpath(abs_path, file_path, sizeof(abs_path));
-        analyzer->input_file_path = KRT_STRDUP(resolved ? resolved : file_path);
+        if (!semantic_analyzer_set_input_path(analyzer, resolved ? resolved : file_path)) {
+            return;
+        }
         for (char* p = analyzer->input_file_path; p && *p; ++p) {
             if (*p == '\\') {
                 *p = '/';
             }
         }
 #else
+        bool path_ok = false;
         if (file_path[0] == '/') {
-            analyzer->input_file_path = KRT_STRDUP(file_path);
+            path_ok = semantic_analyzer_set_input_path(analyzer, file_path);
         } else if (realpath(file_path, abs_path) != NULL) {
-            analyzer->input_file_path = KRT_STRDUP(abs_path);
+            path_ok = semantic_analyzer_set_input_path(analyzer, abs_path);
         } else {
             KrtError("Unable to resolve source file path: %s", file_path);
             char cwd[PATH_MAX];
             if (getcwd(cwd, sizeof(cwd)) != NULL) {
                 int length = snprintf(abs_path, sizeof(abs_path), "%s/%s", cwd, file_path);
-                analyzer->input_file_path =
-                    KRT_STRDUP(length >= 0 && (size_t)length < sizeof(abs_path) ? abs_path : file_path);
+                path_ok = semantic_analyzer_set_input_path(
+                    analyzer, length >= 0 && (size_t)length < sizeof(abs_path) ? abs_path : file_path);
             } else {
-                analyzer->input_file_path = KRT_STRDUP(file_path);
+                path_ok = semantic_analyzer_set_input_path(analyzer, file_path);
             }
+        }
+        if (!path_ok) {
+            return;
         }
 #endif
 
@@ -551,19 +580,35 @@ static void semantic_analyzer_add_using_directive(SemanticAnalyzer* analyzer, AS
     if (!analyzer || !using_node) {
         return;
     }
+    const char* using_alias = using_node->data.using_directive.alias;
+    char** using_path = using_node->data.using_directive.namespace_path;
+    int using_path_length = using_node->data.using_directive.path_length;
+    if (using_path_length < 0 || (using_path_length > 0 && !using_path)) {
+        semantic_analyzer_add_error_at(analyzer, using_node, "Using directive is missing its namespace path");
+        return;
+    }
+    for (int j = 0; j < using_path_length; j++) {
+        if (!using_path[j]) {
+            semantic_analyzer_add_error_at(analyzer, using_node, "Using directive has an empty namespace part");
+            return;
+        }
+    }
     for (int i = 0; i < analyzer->using_count; i++) {
         UsingDirective* existing = analyzer->using_directives[i];
         if (existing->is_alias != using_node->data.using_directive.is_alias ||
-            existing->path_length != using_node->data.using_directive.path_length) {
+            existing->path_length != using_path_length) {
             continue;
         }
-        const char* alias = using_node->data.using_directive.alias;
-        if ((existing->alias == NULL) != (alias == NULL) || (alias && strcmp(existing->alias, alias) != 0)) {
+        if ((existing->alias == NULL) != (using_alias == NULL) ||
+            (using_alias && strcmp(existing->alias, using_alias) != 0)) {
+            continue;
+        }
+        if (existing->path_length > 0 && !existing->namespace_path) {
             continue;
         }
         bool same_path = true;
         for (int j = 0; j < existing->path_length; j++) {
-            if (strcmp(existing->namespace_path[j], using_node->data.using_directive.namespace_path[j]) != 0) {
+            if (!existing->namespace_path[j] || strcmp(existing->namespace_path[j], using_path[j]) != 0) {
                 same_path = false;
                 break;
             }
@@ -591,21 +636,21 @@ static void semantic_analyzer_add_using_directive(SemanticAnalyzer* analyzer, AS
         semantic_analyzer_add_error_at(analyzer, using_node, "Out of memory while collecting using directive");
         return;
     }
-    if (using_node->data.using_directive.alias) {
-        directive->alias = KRT_STRDUP(using_node->data.using_directive.alias);
+    if (using_alias) {
+        directive->alias = KRT_STRDUP(using_alias);
         if (!directive->alias) {
             goto allocation_failed;
         }
     }
     directive->is_alias = using_node->data.using_directive.is_alias;
-    directive->path_length = using_node->data.using_directive.path_length;
-    if (using_node->data.using_directive.namespace_path && directive->path_length > 0) {
+    directive->path_length = using_path_length;
+    if (using_path_length > 0) {
         directive->namespace_path = KRT_CALLOC(directive->path_length, sizeof(*directive->namespace_path));
         if (!directive->namespace_path) {
             goto allocation_failed;
         }
         for (int i = 0; i < directive->path_length; i++) {
-            directive->namespace_path[i] = KRT_STRDUP(using_node->data.using_directive.namespace_path[i]);
+            directive->namespace_path[i] = KRT_STRDUP(using_path[i]);
             if (!directive->namespace_path[i]) {
                 goto allocation_failed;
             }
@@ -1337,6 +1382,35 @@ static bool semantic_resolve_field(SemanticAnalyzer* analyzer, ASTNode* expr, Sy
     return true;
 }
 
+static bool semantic_class_has_explicit_constructor(const SymbolEntry* class_symbol, const char* class_name) {
+    if (!class_symbol || !class_name || !class_symbol->class_declaration ||
+        class_symbol->class_declaration->type != AST_CLASS_DECLARATION) {
+        return false;
+    }
+    ASTNode* body = class_symbol->class_declaration->data.class_decl.body;
+    if (!body) {
+        return false;
+    }
+    const char* simple_name = strrchr(class_name, '.');
+    simple_name = simple_name ? simple_name + 1 : class_name;
+    int member_count = body->type == AST_BLOCK ? body->data.block.statement_count : 1;
+    for (int i = 0; i < member_count; i++) {
+        ASTNode* member = body->type == AST_BLOCK ? body->data.block.statements[i] : body;
+        if (member && member->type == AST_ACCESS_MODIFIER) {
+            member = member->data.access_modifier.member;
+        }
+        if (!member) {
+            continue;
+        }
+        if (member->type == AST_CONSTRUCTOR_DECLARATION ||
+            (member->type == AST_FUNCTION_DECLARATION && member->data.function_decl.name &&
+             strcmp(member->data.function_decl.name, simple_name) == 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool semantic_analyze_new_expression(SemanticAnalyzer* analyzer, ASTNode* expr) {
     if (!expr || !expr->data.new_expr.class_name) {
         semantic_analyzer_add_error(analyzer, "Invalid new expression node");
@@ -1405,30 +1479,7 @@ static bool semantic_analyze_new_expression(SemanticAnalyzer* analyzer, ASTNode*
             KRT_FREE(ctor_key);
         }
     }
-    bool has_explicit_constructor = false;
-    ASTNode* class_declaration =
-        class_symbol->class_declaration && class_symbol->class_declaration->type == AST_CLASS_DECLARATION
-            ? class_symbol->class_declaration
-            : NULL;
-    if (class_declaration && class_declaration->data.class_decl.body) {
-        ASTNode* body = class_declaration->data.class_decl.body;
-        int member_count = body->type == AST_BLOCK ? body->data.block.statement_count : 1;
-        for (int i = 0; i < member_count; i++) {
-            ASTNode* member = body->type == AST_BLOCK ? body->data.block.statements[i] : body;
-            if (member && member->type == AST_ACCESS_MODIFIER) {
-                member = member->data.access_modifier.member;
-            }
-            if (!member) {
-                continue;
-            }
-            if (member->type == AST_CONSTRUCTOR_DECLARATION ||
-                (member->type == AST_FUNCTION_DECLARATION && member->data.function_decl.name &&
-                 strcmp(member->data.function_decl.name, class_name) == 0)) {
-                has_explicit_constructor = true;
-                break;
-            }
-        }
-    }
+    bool has_explicit_constructor = semantic_class_has_explicit_constructor(class_symbol, class_name);
     if (constructor && constructor->source_type.function) {
         expr->function_type = constructor->source_type.function;
         if (expr->function_type->parameter_count != argument_count) {
@@ -1519,13 +1570,16 @@ static bool semantic_analyze_member_access(SemanticAnalyzer* analyzer, ASTNode* 
                     }
                     return false;
                 }
-                if (expr->data.member_access.resolved_class_name) {
-                    KRT_FREE(expr->data.member_access.resolved_class_name);
+                if (!semantic_set_resolved_name(&expr->data.member_access.resolved_class_name, class_name)) {
+                    if (mangled_name) {
+                        KRT_FREE(mangled_name);
+                    }
+                    semantic_analyzer_add_error(analyzer, "Out of memory while resolving a member name");
+                    return false;
                 }
                 if (expr->data.member_access.resolved_mangled_name) {
                     KRT_FREE(expr->data.member_access.resolved_mangled_name);
                 }
-                expr->data.member_access.resolved_class_name = KRT_STRDUP(class_name);
                 expr->data.member_access.resolved_mangled_name = mangled_name;
                 expr->data.member_access.resolved_is_array = member->is_array;
                 expr->resolved_type = member->source_type;
@@ -1573,7 +1627,10 @@ static bool semantic_analyze_lambda(SemanticAnalyzer* analyzer, ASTNode* expr) {
     int count = expr->data.lambda_expr.parameter_count;
     SemanticNameList own = {.arena = analyzer->type_arena};
     SemanticNameList captures = {.arena = analyzer->type_arena};
-    symbol_table_push_scope(analyzer->symbol_table);
+    if (!symbol_table_push_scope(analyzer->symbol_table)) {
+        semantic_analyzer_add_error_at(analyzer, expr, "Out of memory while entering lambda scope");
+        return false;
+    }
     for (int i = 0; i < count; i++) {
         const char* name = expr->data.lambda_expr.parameters[i];
         SymbolEntry* param = name ? symbol_table_define(analyzer->symbol_table, name, SYMBOL_VARIABLE, 0, NULL) : NULL;
@@ -2210,15 +2267,27 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
                         args_str[args_len] = '\0';
 
                         char** type_args = KRT_MALLOC(sizeof(char*));
+                        if (!type_args) {
+                            semantic_analyzer_add_error(analyzer, "Out of memory while parsing template arguments");
+                            KRT_FREE(args_str);
+                            KRT_FREE(base_type);
+                            return false;
+                        }
                         int arg_count = 0;
-
-                        if (args_str && strlen(args_str) > 0) {
+                        if (strlen(args_str) > 0) {
                             type_args[0] = KRT_STRDUP(args_str);
+                            if (!type_args[0]) {
+                                KRT_FREE(type_args);
+                                semantic_analyzer_add_error(analyzer, "Out of memory while parsing template arguments");
+                                KRT_FREE(args_str);
+                                KRT_FREE(base_type);
+                                return false;
+                            }
                             arg_count = 1;
                         }
 
-                        bool valid = semantic_analyzer_analyze_generic_instantiation(
-                            analyzer, base_type, (const char**)type_args, arg_count);
+                        bool valid = arg_count > 0 && semantic_analyzer_analyze_generic_instantiation(
+                                                          analyzer, base_type, (const char**)type_args, arg_count);
 
                         for (int i = 0; i < arg_count; i++) {
                             if (type_args[i]) {
@@ -2242,6 +2311,7 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
                     semantic_analyzer_add_error_at(analyzer, var_decl, "Unterminated template instantiation: %s",
                                                    template_type);
                     KRT_FREE(base_type);
+                    return false;
                 }
             } else {
                 semantic_analyzer_add_error(analyzer, "Out of memory while parsing template type");
@@ -2280,7 +2350,7 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
             semantic_analyzer_lookup_class(analyzer, var_decl->data.variable_decl.template_instantiation_type);
         if (cls_sym && cls_sym->type == SYMBOL_CLASS &&
             !semantic_bind_class_name(analyzer, symbol, var_decl->data.variable_decl.template_instantiation_type)) {
-            return false;
+            goto fail;
         }
     }
 
@@ -2289,7 +2359,7 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
 
         if (var_decl->data.variable_decl.array_size) {
             if (!semantic_check_array_length(analyzer, var_decl->data.variable_decl.array_size)) {
-                return false;
+                goto fail;
             }
             long size;
             if (semantic_try_constant_int(analyzer, var_decl->data.variable_decl.array_size, &size) && size >= 0) {
@@ -2317,11 +2387,11 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
     /* `void*` is a valid pointer type; only a plain void variable is invalid. */
     if ((type.token == TOKEN_VOID || var_decl->data.variable_decl.type == TOKEN_VOID) && type.pointer_depth == 0) {
         semantic_analyzer_add_error_at(analyzer, var_decl, "Cannot declare a variable of type void");
-        return false;
+        goto fail;
     }
-    if (type.token == TOKEN_IDENTIFIER && type.type_name && !KrtSourceIsPointer(type)) {
-        /* `NoSuchType x;` used to compile silently. */
-        SymbolEntry* type_symbol = semantic_analyzer_lookup_class(analyzer, type.type_name);
+    if (type.token == TOKEN_IDENTIFIER && type.type_name) {
+        /* `NoSuchType x;` and `NoSuchType* p;` used to compile silently. */
+        SymbolEntry* type_symbol = semantic_lookup_qualified_class(analyzer, type.type_name);
         if (!type_symbol) {
             SymbolEntry* named = symbol_table_lookup_scope_chain(analyzer->symbol_table, type.type_name);
             if (!named && analyzer->global_symbol_table) {
@@ -2333,23 +2403,23 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
         }
         if (!type_symbol) {
             semantic_analyzer_add_error_at(analyzer, var_decl, "Undefined type: %s", type.type_name);
-            return false;
+            goto fail;
         }
-        if (type_symbol->source_type.function) {
+        if (!KrtSourceIsPointer(type) && type_symbol->source_type.function) {
             /* A delegate name is a function type; calling the variable is an
              * indirect call. */
             type.function = type_symbol->source_type.function;
             type.token = TOKEN_FN;
         }
         if (!semantic_bind_class_name(analyzer, symbol, type.type_name)) {
-            return false;
+            goto fail;
         }
         var_decl->data.variable_decl.type = TOKEN_IDENTIFIER;
     }
     if (var_decl->data.variable_decl.value) {
         ASTNode* value = var_decl->data.variable_decl.value;
         if (!semantic_analyzer_analyze_expression(analyzer, value)) {
-            return false;
+            goto fail;
         }
         symbol->tuple_arity = semantic_tuple_arity(analyzer, value);
         if (symbol_type == SYMBOL_VARIABLE && semantic_expression_is_stackalloc(analyzer, value)) {
@@ -2359,7 +2429,7 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
             type = value->resolved_type;
             if (type.token == TOKEN_VOID && type.pointer_depth == 0) {
                 semantic_analyzer_add_error_at(analyzer, var_decl, "Cannot declare a variable of type void");
-                return false;
+                goto fail;
             }
             if (!KrtSourceIsPointer(type) && semantic_is_array_value(analyzer, value)) {
                 symbol->is_array = true;
@@ -2368,25 +2438,25 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
             /* Method lookup on inferred instances needs the concrete class
              * name, including the arguments of a generic instantiation. */
             if (type.token == TOKEN_IDENTIFIER && type.type_name && !KrtSourceIsPointer(type) && !symbol->is_array &&
-                semantic_analyzer_lookup_class(analyzer, type.type_name) &&
+                semantic_lookup_qualified_class(analyzer, type.type_name) &&
                 !semantic_bind_class_name(analyzer, symbol, type.type_name)) {
-                return false;
+                goto fail;
             }
         }
         if (symbol->is_array && value->type == AST_ARRAY_LITERAL && symbol->const_array_size < 0) {
             symbol->const_array_size = value->data.array_literal.element_count;
         }
-        semantic_record_tuple_binding(analyzer, NULL, symbol, value);
         if (!semantic_check_storage_value(analyzer, value, type, symbol->is_array) ||
             (!symbol->is_array && !semantic_check_integer_initializer(analyzer, value, type))) {
-            return false;
+            goto fail;
         }
         bool pointer_array_literal = symbol->is_array && KrtSourceIsPointer(type) && value->type == AST_ARRAY_LITERAL;
         if (!pointer_array_literal && !pointer_assignable(analyzer, var_decl, type, value->resolved_type)) {
-            return false;
+            goto fail;
         }
     } else if (KrtSourceIsPointer(type) && !type.nullable) {
-        return pointer_error(analyzer, var_decl, "Non-nullable pointer requires an initializer");
+        pointer_error(analyzer, var_decl, "Non-nullable pointer requires an initializer");
+        goto fail;
     } else if (KrtSourceIsPointer(type) && !symbol->is_array) {
         /* A nullable pointer has a defined null value even if the local
          * slot was used in an earlier iteration of the enclosing loop. */
@@ -2394,13 +2464,20 @@ bool semantic_analyzer_analyze_variable_decl(SemanticAnalyzer* analyzer, ASTNode
     }
     /* Function types (delegates) are values, not memory pointers. */
     if (KrtSourceIsPointer(type) && !type.function && !require_memory_permission(analyzer, var_decl)) {
-        return false;
+        goto fail;
+    }
+    if (var_decl->data.variable_decl.value) {
+        semantic_record_tuple_binding(analyzer, NULL, symbol, var_decl->data.variable_decl.value);
     }
     var_decl->resolved_type = symbol->source_type = type;
     /* The AST's declared type is left untouched; IrGen reads resolved_type
      * first and falls back to the declared token. */
     symbol->value_type = KrtSourceStorage(type);
     return true;
+
+fail:
+    KrtSymbolTableRemoveDeclared(analyzer->symbol_table, symbol);
+    return false;
 }
 
 bool semantic_analyzer_analyze_static_variable_decl(SemanticAnalyzer* analyzer, ASTNode* var_decl) {
@@ -2426,8 +2503,8 @@ bool semantic_analyzer_analyze_static_variable_decl(SemanticAnalyzer* analyzer, 
         semantic_analyzer_add_error_at(analyzer, var_decl, "Cannot declare a variable of type void");
         return false;
     }
-    if (type.token == TOKEN_IDENTIFIER && type.type_name && !KrtSourceIsPointer(type)) {
-        SymbolEntry* type_symbol = semantic_analyzer_lookup_class(analyzer, type.type_name);
+    if (type.token == TOKEN_IDENTIFIER && type.type_name) {
+        SymbolEntry* type_symbol = semantic_lookup_qualified_class(analyzer, type.type_name);
         if (!type_symbol) {
             SymbolEntry* named = symbol_table_lookup_scope_chain(analyzer->symbol_table, type.type_name);
             if (!named && analyzer->global_symbol_table) {
@@ -2441,7 +2518,7 @@ bool semantic_analyzer_analyze_static_variable_decl(SemanticAnalyzer* analyzer, 
             semantic_analyzer_add_error_at(analyzer, var_decl, "Undefined type: %s", type.type_name);
             return false;
         }
-        if (type_symbol->source_type.function) {
+        if (!KrtSourceIsPointer(type) && type_symbol->source_type.function) {
             type.function = type_symbol->source_type.function;
             type.token = TOKEN_FN;
         }
@@ -2461,7 +2538,7 @@ bool semantic_analyzer_analyze_static_variable_decl(SemanticAnalyzer* analyzer, 
     ASTNode* size = var_decl->data.static_variable_decl.array_size;
     if (size) {
         if (!semantic_check_array_length(analyzer, size)) {
-            return false;
+            goto fail;
         }
         long n;
         if (semantic_try_constant_int(analyzer, size, &n) && n >= 0) {
@@ -2471,13 +2548,13 @@ bool semantic_analyzer_analyze_static_variable_decl(SemanticAnalyzer* analyzer, 
     ASTNode* value = var_decl->data.static_variable_decl.value;
     if (value) {
         if (!semantic_analyzer_analyze_expression(analyzer, value)) {
-            return false;
+            goto fail;
         }
         if (type.token == TOKEN_AUTO) {
             type = value->resolved_type;
             if (type.token == TOKEN_VOID && type.pointer_depth == 0) {
                 semantic_analyzer_add_error_at(analyzer, var_decl, "Cannot declare a variable of type void");
-                return false;
+                goto fail;
             }
             if (!KrtSourceIsPointer(type) && semantic_is_array_value(analyzer, value)) {
                 symbol->is_array = true;
@@ -2495,12 +2572,31 @@ bool semantic_analyzer_analyze_static_variable_decl(SemanticAnalyzer* analyzer, 
         }
         if (!semantic_check_storage_value(analyzer, value, type, symbol->is_array) ||
             (!symbol->is_array && !semantic_check_integer_initializer(analyzer, value, type))) {
-            return false;
+            goto fail;
         }
         bool pointer_array_literal = symbol->is_array && KrtSourceIsPointer(type) && value->type == AST_ARRAY_LITERAL;
         if (!pointer_array_literal && !pointer_assignable(analyzer, var_decl, type, value->resolved_type)) {
-            return false;
+            goto fail;
         }
+    } else {
+        if (type.token == TOKEN_AUTO) {
+            semantic_analyzer_add_error_at(analyzer, var_decl,
+                                           "Cannot infer type for auto variable without an initializer");
+            goto fail;
+        }
+        if (KrtSourceIsPointer(type) && !type.nullable) {
+            pointer_error(analyzer, var_decl, "Non-nullable pointer requires an initializer");
+            goto fail;
+        }
+    }
+    if (type.token == TOKEN_IDENTIFIER && type.type_name && semantic_lookup_qualified_class(analyzer, type.type_name) &&
+        !semantic_bind_class_name(analyzer, symbol, type.type_name)) {
+        goto fail;
+    }
+    if (KrtSourceIsPointer(type) && !type.function && !require_memory_permission(analyzer, var_decl)) {
+        goto fail;
+    }
+    if (value) {
         if (symbol->is_const && !symbol->is_array) {
             long const_value;
             if (semantic_try_constant_int(analyzer, value, &const_value)) {
@@ -2508,28 +2604,15 @@ bool semantic_analyzer_analyze_static_variable_decl(SemanticAnalyzer* analyzer, 
             }
         }
         semantic_record_tuple_binding(analyzer, NULL, symbol, value);
-    } else {
-        if (type.token == TOKEN_AUTO) {
-            semantic_analyzer_add_error_at(analyzer, var_decl,
-                                           "Cannot infer type for auto variable without an initializer");
-            return false;
-        }
-        if (KrtSourceIsPointer(type) && !type.nullable) {
-            return pointer_error(analyzer, var_decl, "Non-nullable pointer requires an initializer");
-        }
-    }
-    if (type.token == TOKEN_IDENTIFIER && type.type_name && !KrtSourceIsPointer(type) &&
-        semantic_analyzer_lookup_class(analyzer, type.type_name) &&
-        !semantic_bind_class_name(analyzer, symbol, type.type_name)) {
-        return false;
-    }
-    if (KrtSourceIsPointer(type) && !type.function && !require_memory_permission(analyzer, var_decl)) {
-        return false;
     }
     symbol->source_type = type;
     symbol->value_type = KrtSourceStorage(type);
     var_decl->resolved_type = type;
     return true;
+
+fail:
+    KrtSymbolTableRemoveDeclared(analyzer->symbol_table, symbol);
+    return false;
 }
 
 static bool semantic_analyze_stmt_assignment(SemanticAnalyzer* analyzer, ASTNode* stmt) {
@@ -2721,7 +2804,10 @@ static bool semantic_analyze_stmt_if_statement(SemanticAnalyzer* analyzer, ASTNo
     if (cond_ok && !semantic_require_bool_condition(analyzer, stmt, stmt->data.if_stmt.condition)) {
         return false;
     }
-    symbol_table_push_scope(analyzer->symbol_table);
+    if (!symbol_table_push_scope(analyzer->symbol_table)) {
+        semantic_analyzer_add_error_at(analyzer, stmt, "Out of memory while entering if scope");
+        return false;
+    }
     ASTNode* pattern = stmt->data.if_stmt.condition;
     if (cond_ok && pattern->type == AST_IS_EXPRESSION && pattern->data.is_expr.binding_name) {
         SymbolEntry* hit =
@@ -2735,7 +2821,10 @@ static bool semantic_analyze_stmt_if_statement(SemanticAnalyzer* analyzer, ASTNo
     symbol_table_pop_scope(analyzer->symbol_table);
     bool else_ok = true;
     if (stmt->data.if_stmt.else_branch) {
-        symbol_table_push_scope(analyzer->symbol_table);
+        if (!symbol_table_push_scope(analyzer->symbol_table)) {
+            semantic_analyzer_add_error_at(analyzer, stmt, "Out of memory while entering else scope");
+            return false;
+        }
         else_ok = semantic_analyzer_analyze_statement(analyzer, stmt->data.if_stmt.else_branch);
         symbol_table_pop_scope(analyzer->symbol_table);
     }
@@ -2746,7 +2835,10 @@ static bool semantic_analyze_stmt_while_statement(SemanticAnalyzer* analyzer, AS
     if (cond_ok && !semantic_require_bool_condition(analyzer, stmt, stmt->data.while_stmt.condition)) {
         return false;
     }
-    symbol_table_push_scope(analyzer->symbol_table);
+    if (!symbol_table_push_scope(analyzer->symbol_table)) {
+        semantic_analyzer_add_error_at(analyzer, stmt, "Out of memory while entering while scope");
+        return false;
+    }
     analyzer->breakable_depth++;
     analyzer->loop_depth++;
     bool body_ok = semantic_analyzer_analyze_statement(analyzer, stmt->data.while_stmt.body);
@@ -2756,7 +2848,10 @@ static bool semantic_analyze_stmt_while_statement(SemanticAnalyzer* analyzer, AS
     return cond_ok && body_ok;
 }
 static bool semantic_analyze_stmt_for_statement(SemanticAnalyzer* analyzer, ASTNode* stmt) {
-    symbol_table_push_scope(analyzer->symbol_table);
+    if (!symbol_table_push_scope(analyzer->symbol_table)) {
+        semantic_analyzer_add_error_at(analyzer, stmt, "Out of memory while entering for scope");
+        return false;
+    }
     bool init_ok = true;
     if (stmt->data.for_stmt.init) {
         init_ok = semantic_analyzer_analyze_statement(analyzer, stmt->data.for_stmt.init);
@@ -2815,7 +2910,10 @@ static bool semantic_analyze_stmt_foreach_statement(SemanticAnalyzer* analyzer, 
         semantic_analyzer_add_error_at(analyzer, stmt, "Foreach requires an array or string iterable");
         return false;
     }
-    symbol_table_push_scope(analyzer->symbol_table);
+    if (!symbol_table_push_scope(analyzer->symbol_table)) {
+        semantic_analyzer_add_error_at(analyzer, stmt, "Out of memory while entering foreach scope");
+        return false;
+    }
     SymbolEntry* loop_var =
         symbol_table_define(analyzer->symbol_table, stmt->data.foreach_stmt.var_name, SYMBOL_VARIABLE, 0, NULL);
     if (!loop_var) {
@@ -3041,7 +3139,11 @@ static bool semantic_analyze_stmt_class_declaration(SemanticAnalyzer* analyzer, 
     analyzer->symbol_table = class_sym->nested_table;
 
     if (!analyzer->symbol_table->current_scope) {
-        symbol_table_push_scope(analyzer->symbol_table);
+        if (!symbol_table_push_scope(analyzer->symbol_table)) {
+            semantic_analyzer_add_error_at(analyzer, stmt, "Out of memory while entering class scope");
+            analyzer->symbol_table = prev_table;
+            return false;
+        }
     }
 
     SymbolEntry* self_class_symbol = symbol_table_define(analyzer->symbol_table, class_name, SYMBOL_CLASS, 0, NULL);
@@ -3236,7 +3338,10 @@ static bool semantic_analyze_stmt_switch_statement(SemanticAnalyzer* analyzer, A
     return cond_ok && cases_ok && default_ok;
 }
 static bool semantic_analyze_stmt_case_clause(SemanticAnalyzer* analyzer, ASTNode* stmt) {
-    symbol_table_push_scope(analyzer->symbol_table);
+    if (!symbol_table_push_scope(analyzer->symbol_table)) {
+        semantic_analyzer_add_error_at(analyzer, stmt, "Out of memory while entering case scope");
+        return false;
+    }
     bool value_ok = semantic_analyzer_analyze_expression(analyzer, stmt->data.case_clause.value);
     bool stmts_ok = true;
 
@@ -3247,7 +3352,10 @@ static bool semantic_analyze_stmt_case_clause(SemanticAnalyzer* analyzer, ASTNod
     return value_ok && stmts_ok;
 }
 static bool semantic_analyze_stmt_default_clause(SemanticAnalyzer* analyzer, ASTNode* stmt) {
-    symbol_table_push_scope(analyzer->symbol_table);
+    if (!symbol_table_push_scope(analyzer->symbol_table)) {
+        semantic_analyzer_add_error_at(analyzer, stmt, "Out of memory while entering default scope");
+        return false;
+    }
     bool stmts_ok = true;
 
     for (int i = 0; i < stmt->data.default_clause.statement_count && stmts_ok; i++) {
@@ -3314,7 +3422,10 @@ static bool semantic_check_uninitialized_locals(SemanticAnalyzer* analyzer, Symb
 }
 
 static bool semantic_analyze_stmt_block(SemanticAnalyzer* analyzer, ASTNode* stmt) {
-    symbol_table_push_scope(analyzer->symbol_table);
+    if (!symbol_table_push_scope(analyzer->symbol_table)) {
+        semantic_analyzer_add_error_at(analyzer, stmt, "Out of memory while entering block scope");
+        return false;
+    }
     bool overall_result = true;
     for (int i = 0; i < stmt->data.block.statement_count; i++) {
         ASTNode* current_stmt = stmt->data.block.statements[i];
@@ -3462,7 +3573,10 @@ bool semantic_analyzer_analyze_statement(SemanticAnalyzer* analyzer, ASTNode* st
         if (!fixed_name) {
             return semantic_analyzer_analyze_statement(analyzer, stmt->data.fixed_statement.body);
         }
-        symbol_table_push_scope(analyzer->symbol_table);
+        if (!symbol_table_push_scope(analyzer->symbol_table)) {
+            semantic_analyzer_add_error_at(analyzer, stmt, "Out of memory while entering fixed scope");
+            return false;
+        }
         SymbolEntry* fixed_var = symbol_table_define(analyzer->symbol_table, fixed_name, SYMBOL_VARIABLE, 0, NULL);
         if (!fixed_var) {
             semantic_analyzer_add_error_at(analyzer, stmt, "Failed to declare fixed variable: %s", fixed_name);
@@ -3587,7 +3701,11 @@ bool semantic_analyzer_analyze_statement(SemanticAnalyzer* analyzer, ASTNode* st
                     }
                 }
             }
-            symbol_table_push_scope(analyzer->symbol_table);
+            if (!symbol_table_push_scope(analyzer->symbol_table)) {
+                semantic_analyzer_add_error_at(analyzer, clause, "Out of memory while entering catch scope");
+                ok = false;
+                continue;
+            }
             if (clause->data.catch_clause.exception_var) {
                 SymbolEntry* catch_var = symbol_table_define(
                     analyzer->symbol_table, clause->data.catch_clause.exception_var, SYMBOL_VARIABLE, 0, NULL);
@@ -3619,7 +3737,9 @@ bool semantic_analyzer_analyze_statement(SemanticAnalyzer* analyzer, ASTNode* st
                 }
             }
             if (clause->data.catch_clause.catch_block) {
+                analyzer->catch_depth++;
                 ok = semantic_analyzer_analyze_statement(analyzer, clause->data.catch_clause.catch_block) && ok;
+                analyzer->catch_depth--;
             }
             symbol_table_pop_scope(analyzer->symbol_table);
         }
@@ -3631,11 +3751,38 @@ bool semantic_analyzer_analyze_statement(SemanticAnalyzer* analyzer, ASTNode* st
         }
         return ok;
     }
-    case AST_THROW_STATEMENT:
-        if (stmt->data.throw_stmt.exception_expr) {
-            return semantic_analyzer_analyze_expression(analyzer, stmt->data.throw_stmt.exception_expr);
+    case AST_THROW_STATEMENT: {
+        ASTNode* exception_expr = stmt->data.throw_stmt.exception_expr;
+        if (!exception_expr) {
+            if (analyzer->catch_depth <= 0) {
+                semantic_analyzer_add_error_at(analyzer, stmt, "Rethrow is only valid inside a catch block");
+                return false;
+            }
+            return true;
+        }
+        if (!semantic_analyzer_analyze_expression(analyzer, exception_expr)) {
+            return false;
+        }
+        KrtSourceType thrown = exception_expr->resolved_type;
+        if (exception_expr->type == AST_NULL || thrown.token == TOKEN_NULL) {
+            semantic_analyzer_add_error_at(analyzer, stmt, "Cannot throw null");
+            return false;
+        }
+        if (thrown.token == TOKEN_VOID && thrown.pointer_depth == 0) {
+            semantic_analyzer_add_error_at(analyzer, stmt, "Cannot throw a void value");
+            return false;
+        }
+        if (KrtSourceIsPointer(thrown) && !thrown.is_array) {
+            semantic_analyzer_add_error_at(analyzer, stmt, "Cannot throw a pointer value");
+            return false;
+        }
+        if (thrown.token == TOKEN_IDENTIFIER && thrown.type_name &&
+            !semantic_analyzer_lookup_class(analyzer, thrown.type_name)) {
+            semantic_analyzer_add_error_at(analyzer, stmt, "Unknown exception type: %s", thrown.type_name);
+            return false;
         }
         return true;
+    }
 
     default:
         semantic_analyzer_add_error_at(analyzer, stmt, "Unsupported statement type %d", (int)stmt->type);
@@ -3735,7 +3882,11 @@ FunctionAnalysisResult semantic_analyzer_analyze_function(SemanticAnalyzer* anal
         func_symbol->is_entry_point = true;
     }
 
-    symbol_table_push_scope(analyzer->symbol_table);
+    if (!symbol_table_push_scope(analyzer->symbol_table)) {
+        semantic_analyzer_add_error_at(analyzer, function_node, "Out of memory while entering function scope");
+        KRT_FREE(mangled_name);
+        return result;
+    }
     if (function_node->type == AST_FUNCTION_DECLARATION && current_class) {
         SymbolEntry* this_symbol = symbol_table_define(analyzer->symbol_table, "this", SYMBOL_VARIABLE, 0, NULL);
         if (this_symbol) {
@@ -3776,6 +3927,12 @@ FunctionAnalysisResult semantic_analyzer_analyze_function(SemanticAnalyzer* anal
         }
         if (param_symbol->source_type.token == TOKEN_IDENTIFIER && param_symbol->source_type.type_name) {
             param_symbol->class_type_name = KRT_STRDUP(param_symbol->source_type.type_name);
+            if (!param_symbol->class_type_name) {
+                semantic_analyzer_add_error_at(analyzer, function_node, "Out of memory while naming parameter type");
+                symbol_table_pop_scope(analyzer->symbol_table);
+                KRT_FREE(mangled_name);
+                return result;
+            }
         }
         int is_array = (function_node->type == AST_FUNCTION_DECLARATION)
                            ? (function_node->data.function_decl.parameter_is_array
@@ -3867,6 +4024,15 @@ bool semantic_analyzer_analyze_generic_instantiation(SemanticAnalyzer* analyzer,
     }
 
     return true;
+}
+
+static bool semantic_type_name_is_value_type(const char* name) {
+    if (!name || !name[0]) {
+        return false;
+    }
+    KrtTokenType token = KrtTokenFromTypeName(name);
+    return KrtTokenIntegerBits(token) > 0 || token == TOKEN_FLOAT32 || token == TOKEN_FLOAT64 || token == TOKEN_BOOL ||
+           token == TOKEN_CHAR;
 }
 
 bool semantic_analyzer_validate_constraints(SemanticAnalyzer* analyzer, ASTNode* class_decl, const char** type_args,
@@ -3963,8 +4129,7 @@ bool semantic_analyzer_validate_constraints(SemanticAnalyzer* analyzer, ASTNode*
 
         if (strcmp(constraint_type, "class") == 0) {
 
-            if (strcmp(type_arg, "int") == 0 || strcmp(type_arg, "float") == 0 || strcmp(type_arg, "string") == 0 ||
-                strcmp(type_arg, "bool") == 0 || strcmp(type_arg, "char") == 0) {
+            if (semantic_type_name_is_value_type(type_arg)) {
                 semantic_analyzer_add_error(
                     analyzer,
                     "Type argument '%s' for parameter '%s' violates class constraint (must be reference type)",
@@ -3973,27 +4138,39 @@ bool semantic_analyzer_validate_constraints(SemanticAnalyzer* analyzer, ASTNode*
             }
         } else if (strcmp(constraint_type, "struct") == 0) {
 
-            if (strcmp(type_arg, "int") != 0 && strcmp(type_arg, "float") != 0 && strcmp(type_arg, "bool") != 0 &&
-                strcmp(type_arg, "char") != 0) {
+            if (!semantic_type_name_is_value_type(type_arg)) {
                 semantic_analyzer_add_error(
                     analyzer, "Type argument '%s' for parameter '%s' violates struct constraint (must be value type)",
                     type_arg, param_name);
                 return false;
             }
         } else if (strcmp(constraint_type, "new()") == 0) {
+            if (semantic_type_name_is_value_type(type_arg) || strcmp(type_arg, "object") == 0) {
+                continue;
+            }
             SymbolEntry* arg_class = semantic_analyzer_lookup_class(analyzer, type_arg);
-            char* default_ctor = (arg_class && arg_class->nested_table) ? name_mangle_constructor(type_arg, 0) : NULL;
-            bool has_default_ctor = default_ctor && arg_class && arg_class->nested_table &&
-                                    symbol_table_lookup(arg_class->nested_table, default_ctor);
-            KRT_FREE(default_ctor);
-            if (!has_default_ctor) {
+            SymbolEntry* default_ctor = NULL;
+            if (arg_class && arg_class->nested_table) {
+                default_ctor =
+                    semantic_lookup_method_by_arity(analyzer, arg_class->nested_table, type_arg, type_arg, 0, NULL);
+                if (!default_ctor) {
+                    char* ctor_key = name_mangle_constructor(type_arg, 0);
+                    if (ctor_key) {
+                        default_ctor = symbol_table_lookup(arg_class->nested_table, ctor_key);
+                        KRT_FREE(ctor_key);
+                    }
+                }
+            }
+            bool implicit_default = arg_class && arg_class->class_declaration &&
+                                    !semantic_class_has_explicit_constructor(arg_class, type_arg);
+            if (!default_ctor && !implicit_default) {
                 semantic_analyzer_add_error(
                     analyzer, "Type argument '%s' has no default constructor for the new() constraint", type_arg);
                 return false;
             }
             continue;
         } else if (strcmp(constraint_type, "IDisposable") == 0) {
-            if (strcmp(type_arg, "string") == 0) {
+            if (!semantic_class_derives_from(analyzer, type_arg, constraint_type)) {
                 semantic_analyzer_add_error(analyzer,
                                             "Type argument '%s' for parameter '%s' does not implement interface '%s'",
                                             type_arg, param_name, constraint_type);
@@ -4027,6 +4204,24 @@ SemanticAnalysisResult* semantic_analyzer_analyze(SemanticAnalyzer* analyzer, AS
     result->warning_count = 0;
     result->symbol_table = analyzer->symbol_table;
     result->error_messages = NULL;
+    if (analyzer->error_report) {
+        KrtErrorReportSetFilePath(analyzer->error_report, NULL);
+        KrtErrorReportSetSourceCode(analyzer->error_report, NULL);
+        if (!analyzer->error_report_baseline_set) {
+            analyzer->error_report_baseline_errors = analyzer->error_report->error_count;
+            analyzer->error_report_baseline_warnings = analyzer->error_report->warning_count;
+            analyzer->error_report_baseline_set = true;
+        } else if (analyzer->error_count > analyzer->error_report_baseline_errors ||
+                   analyzer->warning_count > analyzer->error_report_baseline_warnings) {
+            analyzer->error_report_baseline_errors = analyzer->error_report->error_count;
+            analyzer->error_report_baseline_warnings = analyzer->error_report->warning_count;
+        } else {
+            if (analyzer->error_report->error_count > analyzer->error_report_baseline_errors) {
+                analyzer->error_report->error_count = analyzer->error_report_baseline_errors;
+            }
+            analyzer->error_report->warning_count = analyzer->error_report_baseline_warnings;
+        }
+    }
     int baseline_errors = analyzer->error_count;
     int baseline_warnings = analyzer->warning_count;
     analyzer->error_count = 0;
@@ -4283,8 +4478,13 @@ static bool namespace_matches_using(const char* namespace_name, const UsingDirec
     const char* current = namespace_name;
     for (int i = 0; i < directive->path_length; i++) {
         const char* part = directive->namespace_path[i];
-        if (!part || strcmp(part, "*") == 0) {
+        if (!part) {
             return false;
+        }
+        if (strcmp(part, "*") == 0) {
+            /* A trailing wildcard covers the namespace prefix itself and any
+             * nested namespace below it. */
+            return i + 1 == directive->path_length;
         }
         size_t length = strlen(part);
         if (strncmp(current, part, length) != 0) {
@@ -4292,10 +4492,11 @@ static bool namespace_matches_using(const char* namespace_name, const UsingDirec
         }
         current += length;
         if (i + 1 < directive->path_length) {
-            if (*current != '.') {
+            if (*current == '.') {
+                current++;
+            } else if (strcmp(directive->namespace_path[i + 1], "*") != 0 || *current != '\0') {
                 return false;
             }
-            current++;
         }
     }
     return *current == '\0' || *current == '.';
@@ -4314,7 +4515,10 @@ static bool semantic_analyzer_using_is_project_namespace(const SemanticAnalyzer*
     return false;
 }
 
-static char* try_file_path(const char* path) {
+static char* try_file_path(const char* path, bool* out_oom) {
+    if (out_oom) {
+        *out_oom = false;
+    }
     if (!path) {
         return NULL;
     }
@@ -4322,7 +4526,11 @@ static char* try_file_path(const char* path) {
     FILE* fp = fopen(path, "r");
     if (fp) {
         fclose(fp);
-        return KRT_STRDUP(path);
+        char* copy = KRT_STRDUP(path);
+        if (!copy && out_oom) {
+            *out_oom = true;
+        }
+        return copy;
     }
     return NULL;
 }
@@ -4457,340 +4665,7 @@ static bool semantic_analyzer_remember_imported_file(SemanticAnalyzer* analyzer,
     return true;
 }
 
-static bool import_krt_file(SemanticAnalyzer* analyzer, const char* file_path) {
-    if (!analyzer || !file_path) {
-        return false;
-    }
-
-    if (analyzer->input_file_path && strcmp(analyzer->input_file_path, file_path) == 0) {
-        return true;
-    }
-    int imported_index = semantic_analyzer_find_imported_file(analyzer, file_path);
-    if (imported_index >= 0) {
-        if (!semantic_analyzer_register_imported_file(analyzer, file_path)) {
-            semantic_analyzer_add_error(analyzer, "Using: unable to record imported source '%s'", file_path);
-            return false;
-        }
-        if (analyzer->imported_source_failed[imported_index]) {
-            semantic_analyzer_add_error(analyzer, "Using: imported source '%s' previously failed", file_path);
-            return false;
-        }
-        return true;
-    }
-
-    KrtArena* import_arena = KrtArenaCreateLocal(KRT_ARENA_DEFAULT_BLOCK_SIZE);
-    if (!import_arena) {
-        semantic_analyzer_add_error(analyzer, "Using: unable to allocate memory while importing '%s'", file_path);
-        return false;
-    }
-    ASTNode* imported_ast = KrtStdlibCacheClone(file_path, import_arena, false);
-    if (!imported_ast) {
-        KrtArenaDestroy(import_arena);
-        semantic_analyzer_add_error(analyzer, "Using: unable to read or parse imported source '%s' (%s)", file_path,
-                                    KrtStdlibCacheLastError() ? KrtStdlibCacheLastError() : "unknown reason");
-        return false;
-    }
-    if (!semantic_analyzer_register_imported_file(analyzer, file_path)) {
-        KrtArenaDestroy(import_arena);
-        semantic_analyzer_add_error(analyzer, "Using: unable to record imported source '%s'", file_path);
-        return false;
-    }
-    if (!semantic_analyzer_remember_imported_file(analyzer, file_path)) {
-        KrtArenaDestroy(import_arena);
-        semantic_analyzer_add_error(analyzer, "Using: unable to retain imported source '%s'", file_path);
-        return false;
-    }
-
-    int initial_errors = analyzer->error_count;
-    SymbolScope* import_scope = analyzer->global_symbol_table ? analyzer->global_symbol_table->current_scope : NULL;
-    if (analyzer->global_symbol_table && analyzer->global_symbol_table->global_scope) {
-        analyzer->global_symbol_table->current_scope = analyzer->global_symbol_table->global_scope;
-    }
-    if (imported_ast->type == AST_PROGRAM || imported_ast->type == AST_BLOCK) {
-        for (int j = 0; j < imported_ast->data.block.statement_count; j++) {
-            ASTNode* stmt = imported_ast->data.block.statements[j];
-            if (!stmt) {
-                continue;
-            }
-            if (stmt->type == AST_USING_DIRECTIVE) {
-                /* Queue copied dependencies; the outer scan handles transitive imports without recursion. */
-                semantic_analyzer_add_using_directive(analyzer, stmt);
-                continue;
-            }
-
-            if (stmt->type == AST_FUNCTION_DECLARATION) {
-                const char* func_name = stmt->data.function_decl.name;
-                if (!func_name) {
-                    semantic_analyzer_add_error(analyzer, "Imported function declaration has no name");
-                    continue;
-                }
-                /* The entry point is registered by the file that defines it,
-                 * not by the importing translation unit. */
-                if (strcmp(func_name, "main") == 0) {
-                    semantic_analyzer_add_warning(
-                        analyzer, "Imported source '%s' declares main; the entry point comes from the main source",
-                        file_path);
-                    continue;
-                }
-                SymbolEntry* existing = symbol_table_lookup(analyzer->global_symbol_table, func_name);
-                if (!existing) {
-                    existing = symbol_table_define(analyzer->global_symbol_table, func_name, SYMBOL_FUNCTION, 0, NULL);
-                    if (existing) {
-                        existing->source_type = KrtSourceTypeClone(
-                            analyzer->type_arena, (KrtSourceType){.token = TOKEN_FN, .function = stmt->function_type});
-                        existing->value_type = stmt->data.function_decl.return_type;
-                    }
-                }
-            } else if (stmt->type == AST_CLASS_DECLARATION) {
-                const char* class_name = stmt->data.class_decl.name;
-                if (class_name) {
-                    SymbolEntry* existing = symbol_table_lookup(analyzer->global_symbol_table, class_name);
-                    if (!existing) {
-                        existing =
-                            symbol_table_define(analyzer->global_symbol_table, class_name, SYMBOL_CLASS, 0, NULL);
-                    }
-                    ASTNode* imported_class = semantic_clone_imported_class(analyzer, stmt);
-                    if (existing && imported_class && !existing->class_declaration) {
-                        existing->class_declaration = imported_class;
-                        existing->state = SYMBOL_DEFINED;
-                        const char* base =
-                            semantic_qualified_name(analyzer, imported_class->data.class_decl.base_class);
-                        if (base && !existing->base_class_name) {
-                            semantic_set_resolved_name(&existing->base_class_name, base);
-                        }
-                    }
-
-                    ASTNode* body = stmt->data.class_decl.body;
-                    if (existing && body && body->type == AST_BLOCK) {
-                        struct SymbolScope* prev_scope =
-                            symbol_table_enter_nested_scope(analyzer->global_symbol_table, existing);
-                        for (int k = 0; k < body->data.block.statement_count; k++) {
-                            ASTNode* member = body->data.block.statements[k];
-                            if (!member) {
-                                continue;
-                            }
-                            if (member->type == AST_ACCESS_MODIFIER) {
-                                member = member->data.access_modifier.member;
-                                if (!member) {
-                                    continue;
-                                }
-                            }
-                            if (member->type == AST_VARIABLE_DECLARATION) {
-                                const char* field_name = member->data.variable_decl.name;
-                                if (field_name) {
-                                    SymbolEntry* field =
-                                        symbol_table_lookup_current_scope(analyzer->global_symbol_table, field_name);
-                                    if (!field) {
-                                        field = symbol_table_define(analyzer->global_symbol_table, field_name,
-                                                                    SYMBOL_FIELD, 0, NULL);
-                                    }
-                                    if (field) {
-                                        KrtSourceType field_type = member->declared_type;
-                                        if (!field_type.token) {
-                                            field_type.token = member->data.variable_decl.type;
-                                        }
-                                        field->source_type = KrtSourceTypeClone(analyzer->type_arena, field_type);
-                                        field->value_type = member->data.variable_decl.type;
-                                        field->is_array = member->data.variable_decl.is_array;
-                                        field->is_initialized = 1;
-                                        field->was_read = 0;
-                                        if (field_type.token == TOKEN_IDENTIFIER && field_type.type_name) {
-                                            field->class_type_name = KRT_STRDUP(field_type.type_name);
-                                        }
-                                    }
-                                }
-                                continue;
-                            }
-                            const char* mname = NULL;
-                            KrtTokenType* ptypes = NULL;
-                            int pcount = 0;
-                            if (member->type == AST_STATIC_FUNCTION_DECLARATION) {
-                                mname = member->data.static_function_decl.name;
-                                ptypes = member->data.static_function_decl.parameter_types;
-                                pcount = member->data.static_function_decl.parameter_count;
-                            } else if (member->type == AST_FUNCTION_DECLARATION) {
-                                mname = member->data.function_decl.name;
-                                ptypes = member->data.function_decl.parameter_types;
-                                pcount = member->data.function_decl.parameter_count;
-                            }
-                            if (!mname) {
-                                continue;
-                            }
-
-                            KrtTokenType ret_type = TOKEN_INT32;
-                            if (member->type == AST_STATIC_FUNCTION_DECLARATION) {
-                                ret_type = member->data.static_function_decl.return_type;
-                            } else if (member->type == AST_FUNCTION_DECLARATION) {
-                                ret_type = member->data.function_decl.return_type;
-                            }
-
-                            const char* ns_path[2] = {class_name, NULL};
-                            char* key = name_mangle_function(ns_path, mname, ptypes, pcount);
-                            if (key) {
-                                SymbolEntry* fsym =
-                                    symbol_table_lookup_current_scope(analyzer->global_symbol_table, key);
-                                if (!fsym) {
-                                    fsym = symbol_table_define(analyzer->global_symbol_table, key, SYMBOL_FUNCTION, 0,
-                                                               NULL);
-                                }
-                                if (fsym) {
-                                    fsym->value_type = ret_type;
-                                    fsym->source_type = KrtSourceTypeClone(
-                                        analyzer->type_arena,
-                                        (KrtSourceType){.token = TOKEN_FN, .function = member->function_type});
-                                }
-                                KRT_FREE(key);
-                            }
-                            char* full_name = name_mangle_simple(class_name, mname);
-                            SymbolEntry* alias_sym =
-                                full_name ? symbol_table_lookup_current_scope(analyzer->global_symbol_table, full_name)
-                                          : NULL;
-                            bool alias_is_new = false;
-                            if (full_name && !alias_sym) {
-                                alias_sym = symbol_table_define(analyzer->global_symbol_table, full_name,
-                                                                SYMBOL_FUNCTION, 0, NULL);
-                                alias_is_new = alias_sym != NULL;
-                            }
-                            /* Keep the first definition: a later overload must not
-                             * overwrite the name's type (13-2). */
-                            if (alias_sym && alias_is_new) {
-                                alias_sym->value_type = ret_type;
-                                alias_sym->source_type = KrtSourceTypeClone(
-                                    analyzer->type_arena,
-                                    (KrtSourceType){.token = TOKEN_FN, .function = member->function_type});
-                            }
-                            KRT_FREE(full_name);
-                            SymbolEntry* bare_sym =
-                                symbol_table_lookup_current_scope(analyzer->global_symbol_table, mname);
-                            bool bare_is_new = false;
-                            if (!bare_sym) {
-                                bare_sym =
-                                    symbol_table_define(analyzer->global_symbol_table, mname, SYMBOL_FUNCTION, 0, NULL);
-                                bare_is_new = bare_sym != NULL;
-                            }
-                            if (bare_sym && bare_is_new) {
-                                bare_sym->value_type = ret_type;
-                                bare_sym->source_type = KrtSourceTypeClone(
-                                    analyzer->type_arena,
-                                    (KrtSourceType){.token = TOKEN_FN, .function = member->function_type});
-                            }
-                        }
-                        symbol_table_exit_nested_scope(analyzer->global_symbol_table, prev_scope);
-                    }
-                }
-            }
-        }
-    }
-
-    if (analyzer->global_symbol_table && import_scope) {
-        analyzer->global_symbol_table->current_scope = import_scope;
-    }
-    KrtArenaDestroy(import_arena);
-    bool success = analyzer->error_count == initial_errors;
-    imported_index = semantic_analyzer_find_imported_file(analyzer, file_path);
-    if (imported_index >= 0) {
-        analyzer->imported_source_failed[imported_index] = !success;
-    } else if (!success) {
-        semantic_analyzer_add_error(analyzer, "Using: imported source '%s' is not registered", file_path);
-    }
-    return success;
-}
-
-static int compare_import_paths(const void* left, const void* right) {
-    const char* const* a = (const char* const*)left;
-    const char* const* b = (const char* const*)right;
-    return strcmp(*a, *b);
-}
-
-static bool import_namespace_folder(SemanticAnalyzer* analyzer, const char* folder_path) {
-    if (!analyzer || !folder_path) {
-        return false;
-    }
-
-    int initial_errors = analyzer->error_count;
-    DIR* directory = opendir(folder_path);
-    if (!directory) {
-        semantic_analyzer_add_error(analyzer, "Using: cannot open namespace directory '%s'", folder_path);
-        return false;
-    }
-
-    char** paths = NULL;
-    int count = 0;
-    int capacity = 0;
-    bool success = true;
-    struct dirent* entry;
-    for (;;) {
-        errno = 0;
-        entry = readdir(directory);
-        if (!entry) {
-            if (errno != 0) {
-                success = false;
-            }
-            break;
-        }
-        const char* name = entry->d_name;
-        size_t length = strlen(name);
-        if (name[0] == '.' || length <= 4 || strcmp(name + length - 4, ".krt") != 0) {
-            continue;
-        }
-
-        char path[PATH_MAX];
-        int path_length = snprintf(path, sizeof(path), "%s/%s", folder_path, name);
-        struct stat st;
-        if (path_length < 0 || (size_t)path_length >= sizeof(path) || stat(path, &st) != 0) {
-            /* Skip the bad entry and keep importing the rest of the folder. */
-            success = false;
-            continue;
-        }
-        if (!S_ISREG(st.st_mode)) {
-            continue;
-        }
-        if (count == capacity) {
-            if (!krt_capacity_can_grow(capacity, sizeof(*paths))) {
-                success = false;
-                break;
-            }
-            int new_capacity = capacity == 0 ? 8 : capacity * 2;
-            char** new_paths = KRT_REALLOC(paths, (size_t)new_capacity * sizeof(*new_paths));
-            if (!new_paths) {
-                success = false;
-                break;
-            }
-            paths = new_paths;
-            capacity = new_capacity;
-        }
-        paths[count] = KRT_STRDUP(path);
-        if (!paths[count]) {
-            success = false;
-            break;
-        }
-        count++;
-    }
-
-    if (closedir(directory) != 0) {
-        success = false;
-    }
-    if (success && count == 0) {
-        semantic_analyzer_add_error(analyzer, "Using: namespace directory '%s' contains no .krt files", folder_path);
-        success = false;
-    }
-    if (success) {
-        qsort(paths, (size_t)count, sizeof(*paths), compare_import_paths);
-        for (int i = 0; i < count; i++) {
-            if (!import_krt_file(analyzer, paths[i])) {
-                success = false;
-            }
-        }
-    }
-    if (!success && analyzer->error_count == initial_errors) {
-        semantic_analyzer_add_error(analyzer, "Using: failed to enumerate namespace directory '%s'", folder_path);
-    }
-    for (int i = 0; i < count; i++) {
-        KRT_FREE(paths[i]);
-    }
-    KRT_FREE(paths);
-    return success;
-}
+#include "SemanticImports.inc"
 
 bool semantic_analyzer_analyze_dependencies(SemanticAnalyzer* analyzer) {
     if (!analyzer || analyzer->using_count == 0) {
@@ -4854,11 +4729,16 @@ bool semantic_analyzer_analyze_dependencies(SemanticAnalyzer* analyzer) {
             success = false;
             continue;
         }
-        char* file_path = try_file_path(file_path_with_ext);
+        bool path_oom = false;
+        char* file_path = try_file_path(file_path_with_ext, &path_oom);
 
         if (!file_path) {
-            semantic_analyzer_add_error(analyzer, "Using: cannot find '%s' in project libraries '%s'", relative_path,
-                                        libs_dir);
+            if (path_oom) {
+                semantic_analyzer_add_error(analyzer, "Out of memory while resolving import path");
+            } else {
+                semantic_analyzer_add_error(analyzer, "Using: cannot find '%s' in project libraries '%s'",
+                                            relative_path, libs_dir);
+            }
             KRT_FREE(relative_path);
             success = false;
             continue;

@@ -294,6 +294,15 @@ KrtTokenType KrtTokenFromTypeName(const char* name) {
             return names[i].token;
         }
     }
+#define KRT_INTEGER_WIDTH(bits)                                                                                        \
+    if (!strcmp(name, "int" #bits)) {                                                                                  \
+        return TOKEN_INT##bits;                                                                                        \
+    }                                                                                                                  \
+    if (!strcmp(name, "uint" #bits)) {                                                                                 \
+        return TOKEN_UINT##bits;                                                                                       \
+    }
+#include "../../../Core/Utils/IntegerWidths.def"
+#undef KRT_INTEGER_WIDTH
     return TOKEN_EOF;
 }
 

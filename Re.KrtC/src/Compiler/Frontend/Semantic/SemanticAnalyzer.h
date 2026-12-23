@@ -27,6 +27,9 @@ typedef struct SemanticAnalyzer {
     KrtIRBuilder* ir_builder;
     int error_count;
     int warning_count;
+    int error_report_baseline_errors;
+    int error_report_baseline_warnings;
+    bool error_report_baseline_set;
     bool has_entry_point;
     bool require_entry_point;
     char* entry_point_name;
@@ -42,6 +45,7 @@ typedef struct SemanticAnalyzer {
     int point_depth;
     int breakable_depth;
     int loop_depth;
+    int catch_depth;
     UsingDirective** using_directives;
     int using_count;
     int using_capacity;
@@ -72,6 +76,10 @@ typedef struct SemanticAnalyzer {
     int tuple_binding_capacity;
 } SemanticAnalyzer;
 
+/* The symbol_table and error_report pointers are borrowed from the analyzer:
+ * they stay valid only until semantic_analyzer_destroy or the next
+ * semantic_analyzer_analyze call, which resets the report to the baseline
+ * collected before analysis. */
 typedef struct SemanticAnalysisResult {
     bool success;
     int error_count;

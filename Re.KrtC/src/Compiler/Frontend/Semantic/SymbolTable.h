@@ -79,10 +79,13 @@ typedef struct SymbolTable {
 } SymbolTable;
 SymbolTable* symbol_table_create(void);
 void symbol_table_destroy(SymbolTable* table);
-void symbol_table_push_scope(SymbolTable* table);
+/** @brief Push a new scope; returns false and records an error when allocation fails. */
+bool symbol_table_push_scope(SymbolTable* table);
 void symbol_table_pop_scope(SymbolTable* table);
 SymbolEntry* symbol_table_declare(SymbolTable* table, const char* name, SymbolType type, int line);
 SymbolEntry* symbol_table_define(SymbolTable* table, const char* name, SymbolType type, int line, void* data);
+/** @brief Remove and free a symbol declared in the current scope (rolls back failed declarations). */
+void KrtSymbolTableRemoveDeclared(SymbolTable* table, SymbolEntry* symbol);
 SymbolEntry* symbol_table_lookup(SymbolTable* table, const char* name);
 SymbolEntry* symbol_table_lookup_current_scope(SymbolTable* table, const char* name);
 /** @brief Look up a member in its declaring scope, ignoring locals and lexical parents. */

@@ -237,7 +237,21 @@ ASTNode* KrtAstClone(KrtArena* arena, const ASTNode* node) {
         KRT_CLONE_NODE(ternary_op.false_value);
         break;
     case AST_CALL:
-        KRT_CLONE_STRING(call.name);
+        if (node->data.call.name) {
+            const char* call_name = node->data.call.name;
+            size_t name_length = strlen(call_name);
+            bool add_prefix = node->data.call.is_global_scope && strncmp(call_name, "global::", 8) != 0;
+            size_t prefix_length = add_prefix ? 8 : 0;
+            char* cloned_name = KrtArenaAlloc(arena, prefix_length + name_length + 1);
+            if (!cloned_name) {
+                return NULL;
+            }
+            if (add_prefix) {
+                memcpy(cloned_name, "global::", 8);
+            }
+            memcpy(cloned_name + prefix_length, call_name, name_length + 1);
+            copy->data.call.name = cloned_name;
+        }
         KRT_CLONE_NODES(call.arguments, call.argument_count);
         KRT_CLONE_STRINGS(call.argument_names, call.argument_count);
         KRT_CLONE_NODE(call.object);
