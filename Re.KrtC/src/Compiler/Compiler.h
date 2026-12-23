@@ -1,5 +1,5 @@
-#ifndef KRT_COMPILER_H
-#define KRT_COMPILER_H
+#ifndef KRT_COMPILER_UMBRELLA_H
+#define KRT_COMPILER_UMBRELLA_H
 
 #include "Frontend/Lexer/Tokenizer.h"
 #include "Frontend/Parser/Parser.h"

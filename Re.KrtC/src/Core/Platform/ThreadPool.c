@@ -72,9 +72,10 @@ ThreadPool* thread_pool_create(int thread_count) {
 
     for (int i = 0; i < thread_count; i++) {
         if (pthread_create(&pool->threads[i], NULL, thread_pool_worker, pool) != 0) {
-
+            pthread_mutex_lock(&pool->queue_mutex);
             pool->shutdown = 1;
             pthread_cond_broadcast(&pool->queue_cond);
+            pthread_mutex_unlock(&pool->queue_mutex);
 
             for (int j = 0; j < i; j++) {
                 pthread_join(pool->threads[j], NULL);

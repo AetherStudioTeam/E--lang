@@ -1,5 +1,5 @@
-#ifndef KRT_COMPILER_H
-#define KRT_COMPILER_H
+#ifndef KRT_COMPILER_DRIVER_H
+#define KRT_COMPILER_DRIVER_H
 
 #include "../../Core/Utils/KrtCommon.h"
 #include <stdio.h>
