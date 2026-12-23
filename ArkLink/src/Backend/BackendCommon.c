@@ -48,6 +48,8 @@ int ark_backend_should_use_dynamic_elf(const ArkBackendInput* input) {
         return 0;
     }
 
+    /* Object output never takes the dynamic ELF backend; ark_backend_elf_link
+     * rejects ARK_OUTPUT_OBJECT with imports as unsupported. */
     switch (input->output_type) {
     case ARK_OUTPUT_SHARED_LIB:
         return 1;
