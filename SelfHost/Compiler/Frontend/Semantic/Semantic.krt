@@ -536,7 +536,8 @@ bool KrtNativeBindCall(KrtAstNode node, KrtNativeBinding binding) {
         else if (KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_saved_registers")) { node.value = 89; }
         else if (KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_saved_register_bytes")) { node.value = 90; }
         else { node.op = 303; node.native_width = 1; node.native_bits = 8; node.native_boolean = true;
-            node.value = KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_target_windows") ? (KrtDriverPlatformTarget == 1 ? 1 : 0) : (1); }
+            if (KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_target_windows")) { node.value = KrtDriverPlatformTarget == 1 ? 1 : 0; }
+            else { node.value = KrtDriverPlatformTarget == 2 ? 0 : 1; } }
         return true;
     }
     if (!explicit_member && (KrtNativeSpanWord(binding.source,name_start,name_length,"__krt_gc_collect") ||

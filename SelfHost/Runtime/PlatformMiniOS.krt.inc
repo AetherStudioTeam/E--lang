@@ -1,3 +1,4 @@
+// clang-format off
 namespace;
 int64 __KrtPlatformThreadId(){return syscall(71,0,0,0,0,0,0);}
 void __KrtPlatformExit(int32 status){syscall(0,status,0,0,0,0,0);}
@@ -30,12 +31,20 @@ int32 __KrtPlatformTryUnmap(int64 address,int64 size){
 
 static int64 __KrtMiniOSArgState;
 static int64 __KrtMiniOSEnvBlock;
+static int64 __KrtMiniOSStackTop;
 int64 __KrtPlatformArguments(){return __KrtMiniOSArgState;}
+bool __KrtPlatformCurrentStackLimits(ref int64 lower,ref int64 upper){
+    if(__KrtMiniOSStackTop<=0){return false;}
+    lower=0;upper=__KrtMiniOSStackTop;return true;
+}
 int64 __KrtPlatformEnvironment(){return __KrtMiniOSEnvBlock;}
 // rdi/rsi/rdx at ELF entry are MiniOS cmdline, env block, and packed-args magic.
 // Capture them before main so both HostArguments and a two-parameter main work.
 void __KrtMiniOSCaptureArguments(int64 cmdline,int64 env,int64 format){
     __KrtMiniOSEnvBlock=env;
+    int64 stack_top=__krt_gc_caller_stack();
+    // The single-threaded GC fallback scans only the current task stack.
+    if(stack_top>__KrtMiniOSStackTop){__KrtMiniOSStackTop=stack_top;}
     if(cmdline==0){return;}
     unsafe(using krt.mem;){
         int64* names=stackalloc int64[512];
@@ -83,3 +92,4 @@ void __KrtMiniOSCaptureArguments(int64 cmdline,int64 env,int64 format){
     }
 }
 int64 __KrtPlatformMapSlab(){return __KrtPlatformMap(65536);}
+// clang-format on
