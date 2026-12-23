@@ -401,6 +401,25 @@ static bool semantic_array_element_source_type(SemanticAnalyzer* analyzer, ASTNo
         }
         return false;
     }
+    if (expr->type == AST_NULL_COALESCING) {
+        ASTNode* left = expr->data.null_coalescing.left;
+        ASTNode* right = expr->data.null_coalescing.right;
+        KrtSourceType element;
+        bool found = false;
+        if (left && left->type != AST_NULL && semantic_array_element_source_type(analyzer, left, &element)) {
+            found = true;
+        } else if (right && right->type != AST_NULL && semantic_array_element_source_type(analyzer, right, &element)) {
+            found = true;
+        }
+        if (!found) {
+            return false;
+        }
+        *out = element;
+        if (!KrtSourceIsPointer(*out)) {
+            out->nullable = expr->resolved_type.nullable;
+        }
+        return true;
+    }
     if (expr->resolved_type.is_array) {
         *out = expr->resolved_type;
         out->is_array = false;
@@ -565,6 +584,12 @@ static bool semantic_check_storage_value(SemanticAnalyzer* analyzer, ASTNode* va
         return semantic_check_storage_value(analyzer, value->data.ternary_op.true_value, target, true) &&
                semantic_check_storage_value(analyzer, value->data.ternary_op.false_value, target, true);
     }
+    if (value->type == AST_NULL_COALESCING) {
+        ASTNode* right = value->data.null_coalescing.right;
+        if (right && right->type != AST_NULL && !semantic_check_storage_value(analyzer, right, target, true)) {
+            return false;
+        }
+    }
     if (value->type == AST_ARRAY_LITERAL) {
         target.is_array_parameter = false;
         target.is_array = false;
@@ -581,12 +606,26 @@ static bool semantic_check_storage_value(SemanticAnalyzer* analyzer, ASTNode* va
     }
     KrtSourceType source;
     if (semantic_array_element_source_type(analyzer, value, &source)) {
+        /* For scalar elements, nullable describes the array container rather
+         * than the element; compare elements without it and enforce narrowing
+         * on the container separately. */
+        bool target_nullable_container = target.nullable && !KrtSourceIsPointer(target);
+        bool source_nullable_container = source.nullable && !KrtSourceIsPointer(source);
         target.is_array_parameter = false;
         target.is_array = false;
         target.is_ref = false;
         source.is_array_parameter = false;
         source.is_array = false;
         source.is_ref = false;
+        if (!KrtSourceIsPointer(target)) {
+            target.nullable = false;
+        }
+        if (!KrtSourceIsPointer(source)) {
+            source.nullable = false;
+        }
+        if (source_nullable_container && !target_nullable_container) {
+            return pointer_error(analyzer, value, "Nullable pointer must be narrowed before use");
+        }
         if (source_type_equal(target, source)) {
             return true;
         }

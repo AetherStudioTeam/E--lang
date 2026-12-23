@@ -2067,6 +2067,18 @@ static bool semantic_expression_impl(SemanticAnalyzer* analyzer, ASTNode* expr) 
             return true;
         }
         expr->resolved_type = left->resolved_type;
+        if (KrtSourceIsPointer(expr->resolved_type) || expr->resolved_type.is_array) {
+            bool right_reference = right->type == AST_NULL || right->resolved_type.token == TOKEN_NULL ||
+                                   right->type == AST_ARRAY_LITERAL || right->type == AST_NEW_ARRAY_EXPRESSION ||
+                                   right->type == AST_TERNARY_OPERATION || right->type == AST_NULL_CONDITIONAL ||
+                                   right->type == AST_NULL_COALESCING || right->resolved_type.is_array ||
+                                   KrtSourceIsPointer(right->resolved_type);
+            if (right_reference) {
+                /* `left ?? right` is only nullable when the fallback can be null. */
+                expr->resolved_type.nullable = right->type == AST_NULL || right->resolved_type.token == TOKEN_NULL ||
+                                               right->resolved_type.nullable;
+            }
+        }
         return pointer_assignable(analyzer, expr, left->resolved_type, right->resolved_type);
     }
 
