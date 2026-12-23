@@ -120,9 +120,11 @@ bool KrtKroSsaLeafSignature(KrtSsaModule ssa,int32 function_index,KrtAstNode dec
     KrtAstNode shape=KrtAstMake(KrtAstKind.Type,declaration.start,0);
     bool ok=KrtNativeSignatureType(shape,declaration,-1,ssa.source.ast,ssa.source.source)&&!shape.native_ref&&shape.native_float==0&&!shape.native_wide&&
         shape.native_type==null&&!shape.native_string&&!shape.native_array&&shape.native_pointer_depth==0&&shape.native_function_pointer==null;
+    int32 count=ssa.source.parameter_counts[function_index];
+    if(declaration.parameter_refs==null||count!=declaration.parameter_count){delete shape;return false;}
     int32 parameter=0;
-    while(ok&&parameter<ssa.source.parameter_counts[function_index]){
-        ok=declaration.parameter_refs!=null&&!declaration.parameter_refs[parameter]&&
+    while(ok&&parameter<count){
+        ok=!declaration.parameter_refs[parameter]&&
             KrtSsaPureScalar(ssa,ssa.starts[function_index]+parameter);parameter++;
     }
     delete shape;return ok;

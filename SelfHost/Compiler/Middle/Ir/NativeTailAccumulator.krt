@@ -24,11 +24,13 @@ bool KrtNativeTailCastPreservesPrecision(int64 cast_width,int32 return_width) {
 int32 KrtNativeTailResultWidth(KrtAstNode function_node,KrtNativeModule module) {
     if (function_node == null || !KrtNativeTailSafe(module,(int32)function_node.value,function_node.syntax_foreign_c)) { return 0; }
     KrtAstNode result = KrtAstMake(KrtAstKind.Type,function_node.start,0);
-    if (!KrtNativeSignatureType(result,function_node,-1,module.ast,module.source) || result.native_float != 0 ||
-        result.native_wide || result.native_boolean || result.native_string || result.native_type != null ||
-        result.native_array || result.native_pointer_depth != 0 || result.native_function_pointer != null) { return 0; }
-    int32 width = KrtNativeValueWidth(result); delete result;
-    return width;
+    if (result == null) { return 0; }
+    try {
+        if (!KrtNativeSignatureType(result,function_node,-1,module.ast,module.source) || result.native_float != 0 ||
+            result.native_wide || result.native_boolean || result.native_string || result.native_type != null ||
+            result.native_array || result.native_pointer_depth != 0 || result.native_function_pointer != null) { return 0; }
+        return KrtNativeValueWidth(result);
+    } finally { delete result; }
 }
 
 int32 KrtNativeAssociativeTailEnd(KrtNativeModule module,int32 function_index,int32 call,int32 last,int32 width,bool[] targets,ref int32 combine) {
