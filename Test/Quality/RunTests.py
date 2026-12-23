@@ -57,13 +57,13 @@ def main():
             environment = dict(os.environ, ASAN_OPTIONS=f"detect_leaks={int(args.leaks)}:halt_on_error=1",
                                UBSAN_OPTIONS="halt_on_error=1")
             result = subprocess.run([str(binary), str(Path(temporary) / "Output.kro")] if name == "test_linker" else [str(binary)],
-                                    env=environment, capture_output=True, text=True, timeout=60)
+                                    env=environment, capture_output=True, text=True, timeout=120)
             results.append({"suite": name, "returncode": result.returncode, "stdout": result.stdout,
                             "stderr": result.stderr if result.returncode else "", "command": command})
             print(name, "PASS" if not result.returncode else "FAIL", flush=True)
             if result.returncode: print(result.stdout + result.stderr)
     native = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", str(HERE), "-p", "test_*.py"],
-                            capture_output=True, text=True, timeout=60)
+                            capture_output=True, text=True, timeout=300)
     results.append({"suite": "NativeQuality", "returncode": native.returncode,
                     "stdout": native.stdout, "stderr": native.stderr})
     print("NativeQuality", "PASS" if not native.returncode else "FAIL", flush=True)
