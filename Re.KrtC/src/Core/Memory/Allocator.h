@@ -1,5 +1,5 @@
-#ifndef KRT_MEMORY_H
-#define KRT_MEMORY_H
+#ifndef KRT_ALLOCATOR_H
+#define KRT_ALLOCATOR_H
 
 #include "../Utils/Logger.h"
 #include "../Utils/Attributes.h"
@@ -7,14 +7,6 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
-
-#ifdef _WIN32
-#include <windows.h>
-typedef CRITICAL_SECTION KrtMutexT;
-#else
-#include <pthread.h>
-typedef pthread_mutex_t KrtMutexT;
-#endif
 
 typedef enum {
     MEM_PROTECT_NONE = 0,
