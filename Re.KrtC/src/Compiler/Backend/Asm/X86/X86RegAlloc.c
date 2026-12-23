@@ -3,12 +3,11 @@
 #include "X86RegAlloc.h"
 #include <string.h>
 
-static const int g_caller_saved_count = 9;
+static const int g_caller_saved_count = 1;
 
 static const int g_callee_saved_count = 5;
 
-const char* g_allocable_regs[X86_NUM_ALLOCABLE_REGS] = {"r10", "r11", "rax", "rcx", "rdx", "rsi", "rdi",
-                                                        "r8",  "r9",  "rbx", "r12", "r13", "r14", "r15"};
+const char* g_allocable_regs[X86_NUM_ALLOCABLE_REGS] = {"r10", "rbx", "r12", "r13", "r14", "r15"};
 
 static int find_max_temp_index(KrtIRFunction* func) {
     int max_temp = 0;
@@ -17,14 +16,14 @@ static int find_max_temp_index(KrtIRFunction* func) {
         KrtIRInst* inst = block->first_inst;
         while (inst) {
             for (int i = 0; i < inst->operand_count; i++) {
-                if (inst->operands[i].type == KRT_IR_VALUE_TEMP || inst->operands[i].type == KRT_IR_VALUE_ARG) {
+                if (inst->operands[i].type == KRT_IR_VALUE_TEMP) {
                     int idx = inst->operands[i].data.index;
                     if (idx > max_temp) {
                         max_temp = idx;
                     }
                 }
             }
-            if (inst->result.type == KRT_IR_VALUE_TEMP || inst->result.type == KRT_IR_VALUE_ARG) {
+            if (inst->result.type == KRT_IR_VALUE_TEMP) {
                 int idx = inst->result.data.index;
                 if (idx > max_temp) {
                     max_temp = idx;
@@ -230,7 +229,7 @@ void liveness_analysis_run(LivenessAnalysis* analysis, KrtIRFunction* func) {
             KrtIRInst* inst = scan_block->first_inst;
             while (inst) {
 
-                if (inst->result.type == KRT_IR_VALUE_TEMP || inst->result.type == KRT_IR_VALUE_ARG) {
+                if (inst->result.type == KRT_IR_VALUE_TEMP) {
                     int temp_idx = inst->result.data.index;
                     if (temp_idx >= 0 && temp_idx < temp_capacity) {
                         def_pos[temp_idx] = global_inst_idx;
@@ -241,7 +240,7 @@ void liveness_analysis_run(LivenessAnalysis* analysis, KrtIRFunction* func) {
                 }
 
                 for (int i = 0; i < inst->operand_count; i++) {
-                    if (inst->operands[i].type == KRT_IR_VALUE_TEMP || inst->operands[i].type == KRT_IR_VALUE_ARG) {
+                    if (inst->operands[i].type == KRT_IR_VALUE_TEMP) {
                         int temp_idx = inst->operands[i].data.index;
                         if (temp_idx >= 0 && temp_idx < temp_capacity) {
                             if (first_use_pos[temp_idx] < 0) {
@@ -403,7 +402,7 @@ void conflict_graph_build(ConflictGraph* graph, LivenessAnalysis* liveness, KrtI
 
             LiveSet* live_after = &liveness->inst_live[inst_idx];
 
-            if (inst->result.type == KRT_IR_VALUE_TEMP || inst->result.type == KRT_IR_VALUE_ARG) {
+            if (inst->result.type == KRT_IR_VALUE_TEMP) {
                 int def_temp = inst->result.data.index;
 
                 conflict_graph_get_or_create_node(graph, def_temp);
@@ -678,14 +677,14 @@ RegAllocResult* x86_allocate_registers(KrtIRFunction* func) {
      * bounds; reject functions beyond them instead of silently dropping
      * interference edges (which produced wrong register assignments). */
     if (liveness->inst_count > X86_MAX_INSTRUCTIONS) {
-        KrtError("X86 register allocator supports at most %d instructions (function has %d)",
-                 X86_MAX_INSTRUCTIONS, liveness->inst_count);
+        KrtError("X86 register allocator supports at most %d instructions (function has %d)", X86_MAX_INSTRUCTIONS,
+                 liveness->inst_count);
         liveness_analysis_destroy(liveness);
         return NULL;
     }
     if (find_max_temp_index(func) > X86_LIVESET_BITS) {
-        KrtError("X86 register allocator supports at most %d temporaries (function needs %d)",
-                 X86_LIVESET_BITS, find_max_temp_index(func));
+        KrtError("X86 register allocator supports at most %d temporaries (function needs %d)", X86_LIVESET_BITS,
+                 find_max_temp_index(func));
         liveness_analysis_destroy(liveness);
         return NULL;
     }
