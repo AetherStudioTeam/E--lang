@@ -3089,6 +3089,9 @@ static KrtIRValue krt_ir_generate_expression(KrtIRBuilder* builder, ASTNode* exp
         return irgen_checked_cast_local(builder, krt_ir_generate_expression(builder, expr->data.as_expr.expression),
                                         expr->declared_type, false, NULL);
     case AST_SIZEOF_EXPRESSION:
+        if (expr->data.sizeof_expr.size_resolved) {
+            return KrtIrImm(builder, expr->data.sizeof_expr.resolved_size);
+        }
         return KrtIrImm(builder, KrtIrSizeFromToken(expr->data.sizeof_expr.type_token));
     case AST_INTERPOLATED_STRING:
         return irgen_expr_interpolated_string(builder, expr);

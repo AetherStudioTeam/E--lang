@@ -506,6 +506,12 @@ ASTNode* KrtAstClone(KrtArena* arena, const ASTNode* node) {
         break;
     case AST_TUPLE_TYPE:
         KRT_CLONE_DATA(tuple_type.element_types, tuple_type.element_count);
+        for (int i = 0; copy->data.tuple_type.element_types && i < node->data.tuple_type.element_count; i++) {
+            if (!clone_source_type(arena, node->data.tuple_type.element_types[i],
+                                   &copy->data.tuple_type.element_types[i], 0)) {
+                return NULL;
+            }
+        }
         break;
     case AST_TUPLE_EXPRESSION:
         KRT_CLONE_NODES(tuple_expr.elements, tuple_expr.element_count);
