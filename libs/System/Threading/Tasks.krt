@@ -33,7 +33,7 @@ public class CompletedTask:Task {
     public void GetResult(){}
     public Task GetAwaiter(){return this;}
     public void Dispose(){}
-    public Task DisposeAsync(){return this;}
+    public Task DisposeAsync(){return new CompletedTask();}
 }
 
 /**
@@ -45,12 +45,14 @@ public class CompletedTask:Task {
  * external-event tasks instead.
  */
 public T Run<T>(Task<T> task) {
+    if (task == null) { throw (int64)-22; }
     while (!task.IsCompleted()) { task.Resume(); }
     return task.GetResult();
 }
 
 /** Spins until completion; for externally gated futures use EventLoop.WaitUntil/Run instead. */
 public void Run(Task task) {
+    if (task == null) { throw (int64)-22; }
     while (!task.IsCompleted()) { task.Resume(); }
     task.GetResult();
 }

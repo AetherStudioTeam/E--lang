@@ -37,7 +37,7 @@ public static class AsyncSocket {
     public static bool Expired(int64 deadline){return deadline>=0&&MonotonicMilliseconds()>=deadline;}
     /** Poll all retained socket interests. The registry gate is released before waiting. */
     public static int32 WaitReady(int32 timeout){
-        if(timeout<0){throw (int32)-22;}
+        if(timeout<0){throw (int64)-22;}
         SocketPollDescriptor[] descriptors=null;int32 count=0;
         lock(gate){SocketWaitNode node=head;while(node!=null){count++;node=node.next;}
             descriptors=new SocketPollDescriptor[count];node=head;int32 index=0;

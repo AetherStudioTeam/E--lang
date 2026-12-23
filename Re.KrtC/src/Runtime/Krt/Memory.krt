@@ -18,11 +18,21 @@ public static class Memory
         Sys.syscall(SYS_munmap, (int64)ptr, size, 0, 0, 0, 0);
     }
 
-    // 复制内存块
+    // 复制内存块（支持重叠区间）
     public static void Copy(void* dest, void* src, int32 length)
     {
         char[] d = (char[])dest;
         char[] s = (char[])src;
+        if ((int64)dest > (int64)src && (int64)dest < (int64)src + (int64)length)
+        {
+            int32 i = length - 1;
+            while (i >= 0)
+            {
+                d[i] = s[i];
+                i = i - 1;
+            }
+            return;
+        }
         int32 i = 0;
         while (i < length)
         {
