@@ -72,6 +72,106 @@ static bool parser_reserve_string_array(Parser* parser, char*** items, int* capa
     return true;
 }
 
+static bool parser_is_delegate_type_token(KrtTokenType type) {
+    return parser_is_type_keyword(type) || type == TOKEN_IDENTIFIER || type == TOKEN_FN;
+}
+
+static KrtTokenType parser_compound_base_operator(KrtTokenType op) {
+    switch (op) {
+    case TOKEN_PLUS_ASSIGN:
+        return TOKEN_PLUS;
+    case TOKEN_MINUS_ASSIGN:
+        return TOKEN_MINUS;
+    case TOKEN_MUL_ASSIGN:
+        return TOKEN_MULTIPLY;
+    case TOKEN_DIV_ASSIGN:
+        return TOKEN_DIVIDE;
+    case TOKEN_MOD_ASSIGN:
+        return TOKEN_MODULO;
+    case TOKEN_AND_ASSIGN:
+        return TOKEN_BITWISE_AND;
+    case TOKEN_OR_ASSIGN:
+        return TOKEN_BITWISE_OR;
+    case TOKEN_XOR_ASSIGN:
+        return TOKEN_BITWISE_XOR;
+    case TOKEN_LSHIFT_ASSIGN:
+        return TOKEN_LSHIFT;
+    case TOKEN_RSHIFT_ASSIGN:
+        return TOKEN_RSHIFT;
+    default:
+        return TOKEN_UNKNOWN;
+    }
+}
+
+static KrtTokenType parser_peek_after(Parser* parser, int offset) {
+    if (offset == 0) {
+        return parser->current_token.type;
+    }
+    Token token = lexer_peek_nth_token(parser->lexer, offset);
+    KrtTokenType type = token.type;
+    token_free(&token);
+    return type;
+}
+
+static bool parser_fixed_declaration_ahead(Parser* parser) {
+    int pos = 0;
+    KrtTokenType first = parser_peek_after(parser, 0);
+    if (first == TOKEN_IDENTIFIER && parser->current_token.value && strcmp(parser->current_token.value, "ref") == 0) {
+        pos = 1;
+        first = parser_peek_after(parser, 1);
+    }
+    if (first == TOKEN_FN || first == TOKEN_EOF) {
+        return false;
+    }
+    if (parser_is_type_keyword(first)) {
+        pos++;
+    } else if (first == TOKEN_IDENTIFIER) {
+        pos++;
+        for (;;) {
+            KrtTokenType next = parser_peek_after(parser, pos);
+            if (next == TOKEN_DOT) {
+                pos++;
+                KrtTokenType member = parser_peek_after(parser, pos);
+                if (member != TOKEN_IDENTIFIER && member != TOKEN_OBJECT) {
+                    return false;
+                }
+                pos++;
+            } else if (next == TOKEN_LESS) {
+                int depth = 0;
+                do {
+                    KrtTokenType angle = parser_peek_after(parser, pos);
+                    if (angle == TOKEN_LESS) {
+                        depth++;
+                    } else if (angle == TOKEN_GREATER) {
+                        depth--;
+                    } else if (angle == TOKEN_RSHIFT) {
+                        depth -= 2;
+                    } else if (angle == TOKEN_EOF || angle == TOKEN_SEMICOLON || angle == TOKEN_LEFT_BRACE) {
+                        return false;
+                    }
+                    pos++;
+                } while (depth > 0);
+                if (depth != 0) {
+                    return false;
+                }
+            } else {
+                break;
+            }
+        }
+    } else {
+        return false;
+    }
+    while (parser_peek_after(parser, pos) == TOKEN_MULTIPLY || parser_peek_after(parser, pos) == TOKEN_POWER ||
+           parser_peek_after(parser, pos) == TOKEN_QUESTION) {
+        pos++;
+    }
+    KrtTokenType name = parser_peek_after(parser, pos);
+    if (name != TOKEN_IDENTIFIER && name != TOKEN_OBJECT) {
+        return false;
+    }
+    return parser_peek_after(parser, pos + 1) == TOKEN_ASSIGN;
+}
+
 static ASTNode* parser_parse_function_declaration(Parser* parser) {
     int line = parser->current_token.line;
     int col = parser->current_token.column;
@@ -183,9 +283,6 @@ static ASTNode* parser_parse_function_declaration(Parser* parser) {
     }
 
     ASTNode* node = KrtParserCreateNode(parser, AST_FUNCTION_DECLARATION, line, col);
-    if (!node) {
-        return NULL;
-    }
 
     node->data.function_decl.name = func_name;
     node->data.function_decl.parameters = param_names;
@@ -199,9 +296,6 @@ static ASTNode* parser_parse_function_declaration(Parser* parser) {
     node->data.function_decl.return_type = return_type;
     node->data.function_decl.is_async = 0;
     node->function_type = KrtParserAlloc(parser, sizeof(*node->function_type));
-    if (!node->function_type) {
-        return KrtParserFail(parser, line, col, "out of memory while building a function signature");
-    }
     *node->function_type = (KrtFunctionType){return_source, source_params, param_count};
 
     return node;
@@ -310,10 +404,6 @@ static ASTNode* parser_parse_variable_declaration(Parser* parser) {
         return NULL;
     }
 
-    if (!name) {
-        return NULL;
-    }
-
     ASTNode* array_size = NULL;
     bool is_array = false;
 
@@ -367,15 +457,6 @@ static ASTNode* parser_parse_variable_declaration(Parser* parser) {
     parser_advance(parser);
 
     ASTNode* node = KrtParserCreateNode(parser, AST_VARIABLE_DECLARATION, line, col);
-    if (!node) {
-        if (value) {
-            ast_destroy_node(value);
-        }
-        if (array_size) {
-            ast_destroy_node(array_size);
-        }
-        return NULL;
-    }
 
     node->data.variable_decl.name = name;
     node->data.variable_decl.value = value;
@@ -428,10 +509,6 @@ static ASTNode* parser_parse_variable_declaration_with_type(Parser* parser) {
         return NULL;
     }
 
-    if (!name) {
-        return NULL;
-    }
-
     ASTNode* array_size = NULL;
 
     if (parser->current_token.type == TOKEN_LEFT_BRACKET) {
@@ -481,15 +558,6 @@ static ASTNode* parser_parse_variable_declaration_with_type(Parser* parser) {
     parser_advance(parser);
 
     ASTNode* node = KrtParserCreateNode(parser, AST_VARIABLE_DECLARATION, line, col);
-    if (!node) {
-        if (value) {
-            ast_destroy_node(value);
-        }
-        if (array_size) {
-            ast_destroy_node(array_size);
-        }
-        return NULL;
-    }
 
     node->data.variable_decl.name = name;
     node->data.variable_decl.value = value;
@@ -577,11 +645,6 @@ static ASTNode* parser_parse_assignment_from_left(Parser* parser, ASTNode* left)
     if (left->type == AST_ARRAY_ACCESS) {
         ASTNode* node = (operator == TOKEN_ASSIGN) ? KRT_PARSER_CREATE_NODE(AST_ARRAY_ASSIGNMENT, line, col)
                                                    : KRT_PARSER_CREATE_NODE(AST_ARRAY_COMPOUND_ASSIGNMENT, line, col);
-        if (!node) {
-            ast_destroy_node(left);
-            ast_destroy_node(value);
-            return NULL;
-        }
 
         if (operator == TOKEN_ASSIGN) {
             node->data.array_assignment.array = left->data.array_access.array;
@@ -597,11 +660,6 @@ static ASTNode* parser_parse_assignment_from_left(Parser* parser, ASTNode* left)
     } else if (left->type == AST_IDENTIFIER) {
         ASTNode* node = (operator == TOKEN_ASSIGN) ? KrtParserCreateNode(parser, AST_ASSIGNMENT, line, col)
                                                    : KrtParserCreateNode(parser, AST_COMPOUND_ASSIGNMENT, line, col);
-        if (!node) {
-            ast_destroy_node(left);
-            ast_destroy_node(value);
-            return NULL;
-        }
 
         if (operator == TOKEN_ASSIGN) {
             node->data.assignment.name = KrtParserStrdup(parser, left->data.identifier_name);
@@ -630,14 +688,27 @@ static ASTNode* parser_parse_assignment_from_left(Parser* parser, ASTNode* left)
     } else if (left->type == AST_MEMBER_ACCESS) {
         if (operator == TOKEN_ASSIGN) {
             ASTNode* node = KrtParserCreateNode(parser, AST_BINARY_OPERATION, line, col);
-            if (!node) {
-                ast_destroy_node(left);
-                ast_destroy_node(value);
-                return NULL;
-            }
             node->data.binary_op.left = left;
             node->data.binary_op.operator = operator;
             node->data.binary_op.right = value;
+            return node;
+        }
+        KrtTokenType base_op = parser_compound_base_operator(operator);
+        if (base_op != TOKEN_UNKNOWN) {
+            ASTNode* node = KrtParserCreateNode(parser, AST_BINARY_OPERATION, line, col);
+            ASTNode* current = KrtAstClone(parser->arena, left);
+            if (!current) {
+                ast_destroy_node(left);
+                ast_destroy_node(value);
+                return KrtParserFail(parser, line, col, "out of memory while lowering member compound assignment");
+            }
+            ASTNode* combine = KrtParserCreateNode(parser, AST_BINARY_OPERATION, line, col);
+            combine->data.binary_op.left = current;
+            combine->data.binary_op.operator = base_op;
+            combine->data.binary_op.right = value;
+            node->data.binary_op.left = left;
+            node->data.binary_op.operator = TOKEN_ASSIGN;
+            node->data.binary_op.right = combine;
             return node;
         }
     }
@@ -665,12 +736,6 @@ ASTNode* parser_parse_return_statement(Parser* parser) {
     }
 
     ASTNode* node = KrtParserCreateNode(parser, AST_RETURN_STATEMENT, line, col);
-    if (!node) {
-        if (value) {
-            ast_destroy_node(value);
-        }
-        return NULL;
-    }
     node->data.return_stmt.value = value;
     return node;
 }
@@ -722,9 +787,6 @@ ASTNode* parser_parse_print_statement(Parser* parser) {
     parser_advance(parser);
 
     ASTNode* node = KrtParserCreateNode(parser, AST_PRINT_STATEMENT, line, col);
-    if (!node) {
-        return NULL;
-    }
     node->data.print_stmt.values = values;
     node->data.print_stmt.value_count = count;
     node->data.print_stmt.has_newline = has_newline;
@@ -746,9 +808,6 @@ static ASTNode* parser_parse_block_or_statement(Parser* parser) {
     statements[0] = stmt;
 
     ASTNode* node = KrtParserCreateNode(parser, AST_BLOCK, line, col);
-    if (!node) {
-        return NULL;
-    }
     node->data.block.statements = statements;
     node->data.block.statement_count = 1;
     return node;
@@ -797,14 +856,6 @@ ASTNode* parser_parse_if_statement(Parser* parser) {
     }
 
     ASTNode* node = KrtParserCreateNode(parser, AST_IF_STATEMENT, line, col);
-    if (!node) {
-        ast_destroy_node(condition);
-        ast_destroy_node(then_branch);
-        if (else_branch) {
-            ast_destroy_node(else_branch);
-        }
-        return NULL;
-    }
     node->data.if_stmt.condition = condition;
     node->data.if_stmt.then_branch = then_branch;
     node->data.if_stmt.else_branch = else_branch;
@@ -870,7 +921,8 @@ ASTNode* parser_parse_switch_statement(Parser* parser) {
                    parser->current_token.type != TOKEN_RIGHT_BRACE && parser->current_token.type != TOKEN_EOF) {
                 ASTNode* st = parser_parse_statement(parser);
                 if (!st) {
-                    if (parser->current_token.type != TOKEN_EOF && parser->current_token.type != TOKEN_RIGHT_BRACE) {
+                    if (parser->current_token.type != TOKEN_EOF && parser->current_token.type != TOKEN_RIGHT_BRACE &&
+                        parser->current_token.type != TOKEN_CASE && parser->current_token.type != TOKEN_DEFAULT) {
                         parser_advance(parser);
                     }
                     continue;
@@ -882,10 +934,6 @@ ASTNode* parser_parse_switch_statement(Parser* parser) {
                 stmts[sc++] = st;
             }
             ASTNode* clause = KrtParserCreateNode(parser, AST_CASE_CLAUSE, cline, ccol);
-            if (!clause) {
-                ast_destroy_node(value);
-                goto cleanup;
-            }
             clause->data.case_clause.value = value;
             clause->data.case_clause.statements = stmts;
             clause->data.case_clause.statement_count = sc;
@@ -908,7 +956,8 @@ ASTNode* parser_parse_switch_statement(Parser* parser) {
                    parser->current_token.type != TOKEN_RIGHT_BRACE && parser->current_token.type != TOKEN_EOF) {
                 ASTNode* st = parser_parse_statement(parser);
                 if (!st) {
-                    if (parser->current_token.type != TOKEN_EOF && parser->current_token.type != TOKEN_RIGHT_BRACE) {
+                    if (parser->current_token.type != TOKEN_EOF && parser->current_token.type != TOKEN_RIGHT_BRACE &&
+                        parser->current_token.type != TOKEN_CASE && parser->current_token.type != TOKEN_DEFAULT) {
                         parser_advance(parser);
                     }
                     continue;
@@ -919,9 +968,6 @@ ASTNode* parser_parse_switch_statement(Parser* parser) {
                 stmts[sc++] = st;
             }
             ASTNode* blk = KrtParserCreateNode(parser, AST_BLOCK, line, col);
-            if (!blk) {
-                goto cleanup;
-            }
             blk->data.block.statements = stmts;
             blk->data.block.statement_count = sc;
             default_case = blk;
@@ -938,9 +984,6 @@ ASTNode* parser_parse_switch_statement(Parser* parser) {
     parser_advance(parser);
 
     ASTNode* node = KrtParserCreateNode(parser, AST_SWITCH_STATEMENT, line, col);
-    if (!node) {
-        goto cleanup;
-    }
     node->data.switch_stmt.expression = expr;
     node->data.switch_stmt.cases = cases;
     node->data.switch_stmt.case_count = case_count;
@@ -997,11 +1040,6 @@ ASTNode* parser_parse_do_statement(Parser* parser) {
     }
 
     ASTNode* node = KrtParserCreateNode(parser, AST_DO_WHILE_STATEMENT, line, col);
-    if (!node) {
-        ast_destroy_node(condition);
-        ast_destroy_node(body);
-        return NULL;
-    }
     node->data.do_while_stmt.body = body;
     node->data.do_while_stmt.condition = condition;
     return node;
@@ -1035,11 +1073,6 @@ ASTNode* parser_parse_while_statement(Parser* parser) {
     }
 
     ASTNode* node = KrtParserCreateNode(parser, AST_WHILE_STATEMENT, line, col);
-    if (!node) {
-        ast_destroy_node(condition);
-        ast_destroy_node(body);
-        return NULL;
-    }
     node->data.while_stmt.condition = condition;
     node->data.while_stmt.body = body;
     return node;
@@ -1152,19 +1185,6 @@ ASTNode* parser_parse_for_statement(Parser* parser) {
     }
 
     ASTNode* node = KrtParserCreateNode(parser, AST_FOR_STATEMENT, line, col);
-    if (!node) {
-        if (init) {
-            ast_destroy_node(init);
-        }
-        if (condition) {
-            ast_destroy_node(condition);
-        }
-        if (increment) {
-            ast_destroy_node(increment);
-        }
-        ast_destroy_node(body);
-        return NULL;
-    }
     node->data.for_stmt.init = init;
     node->data.for_stmt.condition = condition;
     node->data.for_stmt.increment = increment;
@@ -1217,9 +1237,6 @@ ASTNode* parser_parse_foreach_statement(Parser* parser) {
     }
 
     ASTNode* node = KrtParserCreateNode(parser, AST_FOREACH_STATEMENT, line, col);
-    if (!node) {
-        return NULL;
-    }
     node->data.foreach_stmt.var_name = var_name;
     node->data.foreach_stmt.iterable = iterable;
     node->data.foreach_stmt.body = body;
@@ -1283,9 +1300,6 @@ ASTNode* parser_parse_block(Parser* parser) {
     parser_advance(parser);
 
     ASTNode* node = KrtParserCreateNode(parser, AST_BLOCK, line, col);
-    if (!node) {
-        return NULL;
-    }
     node->data.block.statements = statements;
     node->data.block.statement_count = count;
     return node;
@@ -1669,10 +1683,6 @@ ASTNode* parser_parse_statement(Parser* parser) {
         }
 
         ASTNode* node = KrtParserCreateNode(parser, AST_POINT_BLOCK, line, col);
-        if (!node) {
-            ast_destroy_node(body);
-            return NULL;
-        }
         node->data.point_block.body = body;
         return node;
     }
@@ -1735,9 +1745,6 @@ ASTNode* parser_parse_statement(Parser* parser) {
         parser_advance(parser);
 
         ASTNode* node = KrtParserCreateNode(parser, AST_BREAK_STATEMENT, line, col);
-        if (!node) {
-            return NULL;
-        }
         return node;
     }
 
@@ -1751,9 +1758,6 @@ ASTNode* parser_parse_statement(Parser* parser) {
         parser_advance(parser);
 
         ASTNode* node = KrtParserCreateNode(parser, AST_CONTINUE_STATEMENT, line, col);
-        if (!node) {
-            return NULL;
-        }
         return node;
     }
 
@@ -1776,6 +1780,17 @@ ASTNode* parser_parse_statement(Parser* parser) {
 
     case TOKEN_THROW:
         return parser_parse_throw_statement(parser);
+
+    case TOKEN_ASYNC:
+    case TOKEN_TEMPLATE:
+    case TOKEN_YIELD:
+    case TOKEN_LOCK:
+    case TOKEN_MATCH:
+    case TOKEN_WITH:
+    case TOKEN_WHEN:
+        parser_report_error(parser, token.line, token.column, "'%s' is not supported by this compiler",
+                            token.value ? token.value : "keyword");
+        return NULL;
 
     case TOKEN_CLASS:
     case TOKEN_STRUCT:
@@ -1802,6 +1817,24 @@ ASTNode* parser_parse_statement(Parser* parser) {
                                  "expected '(' after 'fixed'");
         }
         parser_advance(parser);
+        KrtSourceType declared = {0};
+        char* variable_name = NULL;
+        if (parser_fixed_declaration_ahead(parser)) {
+            if (!KrtParseSourceType(parser, &declared)) {
+                return NULL;
+            }
+            if (parser->current_token.type != TOKEN_IDENTIFIER && parser->current_token.type != TOKEN_OBJECT) {
+                return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                     "expected fixed variable name");
+            }
+            variable_name = KrtParserStrdup(parser, parser->current_token.value);
+            parser_advance(parser);
+            if (parser->current_token.type != TOKEN_ASSIGN) {
+                return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                     "expected '=' after fixed variable name");
+            }
+            parser_advance(parser);
+        }
         ASTNode* value = parser_parse_expression(parser);
         if (!value) {
             return NULL;
@@ -1818,13 +1851,12 @@ ASTNode* parser_parse_statement(Parser* parser) {
             return NULL;
         }
         ASTNode* node = KrtParserCreateNode(parser, AST_FIXED_STATEMENT, line, col);
-        if (!node) {
-            ast_destroy_node(value);
-            ast_destroy_node(body);
-            return NULL;
-        }
+        node->data.fixed_statement.variable_name = variable_name;
         node->data.fixed_statement.expression = value;
         node->data.fixed_statement.body = body;
+        if (variable_name) {
+            node->declared_type = declared;
+        }
         return node;
     }
     case TOKEN_USING: {
@@ -1872,12 +1904,10 @@ ASTNode* parser_parse_statement(Parser* parser) {
             }
 
             ASTNode* node = KrtParserCreateNode(parser, AST_USING_DIRECTIVE, line, col);
-            if (node) {
-                node->data.using_directive.alias = alias;
-                node->data.using_directive.namespace_path = path_parts;
-                node->data.using_directive.path_length = path_count;
-                node->data.using_directive.is_alias = 0;
-            }
+            node->data.using_directive.alias = alias;
+            node->data.using_directive.namespace_path = path_parts;
+            node->data.using_directive.path_length = path_count;
+            node->data.using_directive.is_alias = 0;
             return node;
         } else {
             parser_report_error(parser, parser->current_token.line, parser->current_token.column,
@@ -1948,7 +1978,7 @@ ASTNode* parser_parse_statement(Parser* parser) {
         int col = parser->current_token.column;
         parser_advance(parser);
         KrtTokenType return_type = parser->current_token.type;
-        if (return_type == TOKEN_UNKNOWN) {
+        if (!parser_is_delegate_type_token(return_type)) {
             return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
                                  "expected return type after 'delegate'");
         }
@@ -1969,8 +1999,12 @@ ASTNode* parser_parse_statement(Parser* parser) {
         int count = 0;
         char** params = (char**)KrtParserAlloc(parser, (size_t)capacity * sizeof(char*));
         KrtTokenType* param_types = (KrtTokenType*)KrtParserAlloc(parser, (size_t)capacity * sizeof(KrtTokenType));
-        while (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+        while (parser->current_token.type != TOKEN_RIGHT_PAREN && parser->current_token.type != TOKEN_EOF) {
             KrtTokenType param_type = parser->current_token.type;
+            if (!parser_is_delegate_type_token(param_type)) {
+                return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                     "expected parameter type in delegate");
+            }
             parser_advance(parser);
             char* param_name = NULL;
             if (parser->current_token.type == TOKEN_IDENTIFIER) {

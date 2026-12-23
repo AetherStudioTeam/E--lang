@@ -144,104 +144,113 @@ cleanup_error:
     return NULL;
 }
 
+static bool parser_interpolated_reserve(Parser* parser, ASTNode* node, int* capacity, int needed_parts,
+                                        int needed_exprs) {
+    if (needed_parts <= *capacity && needed_exprs <= *capacity) {
+        return true;
+    }
+    int new_capacity = *capacity > 0 ? *capacity : 8;
+    while (new_capacity < needed_parts || new_capacity < needed_exprs) {
+        if (new_capacity > INT_MAX / 2) {
+            new_capacity = needed_parts > needed_exprs ? needed_parts : needed_exprs;
+            break;
+        }
+        new_capacity *= 2;
+    }
+    char** new_parts = (char**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)new_capacity * sizeof(char*));
+    ASTNode** new_exprs = (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)new_capacity * sizeof(ASTNode*));
+    if (!new_parts || !new_exprs) {
+        return false;
+    }
+    memcpy(new_parts, node->data.interpolated_string.string_parts,
+           (size_t)node->data.interpolated_string.part_count * sizeof(char*));
+    memcpy(new_exprs, node->data.interpolated_string.expressions,
+           (size_t)node->data.interpolated_string.expression_count * sizeof(ASTNode*));
+    node->data.interpolated_string.string_parts = new_parts;
+    node->data.interpolated_string.expressions = new_exprs;
+    *capacity = new_capacity;
+    return true;
+}
+
+static bool parser_interpolated_add_part(Parser* parser, ASTNode* node, int* capacity, const char* start,
+                                         size_t length) {
+    int part_count = node->data.interpolated_string.part_count;
+    if (!parser_interpolated_reserve(parser, node, capacity, part_count + 1,
+                                     node->data.interpolated_string.expression_count)) {
+        return false;
+    }
+    char* part = (char*)KRT_PARSER_ALLOC_FROM_ARENA(parser, length + 1);
+    if (!part) {
+        return false;
+    }
+    memcpy(part, start, length);
+    part[length] = '\0';
+    node->data.interpolated_string.string_parts[part_count] = part;
+    node->data.interpolated_string.part_count = part_count + 1;
+    return true;
+}
+
 /* Parses the text of a $"..." literal into literal parts plus hole
  * expressions.  The lexer has already decoded escapes, so a '}' inside a hole
  * would end it; that matches the simple form of the feature. */
 static ASTNode* parser_parse_interpolated_string(Parser* parser, int line, int col, const char* text) {
     ASTNode* node = KrtParserCreateNode(parser, AST_INTERPOLATED_STRING, line, col);
-    if (!node) {
-        return NULL;
-    }
     int capacity = 8;
     node->data.interpolated_string.string_parts =
         (char**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)capacity * sizeof(char*));
     node->data.interpolated_string.expressions =
         (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)capacity * sizeof(ASTNode*));
-    if (!node->data.interpolated_string.string_parts || !node->data.interpolated_string.expressions) {
-        return NULL;
-    }
-
-    char part[2048];
-    int part_len = 0;
-    int count = 0;
     const char* cursor = text;
+    const char* part_start = text;
 
     while (*cursor) {
-        if (*cursor == '{') {
-            const char* close = strchr(cursor + 1, '}');
-            if (!close) {
-                KrtParserFail(parser, line, col, "unterminated interpolation in string");
-                return NULL;
-            }
-            part[part_len] = '\0';
-            if (count >= capacity) {
-                int new_capacity = capacity * 2;
-                char** new_parts = (char**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)new_capacity * sizeof(char*));
-                ASTNode** new_exprs =
-                    (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)new_capacity * sizeof(ASTNode*));
-                if (!new_parts || !new_exprs) {
-                    return NULL;
-                }
-                memcpy(new_parts, node->data.interpolated_string.string_parts, (size_t)count * sizeof(char*));
-                memcpy(new_exprs, node->data.interpolated_string.expressions, (size_t)count * sizeof(ASTNode*));
-                node->data.interpolated_string.string_parts = new_parts;
-                node->data.interpolated_string.expressions = new_exprs;
-                capacity = new_capacity;
-            }
-            node->data.interpolated_string.string_parts[count] = KRT_PARSER_STRDUP(part);
-
-            size_t hole_len = (size_t)(close - cursor - 1);
-            char* hole = (char*)KRT_PARSER_ALLOC_FROM_ARENA(parser, hole_len + 1);
-            if (!hole) {
-                return NULL;
-            }
-            memcpy(hole, cursor + 1, hole_len);
-            hole[hole_len] = '\0';
-
-            Lexer* sub_lexer = lexer_create(hole);
-            Parser* sub_parser = sub_lexer ? parser_create(sub_lexer) : NULL;
-            ASTNode* hole_expr = sub_parser ? parser_parse_expression(sub_parser) : NULL;
-            /* The sub-parser owns its arena, so move the tree into the main
-             * parser's arena before tearing it down. */
-            ASTNode* owned = hole_expr ? KrtAstClone(parser->arena, hole_expr) : NULL;
-            if (sub_parser) {
-                parser_destroy(sub_parser);
-            }
-            if (sub_lexer) {
-                lexer_destroy(sub_lexer);
-            }
-            if (!owned) {
-                KrtParserFail(parser, line, col, "invalid interpolation expression");
-                return NULL;
-            }
-            node->data.interpolated_string.expressions[count] = owned;
-            count++;
-            part_len = 0;
-            cursor = close + 1;
+        if (*cursor != '{') {
+            cursor++;
             continue;
         }
-        if (part_len < (int)sizeof(part) - 1) {
-            part[part_len++] = *cursor;
-        }
-        cursor++;
-    }
-
-    part[part_len] = '\0';
-    if (count >= capacity) {
-        int new_capacity = capacity * 2;
-        char** new_parts = (char**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)new_capacity * sizeof(char*));
-        ASTNode** new_exprs = (ASTNode**)KRT_PARSER_ALLOC_FROM_ARENA(parser, (size_t)new_capacity * sizeof(ASTNode*));
-        if (!new_parts || !new_exprs) {
+        const char* close = strchr(cursor + 1, '}');
+        if (!close) {
+            KrtParserFail(parser, line, col, "unterminated interpolation in string");
             return NULL;
         }
-        memcpy(new_parts, node->data.interpolated_string.string_parts, (size_t)count * sizeof(char*));
-        memcpy(new_exprs, node->data.interpolated_string.expressions, (size_t)count * sizeof(ASTNode*));
-        node->data.interpolated_string.string_parts = new_parts;
-        node->data.interpolated_string.expressions = new_exprs;
+        if (!parser_interpolated_add_part(parser, node, &capacity, part_start, (size_t)(cursor - part_start))) {
+            return NULL;
+        }
+        size_t hole_len = (size_t)(close - cursor - 1);
+        char* hole = (char*)KRT_PARSER_ALLOC_FROM_ARENA(parser, hole_len + 1);
+        memcpy(hole, cursor + 1, hole_len);
+        hole[hole_len] = '\0';
+
+        Lexer* sub_lexer = lexer_create(hole);
+        Parser* sub_parser = sub_lexer ? parser_create(sub_lexer) : NULL;
+        ASTNode* hole_expr = sub_parser ? parser_parse_expression(sub_parser) : NULL;
+        bool valid =
+            sub_parser && hole_expr && sub_parser->error_count == 0 && sub_parser->current_token.type == TOKEN_EOF;
+        /* The sub-parser owns its arena, so move the tree into the main
+         * parser's arena before tearing it down. */
+        ASTNode* owned = valid ? KrtAstClone(parser->arena, hole_expr) : NULL;
+        if (sub_parser) {
+            parser_destroy(sub_parser);
+        }
+        if (sub_lexer) {
+            lexer_destroy(sub_lexer);
+        }
+        if (!valid || !owned) {
+            KrtParserFail(parser, line, col, "invalid interpolation expression");
+            return NULL;
+        }
+        if (!parser_interpolated_reserve(parser, node, &capacity, node->data.interpolated_string.part_count,
+                                         node->data.interpolated_string.expression_count + 1)) {
+            return NULL;
+        }
+        node->data.interpolated_string.expressions[node->data.interpolated_string.expression_count++] = owned;
+        cursor = close + 1;
+        part_start = cursor;
     }
-    node->data.interpolated_string.string_parts[count] = KRT_PARSER_STRDUP(part);
-    node->data.interpolated_string.part_count = count + 1;
-    node->data.interpolated_string.expression_count = count;
+
+    if (!parser_interpolated_add_part(parser, node, &capacity, part_start, (size_t)(cursor - part_start))) {
+        return NULL;
+    }
     return node;
 }
 
@@ -472,9 +481,12 @@ ASTNode* parser_parse_primary(Parser* parser) {
                     return NULL;
                 }
             } else if (parser->current_token.type == TOKEN_IDENTIFIER) {
-                /* `a` is a bare name; `A a` is a typed parameter. */
+                /* `a` is a bare name; `A a` is a typed parameter, and a leading
+                 * `ref` modifier belongs to the type rather than the name. */
+                bool ref_prefix = parser->current_token.value && strcmp(parser->current_token.value, "ref") == 0;
                 Token peek = lexer_peek_token(parser->lexer);
-                bool typed = peek.type == TOKEN_IDENTIFIER || peek.type == TOKEN_MULTIPLY || peek.type == TOKEN_POWER;
+                bool typed = peek.type == TOKEN_IDENTIFIER || peek.type == TOKEN_MULTIPLY || peek.type == TOKEN_POWER ||
+                             (ref_prefix && (parser_is_type_keyword(peek.type) || peek.type == TOKEN_FN));
                 token_free(&peek);
                 if (typed && !KrtParseSourceType(parser, &ptype)) {
                     return NULL;
@@ -510,6 +522,9 @@ ASTNode* parser_parse_primary(Parser* parser) {
             parser_advance(parser);
             if (parser->current_token.type == TOKEN_COMMA) {
                 parser_advance(parser);
+            } else if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+                return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                     "expected ',' or ')' after lambda parameter");
             }
         }
         if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
@@ -608,7 +623,7 @@ ASTNode* parser_parse_primary(Parser* parser) {
         bool is_array_cast = false;
         bool is_pointer_cast = false;
 
-        if ((next.type >= TOKEN_INT2 && next.type <= TOKEN_VOID) || next.type == TOKEN_TYPE_STRING) {
+        if (parser_is_type_keyword(next.type)) {
             Token third = lexer_peek_nth_token(parser->lexer, 2);
             if (third.type == TOKEN_RIGHT_PAREN) {
                 is_cast = true;

@@ -3,8 +3,6 @@
 
 #include "Parser.h"
 
-ASTNode* parser_parse_variable_declaration(Parser* parser);
-ASTNode* parser_parse_assignment(Parser* parser);
 ASTNode* parser_parse_print_statement(Parser* parser);
 ASTNode* parser_parse_return_statement(Parser* parser);
 ASTNode* parser_parse_if_statement(Parser* parser);

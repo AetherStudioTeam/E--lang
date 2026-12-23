@@ -65,7 +65,12 @@ static void* clone_ast_data(KrtArena* arena, const void* data, size_t size) {
         }                                                                                                              \
     } while (0)
 
-static bool clone_source_type(KrtArena* arena, KrtSourceType type, KrtSourceType* copy) {
+#define KRT_MAX_SOURCE_TYPE_CLONE_DEPTH 64
+
+static bool clone_source_type(KrtArena* arena, KrtSourceType type, KrtSourceType* copy, int depth) {
+    if (depth > KRT_MAX_SOURCE_TYPE_CLONE_DEPTH) {
+        return false;
+    }
     *copy = type;
     if (type.type_name) {
         copy->type_name = clone_ast_data(arena, type.type_name, strlen(type.type_name) + 1);
@@ -77,7 +82,8 @@ static bool clone_source_type(KrtArena* arena, KrtSourceType type, KrtSourceType
         return true;
     }
     KrtFunctionType* function = clone_ast_data(arena, type.function, sizeof(*function));
-    if (!function || function->parameter_count < 0 || !clone_source_type(arena, function->result, &function->result)) {
+    if (!function || function->parameter_count < 0 ||
+        !clone_source_type(arena, function->result, &function->result, depth + 1)) {
         return false;
     }
     function->parameters =
@@ -86,7 +92,7 @@ static bool clone_source_type(KrtArena* arena, KrtSourceType type, KrtSourceType
         return false;
     }
     for (int i = 0; i < function->parameter_count; i++) {
-        if (!clone_source_type(arena, function->parameters[i], &function->parameters[i])) {
+        if (!clone_source_type(arena, function->parameters[i], &function->parameters[i], depth + 1)) {
             return false;
         }
     }
@@ -96,7 +102,7 @@ static bool clone_source_type(KrtArena* arena, KrtSourceType type, KrtSourceType
 
 KrtSourceType KrtSourceTypeClone(KrtArena* arena, KrtSourceType type) {
     KrtSourceType copy;
-    if (!clone_source_type(arena, type, &copy)) {
+    if (!clone_source_type(arena, type, &copy, 0)) {
         KRT_COMPILE_ERROR("Out of memory while cloning source type");
     }
     return copy;
@@ -118,9 +124,9 @@ ASTNode* KrtAstClone(KrtArena* arena, const ASTNode* node) {
         }
     }
     KrtSourceType function;
-    if (!clone_source_type(arena, node->declared_type, &copy->declared_type) ||
-        !clone_source_type(arena, node->resolved_type, &copy->resolved_type) ||
-        !clone_source_type(arena, (KrtSourceType){.function = node->function_type}, &function)) {
+    if (!clone_source_type(arena, node->declared_type, &copy->declared_type, 0) ||
+        !clone_source_type(arena, node->resolved_type, &copy->resolved_type, 0) ||
+        !clone_source_type(arena, (KrtSourceType){.function = node->function_type}, &function, 0)) {
         return NULL;
     }
     copy->function_type = function.function;
@@ -390,13 +396,13 @@ ASTNode* KrtAstClone(KrtArena* arena, const ASTNode* node) {
         KRT_CLONE_DATA(lambda_expr.capture_types, lambda_expr.capture_count);
         for (int i = 0; copy->data.lambda_expr.parameter_types && i < node->data.lambda_expr.parameter_count; i++) {
             if (!clone_source_type(arena, node->data.lambda_expr.parameter_types[i],
-                                   &copy->data.lambda_expr.parameter_types[i])) {
+                                   &copy->data.lambda_expr.parameter_types[i], 0)) {
                 return NULL;
             }
         }
         for (int i = 0; copy->data.lambda_expr.capture_types && i < node->data.lambda_expr.capture_count; i++) {
             if (!clone_source_type(arena, node->data.lambda_expr.capture_types[i],
-                                   &copy->data.lambda_expr.capture_types[i])) {
+                                   &copy->data.lambda_expr.capture_types[i], 0)) {
                 return NULL;
             }
         }

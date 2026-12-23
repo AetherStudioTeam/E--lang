@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include <stddef.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <pthread.h>
 #include "../../../Core/Utils/Attributes.h"
 #include "Tokenizer.h"
@@ -434,6 +435,23 @@ static Token lexer_read_char(Lexer* lexer) {
     return lexer_create_token(TOKEN_CHAR_LITERAL, char_str, line, column);
 }
 
+static bool lexer_read_unicode_escape(Lexer* lexer, int digits, uint32_t* value) {
+    uint32_t result = 0;
+    for (int i = 0; i < digits; i++) {
+        char digit = lexer->source[lexer->position];
+        if (!accelerator_is_hex_digit(digit)) {
+            return false;
+        }
+        result = result * 16u + (uint32_t)accelerator_hex_to_int(digit);
+        lexer_advance(lexer);
+    }
+    if (result > 0x10FFFFu || (result >= 0xD800u && result <= 0xDFFFu)) {
+        return false;
+    }
+    *value = result;
+    return true;
+}
+
 static Token lexer_read_string(Lexer* lexer) {
     int line = lexer->line;
     int column = lexer->column;
@@ -489,8 +507,8 @@ static Token lexer_read_string(Lexer* lexer) {
                 value[length++] = '\'';
                 break;
             case '0':
-                value[length++] = '\0';
-                break;
+                lexer_report_error(lexer, line, "NUL character is not allowed in string literals");
+                return lexer_create_token(TOKEN_EOF, "", line, column);
             case 'b':
                 value[length++] = '\b';
                 break;
@@ -508,25 +526,25 @@ static Token lexer_read_string(Lexer* lexer) {
                         hex_val = hex_val * 16 + accelerator_hex_to_int(lexer->source[lexer->position]);
                         lexer_advance(lexer);
                     }
+                    if (hex_val == 0) {
+                        lexer_report_error(lexer, line, "NUL character is not allowed in string literals");
+                        return lexer_create_token(TOKEN_EOF, "", line, column);
+                    }
                     value[length++] = (char)hex_val;
                     continue;
-                } else if (escape == 'u') {
+                } else if (escape == 'u' || escape == 'U') {
                     lexer_advance(lexer);
-                    int unicode_val = 0;
-                    for (int i = 0; i < 4 && accelerator_is_hex_digit(lexer->source[lexer->position]); i++) {
-                        unicode_val = unicode_val * 16 + accelerator_hex_to_int(lexer->source[lexer->position]);
-                        lexer_advance(lexer);
+                    uint32_t unicode_val = 0;
+                    int digits = escape == 'u' ? 4 : 8;
+                    if (!lexer_read_unicode_escape(lexer, digits, &unicode_val)) {
+                        lexer_report_error(lexer, line, "invalid Unicode escape sequence");
+                        return lexer_create_token(TOKEN_EOF, "", line, column);
                     }
-                    length += encode_utf8(value + length, unicode_val, capacity - length);
-                    continue;
-                } else if (escape == 'U') {
-                    lexer_advance(lexer);
-                    int unicode_val = 0;
-                    for (int i = 0; i < 8 && accelerator_is_hex_digit(lexer->source[lexer->position]); i++) {
-                        unicode_val = unicode_val * 16 + accelerator_hex_to_int(lexer->source[lexer->position]);
-                        lexer_advance(lexer);
+                    if (unicode_val == 0) {
+                        lexer_report_error(lexer, line, "NUL character is not allowed in string literals");
+                        return lexer_create_token(TOKEN_EOF, "", line, column);
                     }
-                    length += encode_utf8(value + length, unicode_val, capacity - length);
+                    length += encode_utf8(value + length, (int)unicode_val, capacity - length);
                     continue;
                 } else {
                     value[length++] = '\\';
@@ -601,6 +619,7 @@ void lexer_reset(Lexer* lexer) {
 }
 
 Token lexer_next_token(Lexer* lexer) {
+next_token:
     lexer_skip_whitespace(lexer);
 
     if (lexer->source[lexer->position] == '\0') {
@@ -833,8 +852,8 @@ Token lexer_next_token(Lexer* lexer) {
                 bytes_remaining = 3;
             }
 
-            /* Consume the lead byte first; otherwise the recursive call below
-             * re-reads the same byte and never terminates. */
+            /* Consume the lead byte and its continuation bytes, then resume
+             * scanning without growing the stack with input length. */
             lexer_report_error(lexer, line, "non-ASCII byte 0x%02X is not allowed here", (unsigned char)c);
             lexer_advance(lexer);
             while (bytes_remaining > 0 && lexer->source[lexer->position] != '\0') {
@@ -846,7 +865,7 @@ Token lexer_next_token(Lexer* lexer) {
                     break;
                 }
             }
-            return lexer_next_token(lexer);
+            goto next_token;
         }
         lexer_advance(lexer);
         return lexer_create_token(TOKEN_UNKNOWN, "", line, column);
@@ -859,12 +878,19 @@ Token lexer_peek_token(Lexer* lexer) {
     int saved_position = lexer->position;
     int saved_line = lexer->line;
     int saved_column = lexer->column;
+    int saved_error_count = lexer->error_count;
+    int saved_error_line = lexer->error_line;
+    char saved_error_message[sizeof(lexer->error_message)];
+    memcpy(saved_error_message, lexer->error_message, sizeof(saved_error_message));
 
     Token token = lexer_next_token(lexer);
 
     lexer->position = saved_position;
     lexer->line = saved_line;
     lexer->column = saved_column;
+    lexer->error_count = saved_error_count;
+    lexer->error_line = saved_error_line;
+    memcpy(lexer->error_message, saved_error_message, sizeof(saved_error_message));
 
     return token;
 }
@@ -873,6 +899,10 @@ Token lexer_peek_nth_token(Lexer* lexer, int n) {
     int saved_position = lexer->position;
     int saved_line = lexer->line;
     int saved_column = lexer->column;
+    int saved_error_count = lexer->error_count;
+    int saved_error_line = lexer->error_line;
+    char saved_error_message[sizeof(lexer->error_message)];
+    memcpy(saved_error_message, lexer->error_message, sizeof(saved_error_message));
 
     Token token = {0};
     token.type = -1;
@@ -887,6 +917,9 @@ Token lexer_peek_nth_token(Lexer* lexer, int n) {
     lexer->position = saved_position;
     lexer->line = saved_line;
     lexer->column = saved_column;
+    lexer->error_count = saved_error_count;
+    lexer->error_line = saved_error_line;
+    memcpy(lexer->error_message, saved_error_message, sizeof(saved_error_message));
 
     return token;
 }
