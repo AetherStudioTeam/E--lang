@@ -1,6 +1,7 @@
 #ifndef KRT_X86_BACKEND_H
 #define KRT_X86_BACKEND_H
 
+#include <stdbool.h>
 #include <stdio.h>
 #include "../../../../Core/Target/KairoteTarget.h"
 #include "../../../Middle/Ir/Ir.h"
@@ -54,8 +55,8 @@ typedef struct {
     void* regalloc;
 } CodegenContext;
 
-/** @brief Emit x86 assembly for module into output. */
-void KrtX86Generate(FILE* output, KrtIRModule* module);
+/** @brief Emit x86 assembly for module into output; returns false when code generation fails. */
+bool KrtX86Generate(FILE* output, KrtIRModule* module);
 
 /** @brief Initialize register and stack bookkeeping for func. */
 void codegen_context_init(CodegenContext* ctx, KrtIRFunction* func, KrtIRModule* module);

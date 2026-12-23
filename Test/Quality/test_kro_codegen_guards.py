@@ -1,6 +1,7 @@
 """KRO x86 codegen guards: operand checks, ARG fallback, indirect stores and tail-call names."""
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
@@ -69,6 +70,25 @@ class KroCodegenGuards(unittest.TestCase):
                 run = self.run_harness(scenario, str(output))
                 self.assertEqual(run.returncode, 0, f"{scenario}: {run.stdout}{run.stderr}")
                 self.assertIn("[KrtError]", run.stderr)
+
+    def test_symbol_failures_are_reported(self):
+        result = self.run_harness("symbol_errors")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        values = dict(re.findall(r"^(\w+)=(\S+)$", result.stdout, re.M))
+        self.assertEqual(values.get("bad_symbol_failed"), "1")
+        self.assertEqual(values.get("jump_failed"), "1")
+        self.assertEqual(values.get("cond_jump_failed"), "1")
+        self.assertIn("invalid symbol index -1", result.stderr)
+        self.assertIn("missing symbol for jump target block", result.stderr)
+        self.assertIn("missing symbol for conditional jump target block", result.stderr)
+        for scenario, message in (("string_const_invalid", "invalid string constant id 99"),
+                                  ("function_null_name", "unable to create symbol for '<null>'")):
+            with self.subTest(scenario=scenario):
+                output = self.path / f"{scenario}.kro"
+                run = self.run_harness(scenario, str(output))
+                self.assertEqual(run.returncode, 0, f"{scenario}: {run.stdout}{run.stderr}")
+                self.assertIn("[KrtError]", run.stderr)
+                self.assertIn(message, run.stderr)
 
     def test_valid_address_of_stackalloc_and_args_still_generate(self):
         for scenario in ("address_of_valid", "stackalloc_valid", "arg_valid"):

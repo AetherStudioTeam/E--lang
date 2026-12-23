@@ -275,6 +275,7 @@ static void emit_store_value_internal(KROCodegenContext* ctx, KrtIRValue* dest, 
         int index = dest->data.index;
         if (index < 0 || index >= KRT_KRO_MAX_ARGS) {
             KrtError("KRO emit_store_value: argument index %d out of range", index);
+            ctx->failed = true;
             return;
         }
         KROPackedField* field = &ctx->arg_packed[index];
@@ -289,6 +290,7 @@ static void emit_store_value_internal(KROCodegenContext* ctx, KrtIRValue* dest, 
     } else if (dest->type == KRT_IR_VALUE_VAR) {
         if (!dest->data.name) {
             KrtError("KRO emit_store_value: variable store without a name");
+            ctx->failed = true;
             return;
         }
         KROLocalVar* var = find_local_var(ctx, dest->data.name);
@@ -315,6 +317,7 @@ static void emit_store_value_internal(KROCodegenContext* ctx, KrtIRValue* dest, 
         }
         if (!var) {
             KrtError("KRO emit_store_value: cannot allocate local variable slot");
+            ctx->failed = true;
             return;
         }
         slot = var->stack_offset;

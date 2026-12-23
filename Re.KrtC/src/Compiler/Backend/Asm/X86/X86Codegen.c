@@ -1933,7 +1933,7 @@ static void emit_basic_block(Emitter* em, KrtIRBasicBlock* block) {
     format_block_label(em, block, label, sizeof(label));
     fprintf(em->output, "%s:\n", label);
     KrtIRInst* inst = block->first_inst;
-    while (inst) {
+    while (inst && !em->ctx->failed) {
         emit_instruction(em, inst);
         inst = inst->next;
     }
@@ -2039,12 +2039,17 @@ static void emit_function_epilogue(FILE* output, CodegenContext* ctx) {
     fprintf(output, "    ret\n");
 }
 
-static void emit_function(FILE* output, KrtIRFunction* func, KrtIRModule* module) {
+static bool emit_function(FILE* output, KrtIRFunction* func, KrtIRModule* module) {
     if (!func || !func->name || !output) {
-        return;
+        KrtError("X86 backend: invalid function for code generation");
+        return false;
     }
     CodegenContext ctx;
     codegen_context_init(&ctx, func, module);
+    if (ctx.failed) {
+        codegen_context_destroy(&ctx);
+        return false;
+    }
     Emitter em = {output, &ctx, NULL, 0};
 
     fprintf(output, "\nglobal %s\n", func->name);
@@ -2054,14 +2059,18 @@ static void emit_function(FILE* output, KrtIRFunction* func, KrtIRModule* module
     emit_function_prologue(output, &ctx);
 
     KrtIRBasicBlock* block = func->entry_block;
-    while (block) {
+    while (block && !ctx.failed) {
         emit_basic_block(&em, block);
         block = block->next;
     }
 
-    emit_function_epilogue(output, &ctx);
+    if (!ctx.failed) {
+        emit_function_epilogue(output, &ctx);
+    }
 
+    bool ok = !ctx.failed;
     codegen_context_destroy(&ctx);
+    return ok;
 }
 
 static void emit_string_constant(FILE* output, int id, const char* str) {
@@ -2080,9 +2089,9 @@ static void emit_string_constant(FILE* output, int id, const char* str) {
     fprintf(output, "0\n");
 }
 
-void KrtX86Generate(FILE* output, KrtIRModule* module) {
+bool KrtX86Generate(FILE* output, KrtIRModule* module) {
     if (!output || !module) {
-        return;
+        return false;
     }
 
     fprintf(output, "section .data\n\n");
@@ -2124,7 +2133,9 @@ void KrtX86Generate(FILE* output, KrtIRModule* module) {
 
     KrtIRFunction* func = module->functions;
     while (func) {
-        emit_function(output, func, module);
+        if (!emit_function(output, func, module)) {
+            return false;
+        }
         func = func->next;
     }
 
@@ -2145,4 +2156,5 @@ void KrtX86Generate(FILE* output, KrtIRModule* module) {
         fprintf(output, "    syscall\n");
 #endif
     }
+    return true;
 }

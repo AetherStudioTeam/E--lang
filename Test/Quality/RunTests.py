@@ -27,7 +27,7 @@ def main():
             "Compiler/Frontend/Semantic/NameMangling.c", "Accelerator.c")],
         "test_linker": ["ArkLink/src/Backend/BackendCommon.c", "ArkLink/src/Core/HostFiles.c",
                         "ArkLink/src/Loader/Loader.c", "ArkLink/src/Loader/LoaderKro.c",
-                        prefix + "Tools/KroWriter.c"],
+                        prefix + "Core/Memory/Allocator.c", prefix + "Tools/KroWriter.c"],
         "test_elf_failure": [],
         "test_backend_allocation": [],
         "test_frontend_allocation": [prefix + name for name in (

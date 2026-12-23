@@ -60,14 +60,14 @@ emulation. Hosts with KVM can use `--accel kvm` instead.
 COMMON=(--kernel "$V/kernel/minios.elf" --mkinitrd "$MINIOS/tools/mkinitrd.py"
   --arklink "$V/guest/ArkLink" --minios "$MINIOS" --sdk-build "$V/sdk"
   --memory 4G --accel tcg --timeout 1800)
-python3 Test/SelfHost/run_minios_acceptance.py "${COMMON[@]}" --mode smoke \
+python3 Test/SelfHost/RunMiniosAcceptance.py "${COMMON[@]}" --mode smoke \
   --krtc "$V/target/krtc" --work "$V/smoke"
-python3 Test/SelfHost/run_minios_acceptance.py "${COMMON[@]}" --mode bootstrap \
+python3 Test/SelfHost/RunMiniosAcceptance.py "${COMMON[@]}" --mode bootstrap \
   --krtc "$V/target/krtc" --source-root "$SNAP" --guest-source-root /home/krt \
   --stage2-kro "$V/target/minios.kro" --work "$V/bootstrap"
 "$SELFHOST_COMPILER" --platform minios-x64 --linker "$ARKLINK" -I libs \
   Test/SelfHost/minios/runtime.krt -o "$V/runtime"
-python3 Test/SelfHost/run_minios_acceptance.py "${COMMON[@]}" --mode runtime \
+python3 Test/SelfHost/RunMiniosAcceptance.py "${COMMON[@]}" --mode runtime \
   --krtc "$V/runtime" --work "$V/runtime-test"
 ```
 

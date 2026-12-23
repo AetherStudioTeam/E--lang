@@ -3,11 +3,11 @@ contact_links:
   - name: 提问和讨论
     url: https://github.com/KairoteLang/KairoteLang/discussions
     about: 如果你有使用问题或想进行一般性讨论，请使用 Discussions
-  
+
   - name: 访问官网
     url: https://krt.kairotestudio.xyz/
     about: 查看官方文档和示例
-  
+
   - name: 联系团队
     url: mailto:KairoteLang@qq.com
     about: 通过邮件联系 KairoteLang 团队

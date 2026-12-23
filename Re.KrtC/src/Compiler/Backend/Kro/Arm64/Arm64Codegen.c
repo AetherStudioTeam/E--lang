@@ -218,7 +218,7 @@ static void emit_branch_at(Arm64Context* ctx, uint32_t insn_offset, uint32_t ins
         /* tbz, tbnz: keep the register and tested bit, replace imm14 */
         word = (insn & ~(0x3FFFu << 5)) | ((uint32_t)((delta >> 2) & 0x3FFFu) << 5);
     }
-    kro_patch_code(ctx->writer, insn_offset, &word, 4);
+    KrtPatchCode(ctx->writer, insn_offset, &word, 4);
 }
 
 static void emit_load_indirect(Arm64Context* ctx, int address_reg, int size) {
@@ -552,7 +552,7 @@ static void patch_fixups(Arm64Context* ctx) {
             word = 0x94000000u | ((uint32_t)((distance >> 2) & 0x03FFFFFF));
             break;
         }
-        kro_patch_code(ctx->writer, fix->code_offset, &word, 4);
+        KrtPatchCode(ctx->writer, fix->code_offset, &word, 4);
     }
 }
 
@@ -745,10 +745,10 @@ static void emit_symbol_address(Arm64Context* ctx, const char* name, int reg) {
     }
     uint32_t adrp_offset = kro_get_code_offset(ctx->writer);
     emit_word(ctx, 0x90000000u | (uint32_t)(reg & 0x1F));
-    kro_add_reloc(ctx->writer, KRO_SEC_TEXT, adrp_offset, sym, KRO_RELOC_AARCH64_ADR_PREL_PG_HI21, 0);
+    kro_add_reloc(ctx->writer, KRO_SEC_TEXT, adrp_offset, sym, KRT_KRO_RELOC_AARCH64_ADR_PREL_PG_HI21, 0);
     uint32_t add_offset = kro_get_code_offset(ctx->writer);
     emit_word(ctx, 0x91000000u | ((uint32_t)(reg & 0x1F) << 5) | (uint32_t)(reg & 0x1F));
-    kro_add_reloc(ctx->writer, KRO_SEC_TEXT, add_offset, sym, KRO_RELOC_AARCH64_ADD_ABS_LO12_NC, 0);
+    kro_add_reloc(ctx->writer, KRO_SEC_TEXT, add_offset, sym, KRT_KRO_RELOC_AARCH64_ADD_ABS_LO12_NC, 0);
 }
 
 static void emit_return_sequence(Arm64Context* ctx) {
@@ -897,7 +897,7 @@ static void emit_call(Arm64Context* ctx, KrtIRInst* inst) {
         }
         uint32_t reloc_offset = kro_get_code_offset(ctx->writer);
         emit_word(ctx, 0x94000000u);
-        kro_add_reloc(ctx->writer, KRO_SEC_TEXT, reloc_offset, sym, KRO_RELOC_AARCH64_CALL26, 0);
+        kro_add_reloc(ctx->writer, KRO_SEC_TEXT, reloc_offset, sym, KRT_KRO_RELOC_AARCH64_CALL26, 0);
     }
     emit_sp_adjust(ctx, stack_bytes, false);
     if (is_float_type(inst->result.value_type)) {
@@ -919,7 +919,7 @@ static bool emit_runtime_call(Arm64Context* ctx, const char* name) {
     }
     uint32_t reloc_offset = kro_get_code_offset(ctx->writer);
     emit_word(ctx, 0x94000000u); /* bl runtime */
-    kro_add_reloc(ctx->writer, KRO_SEC_TEXT, reloc_offset, sym, KRO_RELOC_AARCH64_CALL26, 0);
+    kro_add_reloc(ctx->writer, KRO_SEC_TEXT, reloc_offset, sym, KRT_KRO_RELOC_AARCH64_CALL26, 0);
     return true;
 }
 

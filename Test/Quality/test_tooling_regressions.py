@@ -107,7 +107,7 @@ class ToolingRegressions(unittest.TestCase):
             for index, extra in enumerate(([], ["--guest-source-root", "/home/krt"])):
                 run = work / f"run{index}"
                 subprocess.run([
-                    sys.executable, str(ROOT / "Test/SelfHost/run_minios_acceptance.py"),
+                    sys.executable, str(ROOT / "Test/SelfHost/RunMiniosAcceptance.py"),
                     "--mode", "bootstrap", "--kernel", str(inputs["kernel"]),
                     "--mkinitrd", str(inputs["mkinitrd"]), "--krtc", str(inputs["krtc"]),
                     "--arklink", str(inputs["arklink"]), "--minios", str(minios),

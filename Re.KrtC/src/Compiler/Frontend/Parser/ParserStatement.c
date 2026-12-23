@@ -1969,6 +1969,12 @@ ASTNode* parser_parse_statement(Parser* parser) {
         int capacity = 0;
         char* alias = NULL;
 
+        if (parser->current_token.type == TOKEN_IDENTIFIER && parser_peek_after(parser, 1) == TOKEN_ASSIGN) {
+            alias = KrtParserStrdup(parser, parser->current_token.value);
+            parser_advance(parser);
+            parser_advance(parser);
+        }
+
         if (parser->current_token.type == TOKEN_IDENTIFIER) {
             if (!parser_reserve_string_array(parser, &path_parts, &capacity, 1, line, col)) {
                 return NULL;
@@ -1999,15 +2005,18 @@ ASTNode* parser_parse_statement(Parser* parser) {
                 }
             }
 
-            if (parser->current_token.type == TOKEN_SEMICOLON) {
-                parser_advance(parser);
+            if (parser->current_token.type != TOKEN_SEMICOLON) {
+                parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                                    "expected ';' after using directive");
+                return NULL;
             }
+            parser_advance(parser);
 
             ASTNode* node = KrtParserCreateNode(parser, AST_USING_DIRECTIVE, line, col);
             node->data.using_directive.alias = alias;
             node->data.using_directive.namespace_path = path_parts;
             node->data.using_directive.path_length = path_count;
-            node->data.using_directive.is_alias = 0;
+            node->data.using_directive.is_alias = alias ? 1 : 0;
             return node;
         } else {
             parser_report_error(parser, parser->current_token.line, parser->current_token.column,

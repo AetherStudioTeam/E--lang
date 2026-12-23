@@ -233,7 +233,7 @@ bool KrtCompilerCompile(KrtCompiler* compiler, ASTNode* ast, void* semantic_anal
         KrtIrPrint(ir_builder->module, compiler->output_file);
         break;
     case KRT_TARGET_X86_ASM:
-        KrtX86Generate(compiler->output_file, ir_builder->module);
+        ok = KrtX86Generate(compiler->output_file, ir_builder->module);
         break;
     case KRT_TARGET_KRO_OBJ:
     case KRT_TARGET_EXE_PLATFORM: {

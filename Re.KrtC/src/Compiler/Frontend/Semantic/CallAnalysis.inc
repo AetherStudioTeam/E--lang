@@ -402,6 +402,9 @@ bool semantic_analyzer_analyze_function_call(SemanticAnalyzer* analyzer, ASTNode
             semantic_analyzer_add_error_at(analyzer, call_expr, "Undefined variable: %s", obj_name);
             return false;
         }
+        if (class_symbol->name) {
+            class_name = class_symbol->name;
+        }
         for (int i = 0; i < call_expr->data.call.argument_count; i++) {
             if (!semantic_analyzer_analyze_expression(analyzer, call_expr->data.call.arguments[i])) {
                 return false;
