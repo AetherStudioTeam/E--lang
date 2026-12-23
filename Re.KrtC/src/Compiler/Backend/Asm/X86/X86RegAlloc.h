@@ -6,7 +6,7 @@
 #define X86_MAX_INSTRUCTIONS 10000
 #define X86_LIVESET_BITS 256
 #define X86_LIVESET_BYTES (X86_LIVESET_BITS / 8)
-#define X86_MAX_CONFLICT_NODES 256
+#define X86_MAX_CONFLICT_NODES X86_LIVESET_BITS
 #define X86_NUM_ALLOCABLE_REGS 6
 
 typedef struct {
@@ -31,8 +31,8 @@ typedef struct {
 LivenessAnalysis* liveness_analysis_create(KrtIRFunction* func);
 /** @brief Release an analysis, accepting NULL. */
 void liveness_analysis_destroy(LivenessAnalysis* analysis);
-/** @brief Compute temporary live ranges for func into analysis. */
-void liveness_analysis_run(LivenessAnalysis* analysis, KrtIRFunction* func);
+/** @brief Compute temporary live ranges for func into analysis. Returns 1 on success, 0 when storage is too small. */
+int liveness_analysis_run(LivenessAnalysis* analysis, KrtIRFunction* func);
 /** @brief Return whether temp_idx belongs to set. */
 int liveness_is_live(LiveSet* set, int temp_idx);
 /** @brief Add an in-range temporary to set. */
@@ -59,6 +59,7 @@ struct ConflictNodeStruct {
 typedef struct {
     ConflictNode* nodes[X86_MAX_CONFLICT_NODES];
     int node_count;
+    int limit_warned;
 } ConflictGraph;
 
 /** @brief Allocate an empty register interference graph. */

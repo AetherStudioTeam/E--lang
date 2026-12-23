@@ -81,6 +81,9 @@ static int liveness_equal(LiveSet* a, LiveSet* b) {
 }
 
 LivenessAnalysis* liveness_analysis_create(KrtIRFunction* func) {
+    if (!func) {
+        return NULL;
+    }
     LivenessAnalysis* analysis = backend_allocate_zeroed(1, sizeof(LivenessAnalysis));
 
     int block_count = 0;
@@ -128,9 +131,9 @@ static int find_block_index(KrtIRBasicBlock** blocks, int block_count, KrtIRBasi
     return -1;
 }
 
-void liveness_analysis_run(LivenessAnalysis* analysis, KrtIRFunction* func) {
+int liveness_analysis_run(LivenessAnalysis* analysis, KrtIRFunction* func) {
     if (!analysis || !func) {
-        return;
+        return 0;
     }
     int block_count = 0;
     int inst_count = 0;
@@ -144,8 +147,8 @@ void liveness_analysis_run(LivenessAnalysis* analysis, KrtIRFunction* func) {
         }
         block = block->next;
     }
-    if (block_count <= 0 || block_count > analysis->block_count || inst_count > analysis->inst_count) {
-        return;
+    if (block_count > analysis->block_count || inst_count > analysis->inst_count) {
+        return 0;
     }
 
     KrtIRBasicBlock** blocks = backend_allocate_zeroed((size_t)block_count, sizeof(KrtIRBasicBlock*));
@@ -238,6 +241,7 @@ void liveness_analysis_run(LivenessAnalysis* analysis, KrtIRFunction* func) {
     KRT_FREE(block_inst_count);
     KRT_FREE(block_start);
     KRT_FREE(blocks);
+    return 1;
 }
 
 ConflictGraph* conflict_graph_create(void) {
@@ -260,6 +264,9 @@ void conflict_graph_destroy(ConflictGraph* graph) {
 }
 
 static ConflictNode* conflict_graph_get_or_create_node(ConflictGraph* graph, int temp_idx) {
+    if (!graph || temp_idx < 0 || temp_idx >= X86_LIVESET_BITS) {
+        return NULL;
+    }
 
     for (int i = 0; i < graph->node_count; i++) {
         if (graph->nodes[i] && graph->nodes[i]->temp_idx == temp_idx) {
@@ -268,11 +275,10 @@ static ConflictNode* conflict_graph_get_or_create_node(ConflictGraph* graph, int
     }
 
     if (graph->node_count >= X86_MAX_CONFLICT_NODES) {
-        static int limit_warned = 0;
-        if (!limit_warned) {
+        if (!graph->limit_warned) {
             KrtError("X86 conflict graph limit reached (%d nodes); allocation may be incomplete",
                      X86_MAX_CONFLICT_NODES);
-            limit_warned = 1;
+            graph->limit_warned = 1;
         }
         return NULL;
     }
@@ -290,7 +296,8 @@ static ConflictNode* conflict_graph_get_or_create_node(ConflictGraph* graph, int
 }
 
 void conflict_graph_add_edge(ConflictGraph* graph, int temp_a, int temp_b) {
-    if (temp_a == temp_b) {
+    if (!graph || temp_a == temp_b || temp_a < 0 || temp_a >= X86_LIVESET_BITS || temp_b < 0 ||
+        temp_b >= X86_LIVESET_BITS) {
         return;
     }
 
@@ -323,6 +330,9 @@ void conflict_graph_add_edge(ConflictGraph* graph, int temp_a, int temp_b) {
 }
 
 int conflict_graph_are_conflicting(ConflictGraph* graph, int temp_a, int temp_b) {
+    if (!graph) {
+        return 0;
+    }
     ConflictNode* node_a = NULL;
     for (int i = 0; i < graph->node_count; i++) {
         if (graph->nodes[i] && graph->nodes[i]->temp_idx == temp_a) {
@@ -344,6 +354,9 @@ int conflict_graph_are_conflicting(ConflictGraph* graph, int temp_a, int temp_b)
 }
 
 void conflict_graph_build(ConflictGraph* graph, LivenessAnalysis* liveness, KrtIRFunction* func) {
+    if (!graph || !liveness || !func) {
+        return;
+    }
 
     KrtIRBasicBlock* block = func->entry_block;
     int inst_idx = 0;
@@ -352,7 +365,8 @@ void conflict_graph_build(ConflictGraph* graph, LivenessAnalysis* liveness, KrtI
         KrtIRInst* inst = block->first_inst;
         while (inst) {
 
-            LiveSet* live_after = inst_idx < liveness->inst_count ? &liveness->inst_live[inst_idx] : NULL;
+            LiveSet* live_after =
+                liveness->inst_live && inst_idx < liveness->inst_count ? &liveness->inst_live[inst_idx] : NULL;
 
             if (inst->result.type == KRT_IR_VALUE_TEMP) {
                 int def_temp = inst->result.data.index;
@@ -423,6 +437,12 @@ static double calculate_spill_cost(ConflictNode* node, LivenessAnalysis* livenes
 }
 
 RegAllocResult* regalloc_allocate_with_capacity(ConflictGraph* graph, int capacity, LivenessAnalysis* liveness) {
+    if (!graph) {
+        return NULL;
+    }
+    if (capacity < 0) {
+        capacity = 0;
+    }
     RegAllocResult* result = backend_allocate_zeroed(1, sizeof(RegAllocResult));
     result->temp_to_reg = (int*)backend_allocate(capacity * sizeof(int));
     result->temp_to_stack = (int*)backend_allocate(capacity * sizeof(int));
@@ -643,7 +663,12 @@ RegAllocResult* x86_allocate_registers(KrtIRFunction* func) {
         return NULL;
     }
 
-    liveness_analysis_run(liveness, func);
+    if (!liveness_analysis_run(liveness, func)) {
+        KrtError("X86 register allocator liveness analysis failed for function '%s'",
+                 func->name ? func->name : "<anonymous>");
+        liveness_analysis_destroy(liveness);
+        return NULL;
+    }
 
     ConflictGraph* graph = conflict_graph_create();
     conflict_graph_build(graph, liveness, func);
