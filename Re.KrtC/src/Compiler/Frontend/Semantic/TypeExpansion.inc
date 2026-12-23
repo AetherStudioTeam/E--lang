@@ -273,6 +273,39 @@ static bool expansion_substitute_node(ASTNode* node, void* data) {
     return true;
 }
 
+static char* expansion_type_text(TypeExpansion* context, const char* raw, KrtSourceType type) {
+    if (type.token != TOKEN_IDENTIFIER || !type.type_name) {
+        return expansion_string(context, raw);
+    }
+    size_t name_length = strlen(type.type_name);
+    size_t capacity = name_length + (size_t)type.pointer_depth * 2 + 4;
+    char* text = expansion_alloc(context, capacity);
+    char* out = text;
+    memcpy(out, type.type_name, name_length);
+    out += name_length;
+    if (type.pointer_depth == 0) {
+        if (type.nullable) {
+            *out++ = '?';
+        }
+        if (type.is_array) {
+            *out++ = '[';
+            *out++ = ']';
+        }
+    } else {
+        for (unsigned level = 0; level < type.pointer_depth; level++) {
+            if (type.pointee_nullable & ((uint64_t)1 << level)) {
+                *out++ = '?';
+            }
+            *out++ = '*';
+        }
+        if (type.nullable) {
+            *out++ = '?';
+        }
+    }
+    *out = '\0';
+    return text;
+}
+
 static char* expansion_instantiate(TypeExpansion* context, ASTNode* site, const char* name) {
     const char* bracket = strchr(name, '<');
     if (!bracket) {
@@ -339,8 +372,33 @@ static char* expansion_instantiate(TypeExpansion* context, ASTNode* site, const 
                 goto invalid;
             }
         }
+        names[i] = expansion_type_text(context, names[i], types[i]);
         start = end + 1;
     }
+    size_t canonical_size = strlen(base) + 3;
+    for (int i = 0; i < count; i++) {
+        canonical_size += strlen(names[i]) + (i + 1 < count ? 1 : 0);
+    }
+    char* canonical = expansion_alloc(context, canonical_size);
+    char* out = canonical;
+    size_t base_length = strlen(base);
+    memcpy(out, base, base_length);
+    out += base_length;
+    *out++ = '<';
+    for (int i = 0; i < count; i++) {
+        size_t length = strlen(names[i]);
+        memcpy(out, names[i], length);
+        out += length;
+        if (i + 1 < count) {
+            *out++ = ',';
+        }
+    }
+    *out++ = '>';
+    *out = '\0';
+    if (expansion_find(context, canonical)) {
+        return canonical;
+    }
+    full = canonical;
     ASTNode* instance = KrtAstClone(context->analyzer->type_arena, generic->definition);
     if (!instance) {
         KRT_COMPILE_ERROR("Unable to allocate generic instance");

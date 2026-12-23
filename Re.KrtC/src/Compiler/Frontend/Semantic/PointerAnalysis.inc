@@ -486,6 +486,28 @@ static bool semantic_types_compatible(SemanticAnalyzer* analyzer, KrtSourceType 
 
 static bool pointer_assignable(SemanticAnalyzer* analyzer, ASTNode* node, KrtSourceType target, KrtSourceType value) {
     target.is_ref = value.is_ref = false;
+    if (target.is_array && !KrtSourceIsPointer(target) && KrtSourceIsPointer(value) && !value.function &&
+        value.pointer_depth == 1) {
+        if (value.nullable && !target.nullable) {
+            return pointer_error(analyzer, node, "Nullable pointer must be narrowed before use");
+        }
+        KrtSourceType element = value;
+        element.pointer_depth = 0;
+        element.nullable = false;
+        element.pointee_nullable = 0;
+        element.is_array = false;
+        element.is_array_parameter = false;
+        element.is_ref = false;
+        KrtSourceType array_target = target;
+        array_target.is_array = false;
+        array_target.is_array_parameter = false;
+        array_target.is_ref = false;
+        array_target.nullable = false;
+        if (source_type_equal(array_target, element)) {
+            return true;
+        }
+        return pointer_error(analyzer, node, "Array element type must match the declared type");
+    }
     if (!KrtSourceIsPointer(target) && !KrtSourceIsPointer(value)) {
         /* Class instances are references (including in the native SelfHost).
          * Do not treat null-to-class as a mismatched numeric/named value.
@@ -713,6 +735,10 @@ static bool pointer_pointee(SemanticAnalyzer* analyzer, ASTNode* node, KrtSource
     return true;
 }
 
+static bool pointer_bitwise_operand(KrtSourceType type) {
+    return KrtTokenIntegerBits(type.token) > 0 || type.token == TOKEN_CHAR;
+}
+
 static bool pointer_update_assignable(SemanticAnalyzer* analyzer, ASTNode* node, KrtSourceType target,
                                       KrtSourceType value, KrtTokenType op) {
     if (op == TOKEN_ASSIGN) {
@@ -730,7 +756,7 @@ static bool pointer_update_assignable(SemanticAnalyzer* analyzer, ASTNode* node,
         return pointer_error(analyzer, node, "Floating remainder assignment is not supported");
     }
     if (KrtTokenIsBitwiseAssignment(op) &&
-        (!KrtTokenIntegerBits(target.token) || !KrtTokenIntegerBits(value.token) || KrtSourceIsPointer(value))) {
+        (!pointer_bitwise_operand(target) || !pointer_bitwise_operand(value) || KrtSourceIsPointer(value))) {
         return pointer_error(analyzer, node, "Bitwise compound assignment requires integer operands");
     }
     return pointer_assignable(analyzer, node, target, value);

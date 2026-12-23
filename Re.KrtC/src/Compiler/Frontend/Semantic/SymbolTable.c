@@ -17,6 +17,28 @@ static unsigned int hash_string(const char* str, int table_size) {
     return hash % (unsigned)table_size;
 }
 
+static void symbol_table_add_error_at_line(SymbolTable* table, int line, const char* format, ...)
+    KRT_PRINTF_FORMAT(3, 4);
+
+static void symbol_table_add_error_at_line(SymbolTable* table, int line, const char* format, ...) {
+    if (!table || !format) {
+        return;
+    }
+    char message[1024];
+    va_list args;
+    va_start(args, format);
+    int written = vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+    if (written < 0) {
+        message[0] = '\0';
+    }
+    if (line > 0) {
+        symbol_table_add_error(table, "第 %d 行: %s", line, message);
+    } else {
+        symbol_table_add_error(table, "%s", message);
+    }
+}
+
 static bool grow_scope_index(SymbolScope* scope) {
     if (scope->hash_size > INT_MAX / 2) {
         return false;
@@ -30,6 +52,17 @@ static bool grow_scope_index(SymbolScope* scope) {
         unsigned bucket = hash_string(entry->name, size);
         entry->scope_hash_next = buckets[bucket];
         buckets[bucket] = entry;
+    }
+    /* scope->symbols is newest-first; reverse each chain to retain shadowing order. */
+    for (int i = 0; i < size; i++) {
+        SymbolEntry* entry = buckets[i];
+        buckets[i] = NULL;
+        while (entry) {
+            SymbolEntry* next = entry->scope_hash_next;
+            entry->scope_hash_next = buckets[i];
+            buckets[i] = entry;
+            entry = next;
+        }
     }
     KRT_FREE(scope->hash_table);
     scope->hash_table = buckets;
@@ -122,6 +155,44 @@ static void symbol_entry_free(SymbolEntry* sym) {
     KRT_FREE(sym);
 }
 
+void KrtSymbolTableRemoveDeclared(SymbolTable* table, SymbolEntry* symbol) {
+    if (!table || !symbol || !table->current_scope) {
+        return;
+    }
+    SymbolScope* scope = table->current_scope;
+    SymbolTable* owner = scope->owner ? scope->owner : table;
+    SymbolEntry** scope_link = &scope->symbols;
+    while (*scope_link && *scope_link != symbol) {
+        scope_link = &(*scope_link)->scope_next;
+    }
+    if (*scope_link == symbol) {
+        *scope_link = symbol->scope_next;
+        scope->symbol_count--;
+    }
+    if (scope->hash_table && scope->hash_size > 0) {
+        unsigned int scope_hash = hash_string(symbol->name, scope->hash_size);
+        SymbolEntry** scope_hash_link = &scope->hash_table[scope_hash];
+        while (*scope_hash_link && *scope_hash_link != symbol) {
+            scope_hash_link = &(*scope_hash_link)->scope_hash_next;
+        }
+        if (*scope_hash_link == symbol) {
+            *scope_hash_link = symbol->scope_hash_next;
+        }
+    }
+    if (owner->hash_table && owner->hash_size > 0) {
+        unsigned int hash = hash_string(symbol->name, owner->hash_size);
+        SymbolEntry** link = &owner->hash_table[hash];
+        while (*link && *link != symbol) {
+            link = &(*link)->next;
+        }
+        if (*link == symbol) {
+            *link = symbol->next;
+            owner->symbol_count--;
+        }
+    }
+    symbol_entry_free(symbol);
+}
+
 static SymbolTable* release_entries(SymbolTable* tail, SymbolEntry* sym) {
     while (sym) {
         SymbolEntry* next = sym->scope_next;
@@ -164,14 +235,19 @@ void symbol_table_destroy(SymbolTable* table) {
     }
 }
 
-void symbol_table_push_scope(SymbolTable* table) {
-    if (!table || !table->current_scope) {
-        return;
+bool symbol_table_push_scope(SymbolTable* table) {
+    if (!table) {
+        return false;
+    }
+    if (!table->current_scope) {
+        symbol_table_add_error(table, "符号表没有活动作用域，无法压入新作用域");
+        return false;
     }
 
     SymbolScope* new_scope = KRT_CALLOC(1, sizeof(SymbolScope));
     if (!new_scope) {
-        return;
+        symbol_table_add_error(table, "无法分配新的作用域");
+        return false;
     }
 
     new_scope->parent = table->current_scope;
@@ -179,6 +255,7 @@ void symbol_table_push_scope(SymbolTable* table) {
     new_scope->scope_level = new_scope->parent->scope_level + 1;
     new_scope->owner->owned_scope = new_scope->owner->current_scope = new_scope;
     table->current_scope = new_scope;
+    return true;
 }
 
 void symbol_table_pop_scope(SymbolTable* table) {
@@ -223,6 +300,10 @@ SymbolEntry* symbol_table_declare(SymbolTable* table, const char* name, SymbolTy
     if (!table || !name) {
         return NULL;
     }
+    if (!table->current_scope) {
+        symbol_table_add_error(table, "符号表没有活动作用域，无法声明符号 '%s'", name);
+        return NULL;
+    }
 
     SymbolEntry* existing = symbol_table_lookup_current_scope(table, name);
     if (existing) {
@@ -230,7 +311,7 @@ SymbolEntry* symbol_table_declare(SymbolTable* table, const char* name, SymbolTy
 
             return existing;
         } else {
-            symbol_table_add_error(table, "符号 '%s' 重复声明（第 %d 行）", name, line);
+            symbol_table_add_error_at_line(table, line, "符号 '%s' 重复声明", name);
             return NULL;
         }
     }
@@ -285,11 +366,11 @@ SymbolEntry* symbol_table_define(SymbolTable* table, const char* name, SymbolTyp
 
     if (sym) {
         if (sym->state == SYMBOL_DEFINED) {
-            symbol_table_add_error(table, "Symbol '%s' already defined in current scope (line %d)", name, line);
+            symbol_table_add_error_at_line(table, line, "符号 '%s' 在当前作用域已定义", name);
             return NULL;
         }
         if (sym->type != type) {
-            symbol_table_add_error(table, "符号 '%s' 的声明与定义类型不一致（第 %d 行）", name, line);
+            symbol_table_add_error_at_line(table, line, "符号 '%s' 的声明与定义类型不一致", name);
             return NULL;
         }
 
@@ -479,7 +560,9 @@ struct SymbolScope* symbol_table_enter_nested_scope(SymbolTable* table, SymbolEn
         }
     }
     if (!entry->nested_table->current_scope) {
-        symbol_table_push_scope(entry->nested_table);
+        if (!symbol_table_push_scope(entry->nested_table)) {
+            return NULL;
+        }
     }
     if (!entry->nested_table->current_scope) {
         return NULL;
@@ -508,7 +591,7 @@ bool symbol_table_check_undefined(SymbolTable* table) {
         SymbolEntry* sym = table->hash_table[i];
         while (sym) {
             if (sym->state == SYMBOL_DECLARED) {
-                symbol_table_add_error(table, "符号 '%s' 已声明但未定义", sym->name);
+                symbol_table_add_error_at_line(table, sym->declaration_line, "符号 '%s' 已声明但未定义", sym->name);
                 all_defined = false;
             }
             sym = sym->next;
@@ -524,11 +607,11 @@ SymbolEntry* symbol_table_lookup_in_namespace(SymbolTable* table, const char* na
 
     SymbolEntry* namespace_entry = symbol_table_lookup(table, namespace_name);
     if (!namespace_entry) {
-        symbol_table_add_error(table, "Namespace or class '%s' not found", namespace_name);
+        symbol_table_add_error(table, "未找到命名空间或类 '%s'", namespace_name);
         return NULL;
     }
     if (namespace_entry->type != SYMBOL_NAMESPACE && namespace_entry->type != SYMBOL_CLASS) {
-        symbol_table_add_error(table, "'%s' is not a namespace or class", namespace_name);
+        symbol_table_add_error(table, "'%s' 不是命名空间或类", namespace_name);
         return NULL;
     }
 
