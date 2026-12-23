@@ -117,21 +117,6 @@ void KrtErrorReportSetFilePath(KrtErrorReport* report, const char* file_path) {
     }
 }
 
-static const char* get_severity_color(KrtErrorSeverity severity) {
-    switch (severity) {
-    case KRT_ERROR_NOTE:
-        return KRT_COL_CYAN;
-    case KRT_ERROR_WARNING:
-        return KRT_COL_YELLOW;
-    case KRT_ERROR_ERROR:
-        return KRT_COL_RED;
-    case KRT_ERROR_FATAL:
-        return KRT_COL_MAGENTA;
-    default:
-        return KRT_COL_WHITE;
-    }
-}
-
 static void init_error(KrtCompileError* error) {
     memset(error, 0, sizeof(KrtCompileError));
 }
@@ -268,22 +253,21 @@ void KrtErrorReportPrint(KrtErrorReport* report) {
 
     for (int i = 0; i < report->error_count; i++) {
         KrtCompileError* error = &report->errors[i];
-        const char* sev_color = get_severity_color(error->severity);
-        const char* sev_name = KrtErrorSeverityName(error->severity);
+        const char* label = error->severity == KRT_ERROR_WARNING ? "[KRT_WARNING]"
+                            : error->severity == KRT_ERROR_FATAL ? "[KRT_COMPILE_ERROR]"
+                                                                 : "[KrtError]";
 
-        const char* filename = get_filename(error->file_path[0] ? error->file_path : report->file_path);
+        const char* raw_path = error->file_path[0] ? error->file_path : report->file_path;
+        const char* filename = raw_path[0] ? get_filename(raw_path) : NULL;
 
-        if (error->line > 0) {
-            if (error->end_line > 0 && error->end_column > 0 &&
-                (error->end_line != error->line || error->end_column != error->column)) {
-                fprintf(stderr, "  %s(%d,%d,%d,%d): %s%s: %s%s\n", filename, error->line, error->column,
-                        error->end_line, error->end_column, sev_color, sev_name, error->message, KRT_COL_RESET);
-            } else {
-                fprintf(stderr, "  %s(%d,%d): %s%s: %s%s\n", filename, error->line, error->column, sev_color, sev_name,
-                        error->message, KRT_COL_RESET);
-            }
+        if (error->line > 0 && filename) {
+            fprintf(stderr, "%s %s:%d: %s\n", label, filename, error->line, error->message);
+        } else if (error->line > 0) {
+            fprintf(stderr, "%s %d: %s\n", label, error->line, error->message);
+        } else if (filename) {
+            fprintf(stderr, "%s %s: %s\n", label, filename, error->message);
         } else {
-            fprintf(stderr, "  %s: %s%s: %s%s\n", filename, sev_color, sev_name, error->message, KRT_COL_RESET);
+            fprintf(stderr, "%s %s\n", label, error->message);
         }
 
         if (error->error_code[0] != '\0') {

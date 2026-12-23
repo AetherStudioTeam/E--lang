@@ -57,7 +57,14 @@ invalid:
 }
 
 /* Source types retain pointee and callable information until IR lowering. */
-bool KrtParseSourceType(Parser* parser, KrtSourceType* type) {
+#define KRT_MAX_SOURCE_TYPE_DEPTH 64
+
+static bool parse_source_type_depth(Parser* parser, KrtSourceType* type, int depth) {
+    if (depth > KRT_MAX_SOURCE_TYPE_DEPTH) {
+        parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                            "Type nesting exceeds %d levels", KRT_MAX_SOURCE_TYPE_DEPTH);
+        return false;
+    }
     memset(type, 0, sizeof(*type));
     if (parser->current_token.type == TOKEN_IDENTIFIER && !strcmp(parser->current_token.value, "ref")) {
         type->is_ref = true;
@@ -88,7 +95,7 @@ bool KrtParseSourceType(Parser* parser, KrtSourceType* type) {
                 memcpy(params, fn->parameters, fn->parameter_count * sizeof(*params));
                 fn->parameters = params;
             }
-            if (!KrtParseSourceType(parser, &fn->parameters[fn->parameter_count++])) {
+            if (!parse_source_type_depth(parser, &fn->parameters[fn->parameter_count++], depth + 1)) {
                 return false;
             }
             if (parser->current_token.type != TOKEN_COMMA) {
@@ -104,7 +111,7 @@ bool KrtParseSourceType(Parser* parser, KrtSourceType* type) {
             goto invalid;
         }
         parser_advance(parser);
-        if (!KrtParseSourceType(parser, &fn->result)) {
+        if (!parse_source_type_depth(parser, &fn->result, depth + 1)) {
             return false;
         }
     } else {
@@ -160,4 +167,8 @@ invalid:
     parser_report_error(parser, parser->current_token.line, parser->current_token.column,
                         "expected a type, pointer type, or fn(T, ...) -> T");
     return false;
+}
+
+bool KrtParseSourceType(Parser* parser, KrtSourceType* type) {
+    return parse_source_type_depth(parser, type, 0);
 }

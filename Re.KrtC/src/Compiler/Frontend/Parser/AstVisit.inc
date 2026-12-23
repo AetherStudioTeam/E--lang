@@ -37,6 +37,7 @@ void KrtAstVisit(ASTNode* node, bool (*visitor)(ASTNode*, void*), void* context)
         break;
     case AST_STATIC_VARIABLE_DECLARATION:
         KrtAstVisit(node->data.static_variable_decl.value, visitor, context);
+        KrtAstVisit(node->data.static_variable_decl.array_size, visitor, context);
         break;
     case AST_ASSIGNMENT:
         KrtAstVisit(node->data.assignment.value, visitor, context);

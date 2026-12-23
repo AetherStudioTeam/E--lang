@@ -103,10 +103,5 @@ void parser_advance(Parser* parser);
 bool KrtParseSourceType(Parser* parser, KrtSourceType* type);
 /** @brief Parse an arena-owned qualified/generic type name; return NULL on invalid syntax. */
 char* KrtParseNamedType(Parser* parser);
-int parser_parse_parameter_list(Parser* parser, char*** parameters, KrtTokenType** parameter_types,
-                                int** parameter_is_params, int** parameter_is_array,
-                                ASTNode*** parameter_default_values, int* parameter_count);
-void parser_free_parameter_list(char** parameters, KrtTokenType* parameter_types, int* parameter_is_params,
-                                int* parameter_is_array, ASTNode** parameter_default_values, int parameter_count);
 
 #endif

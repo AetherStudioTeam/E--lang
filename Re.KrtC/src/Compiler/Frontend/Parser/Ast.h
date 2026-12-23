@@ -710,7 +710,6 @@ ASTNode* ast_create_node_arena(ASTNodeType type, int line, int col, KrtArena* ar
 void ast_destroy_node(ASTNode* node);
 /** @brief Deep-copy a tree into arena; return NULL for invalid input or allocation failure. */
 ASTNode* KrtAstClone(KrtArena* arena, const ASTNode* node);
-void ast_print(ASTNode* node, int indent);
 
 /** @brief Visit nodes in preorder; a false visitor result skips that node's descendants. */
 void KrtAstVisit(ASTNode* node, bool (*visitor)(ASTNode*, void*), void* context);
