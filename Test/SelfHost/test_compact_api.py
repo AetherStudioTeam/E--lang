@@ -173,7 +173,7 @@ class CompactApiTests(NativeCompilerFixture):
             ('named','int32 Choose(int32 first,int32 second){return first;}int32 main(){return Choose(second:9,first:7);}',7),
             ('int32-local-wrap','int32 main(){int32 value=2147483647;value=value+1;return value==-2147483648?0:1;}',0),
             ('narrow-cast','int32 main(){return (int8)255==-1?0:1;}',0),
-            ('typed-condition','int32 main(){if((2147483647+1)>0){return 1;}else{return 0;}}',0),
+            ('typed-condition','int32 main(){if((2147483647+1)>0){return 1;}else{return 0;}}',1),
         )
         for level in range(4):
             for name,source,expected in cases:

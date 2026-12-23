@@ -287,7 +287,7 @@ Write(42);return Read()==42&&Calls()==1?0:2;}''')
     def test_library_integer_constants_keep_expression_and_storage_types(self):
         self.path.write_text('function Configure(){Type("library");Sources("main.krt");Output("bin/math");}')
         for source, expected, signed in [
-            ('int64 value=2147483647+1;', -2147483648, True),
+            ('int64 value=2147483647+1;', 2147483648, True),
             ('uint64 value=18446744073709551615/3;', 6148914691236517205, False),
             ('bool value=18446744073709551615>0;', 1, False),
             ('bool value=2;', 1, False),

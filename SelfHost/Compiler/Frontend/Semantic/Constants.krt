@@ -109,13 +109,14 @@ bool KrtNativeConstantBinary(KrtAstNode node, KrtNativeConstantValue left,
     // A shift retains the left precision and the entire independent count.
     // Converting the count to the left type would discard significant bits.
     if (operation == 106 || operation == 107) {
-        int32 bits=left.type.native_bits;
-        if(bits<=0){bits=left.type.native_width*8;}
+        int32 bits=node.native_bits;
+        if(bits<=0){bits=node.native_width*8;}
         if(bits<=0||bits>128){return false;}
+        bool unsigned_value=node.native_unsigned;
         int128 a=left.integer;uint128 count=(uint128)right.integer;int128 value=0;
-        if(count>=(uint128)bits){value=operation==107&&!left.type.native_unsigned&&a<0?(int128)-1:(int128)0;}
+        if(count>=(uint128)bits){value=operation==107&&!unsigned_value&&a<0?(int128)-1:(int128)0;}
         else if(operation==106){value=a<<(int64)count;}
-        else if(left.type.native_unsigned){value=(int128)((uint128)a>>(int64)count);}
+        else if(unsigned_value){value=(int128)((uint128)a>>(int64)count);}
         else{value=a>>(int64)count;}
         output.type=node;output.integer=KrtNativeConstantInteger(node,value);return true;
     }

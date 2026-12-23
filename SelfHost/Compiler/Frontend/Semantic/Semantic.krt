@@ -693,6 +693,32 @@ bool KrtNativeBindCall(KrtAstNode node, KrtNativeBinding binding) {
     return KrtNativeFinishSelectedCall(node,selected,binding,explicit_member,static_receiver,name_start,name_length);
 }
 
+// Small integer literals keep their narrow leaf type so declared-width mixed
+// arithmetic and overload ranking stay unchanged. A complete literal-only
+// expression has no narrower declared operand and evaluates as int64.
+bool KrtNativeUntypedIntegerLiteral(KrtAstNode node) {
+    if (node == null || node.native_type != null || node.native_float != 0 || node.native_wide ||
+        node.native_character || node.native_boolean || node.native_string || node.native_array ||
+        node.native_aggregate || node.native_pointer_depth != 0 || node.native_stride != 0 ||
+        node.native_function_pointer != null || node.native_void_pointer) { return false; }
+    if (node.kind == KrtAstKind.Integer) { return !node.native_readonly; }
+    if (node.kind == KrtAstKind.Unary) {
+        return (node.op == 43 || node.op == 45 || node.op == 126) && KrtNativeUntypedIntegerLiteral(node.left);
+    }
+    if (node.kind == KrtAstKind.Binary) {
+        if (!(node.op == 43 || node.op == 45 || node.op == 42 || node.op == 47 || node.op == 37 ||
+            node.op == 38 || node.op == 124 || node.op == 94 || node.op == 106 || node.op == 107)) { return false; }
+        return KrtNativeUntypedIntegerLiteral(node.left) && KrtNativeUntypedIntegerLiteral(node.right);
+    }
+    return false;
+}
+
+void KrtNativeWidenLiteralResult(KrtAstNode result) {
+    result.native_width = 8; result.native_bits = 64;
+    result.native_base_width = 8; result.native_storage_size = 8; result.native_alignment = 8;
+    result.native_unsigned = false; result.native_boolean = false; result.native_character = false;
+}
+
 void KrtNativePromoteNumber(KrtAstNode result, KrtAstNode left, KrtAstNode right, bool shift) {
     KrtNativeCopyType(result, left);
     result.native_character = false;
@@ -710,6 +736,9 @@ void KrtNativePromoteNumber(KrtAstNode result, KrtAstNode left, KrtAstNode right
         result.native_bits = precision; result.native_wide = true; result.native_width = 16;
         result.native_storage_size=16;result.native_alignment=16;
         result.native_unsigned = unsigned_value; result.native_boolean = false; return;
+    }
+    if (KrtNativeUntypedIntegerLiteral(left) && KrtNativeUntypedIntegerLiteral(right)) {
+        KrtNativeWidenLiteralResult(result); return;
     }
     // Re.KrtC keeps the larger declared integer precision. At equal widths
     // either unsigned operand makes the result unsigned. The default mode
@@ -1022,6 +1051,7 @@ bool KrtNativeBindExpression(KrtAstNode node, KrtNativeBinding binding) {
                 node.left.native_array || node.left.native_string)) { return KrtNativeBindingError(binding,node); }
         else if ((node.op == 45 || node.op == 126 || node.op == 43) && node.native_width < 4) { node.native_width = 4; node.native_bits = 32; node.native_unsigned = false; node.native_character = false; }
         else if (node.op == 33) { node.native_nullable = false; node.native_pointee_nullable = 0; node.native_pointer_depth = 0; node.native_function_pointer = null; node.native_type = null; node.native_bits = 8; node.native_wide = false; node.native_float = 0; node.native_width = 1; node.native_unsigned = true; node.native_boolean = true; node.native_stride = 0; node.native_string = false; node.native_array = false; node.native_fixed_length = 0; node.native_element_type = null; }
+        if ((node.op == 43 || node.op == 45 || node.op == 126) && KrtNativeUntypedIntegerLiteral(node.left)) { KrtNativeWidenLiteralResult(node); }
         return true;
     }
     if (node.kind == KrtAstKind.Binary || node.kind == KrtAstKind.Ternary) {
