@@ -570,8 +570,27 @@ bool KrtKroBeginText(KrtKroObject object, int32 word_capacity) {
     return true;
 }
 
+bool KrtKroGrowText(KrtKroObject object, int32 required_words) {
+    if (object == null || object.text_words == null || required_words <= 0 || required_words > 16777216) { return false; }
+    int32 capacity = object.text_word_count;
+    if (capacity < 4096) { capacity = 4096; }
+    while (capacity < required_words) {
+        if (capacity > 8388608) { capacity = 16777216; }
+        else { capacity = capacity * 2; }
+    }
+    int32[] grown = new int32[capacity];
+    int32 index = 0;
+    while (index < object.text_word_count) { grown[index] = object.text_words[index]; index = index + 1; }
+    delete object.text_words;
+    object.text_words = grown;
+    object.text_word_count = capacity;
+    return true;
+}
+
 bool KrtKroEmitTextByte(KrtKroObject object, int32 offset, int32 value) {
-    if (object == null || object.text_words == null || offset < 0 || offset >= object.text_word_count * 4 || value < 0 || value > 255) { return false; }
+    if (object == null || object.text_words == null || object.text_word_count <= 0 || object.text_word_count > 16777216 ||
+        offset < 0 || value < 0 || value > 255) { return false; }
+    if (offset >= object.text_word_count * 4 && !KrtKroGrowText(object, offset / 4 + 1)) { return false; }
     int32 word_index = offset / 4;
     int32 shift = (offset % 4) * 8;
     int32 mask = 255 << shift;
@@ -3125,37 +3144,41 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
         module.function_count > module.count || module.ops == null || module.args == null || module.extra == null ||
         module.starts == null || module.local_counts == null || module.parameter_counts == null || (!module.library_mode && module.entry < 0) || module.entry >= module.function_count ||
         module.data_length < 0 || module.data_length > 2147483646) { return false; }
-    int64 estimated = (int64)module.function_count*640 + module.data_length + 4096;
+    // Size the initial text buffer from the emission paths below. The hint
+    // only avoids repeated growth; KrtKroEmitTextByte grows the buffer when a
+    // large module exceeds it, up to the 64 MiB text limit.
+    int64 estimated = (int64)module.function_count*128 + module.data_length + 4096;
     KrtForeignCallbackSignature estimate_callback=module.foreign_callbacks;
-    while(estimate_callback!=null){estimated=estimated+4096+(int64)estimate_callback.signature.parameter_count*384;estimate_callback=estimate_callback.next;}
+    while(estimate_callback!=null){estimated=estimated+1024+(int64)estimate_callback.signature.parameter_count*128;estimate_callback=estimate_callback.next;}
     int32 estimate_function = 0;
     while (estimate_function < module.function_count) {
         estimated = estimated+(int64)module.local_counts[estimate_function]*8;
         // Entry-path expressions have a bounded emission budget independent
         // of their ordinary SSA body, so reserve that optional text explicitly.
-        if(KrtKroSsaLeafSignature(ssa,estimate_function,foreign_plans.declarations[estimate_function])){estimated=estimated+4096;}
+        if(KrtKroSsaLeafSignature(ssa,estimate_function,foreign_plans.declarations[estimate_function])){estimated=estimated+512;}
         estimate_function = estimate_function+1;
     }
     int32 estimate_index = 0;
     while (estimate_index < ssa.count) {
         int32 operation = ssa.ops[estimate_index];
-        if(operation==45){KrtForeignCallPlan address_estimate=KrtForeignTargetPlan(foreign_plans,(int32)ssa.args[estimate_index]);if(address_estimate!=null){estimated=estimated+4096+(int64)address_estimate.parameter_count*384;}}
-        if (operation == 101 && ssa.uses[estimate_index] > 0) { estimated = estimated+(int64)ssa.operand_counts[estimate_index]*128; }
+        if(operation==45){KrtForeignCallPlan address_estimate=KrtForeignTargetPlan(foreign_plans,(int32)ssa.args[estimate_index]);if(address_estimate!=null){estimated=estimated+1024+(int64)address_estimate.parameter_count*128;}}
+        if (operation == 101 && ssa.uses[estimate_index] > 0) { estimated = estimated+(int64)ssa.operand_counts[estimate_index]*32; }
         else if (operation != 0) {
-            estimated = estimated+64+(int64)ssa.operand_counts[estimate_index]*16;
-            if (operation == 24) { estimated = estimated+128; }
-            if (operation >= 35 && operation <= 54) { estimated = estimated+512; }
-            if (operation >= 60 && operation <= 69) { estimated = estimated+1024; }
-            if (operation == 75) { estimated=estimated+160; }
-            if (operation == 22 && (ssa.extra[estimate_index] == 16 || ssa.extra[estimate_index] == -16)) { estimated = estimated+256; }
+            estimated = estimated+24+(int64)ssa.operand_counts[estimate_index]*8;
+            if (operation == 24) { estimated = estimated+64; }
+            if (operation >= 35 && operation <= 54) { estimated = estimated+256; }
+            if (operation >= 60 && operation <= 69) { estimated = estimated+512; }
+            if (operation == 75) { estimated=estimated+96; }
+            if (operation == 22 && (ssa.extra[estimate_index] == 16 || ssa.extra[estimate_index] == -16)) { estimated = estimated+128; }
         }
         estimate_index = estimate_index+1;
     }
-    if (estimated > 67108860) { return false; }
+    int64 text_limit = 67108864;
+    if (estimated > text_limit) { estimated = text_limit; }
     int32 capacity = (int32)estimated;
     if (capacity < 4096) { capacity = 4096; }
     int32 words = (capacity + 3) / 4;
-    if (words > 16777216) { return false; }
+    if (words > 16777216) { words = 16777216; }
     if (!KrtKroBeginText(output, words)) { return false; }
     int32[] block_offsets = new int32[ssa.block_count];
     int32[] function_offsets = new int32[module.function_count];
@@ -3731,7 +3754,7 @@ bool KrtKroEmitSsaModule(KrtSsaModule ssa, KrtKroObject output) {
     if(!KrtKroPlatformPatch(output)){return false;}
     int32 data_base = pc;
     if (module.data_length > 0) {
-        if (module.data_storage == null || pc + module.data_length > capacity) { return false; }
+        if (module.data_storage == null || (int64)pc + (int64)module.data_length > text_limit) { return false; }
         int32 data_index = 0; while (data_index < module.data_length) { if (!KrtKroNativeByte(output, ref pc, (int32)module.data_storage[data_index])) { return false; } data_index = data_index + 1; }
     }
     int32 patch = 0;
