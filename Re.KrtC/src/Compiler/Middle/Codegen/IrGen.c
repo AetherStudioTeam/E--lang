@@ -41,6 +41,36 @@ static const char** krt_ir_get_namespace_path(KrtIRBuilder* builder, int* out_co
 #define KRT_IRGEN_MMAP_SHARED 3
 #define KRT_IRGEN_MMAP_ANONYMOUS 0x22
 
+static bool is_string_expression(KrtIRBuilder* builder, ASTNode* expr);
+
+static KrtTokenType irgen_result_storage_type(const KrtFunctionType* fn) {
+    if (!fn) {
+        return TOKEN_EOF;
+    }
+    return fn->result.is_array ? TOKEN_EOF : KrtSourceStorage(fn->result);
+}
+
+static KrtTokenType irgen_function_decl_return_type(const ASTNode* stmt) {
+    if (!stmt) {
+        return TOKEN_EOF;
+    }
+    if (stmt->function_type) {
+        return irgen_result_storage_type(stmt->function_type);
+    }
+    return stmt->type == AST_STATIC_FUNCTION_DECLARATION ? stmt->data.static_function_decl.return_type
+                                                         : stmt->data.function_decl.return_type;
+}
+
+static bool irgen_cast_materializes_array(KrtIRBuilder* builder, ASTNode* expr) {
+    if (!KrtAstIsArrayView(expr) || expr->data.cast_expr.target_type != TOKEN_UINT8) {
+        return false;
+    }
+    ASTNode* value = expr->data.cast_expr.expression;
+    return value && (is_string_expression(builder, value) ||
+                     (!KrtSourceIsPointer(value->resolved_type) &&
+                      (value->resolved_type.token == TOKEN_STRING || value->resolved_type.token == TOKEN_TYPE_STRING)));
+}
+
 static int irgen_size_from_token(KrtTokenType t) {
     if (KrtTokenIntegerBits(t)) {
         return KrtTokenIntegerSize(t);
@@ -75,6 +105,9 @@ static int irgen_size_from_token(KrtTokenType t) {
 static KrtTokenType irgen_array_expression_element_type(KrtIRBuilder* builder, ASTNode* expr) {
     if (!expr || KrtSourceIsPointer(expr->resolved_type)) {
         return TOKEN_EOF;
+    }
+    if (expr->resolved_type.is_array) {
+        return expr->resolved_type.token;
     }
     if (expr->type == AST_NEW_ARRAY_EXPRESSION) {
         return expr->data.new_array_expr.type_token;
@@ -147,6 +180,9 @@ static int irgen_array_element_size(KrtIRBuilder* builder, ASTNode* array_expr) 
  * header would fault. */
 static int irgen_array_is_managed(KrtIRBuilder* builder, ASTNode* expr) {
     if (!expr) {
+        return 1;
+    }
+    if (irgen_cast_materializes_array(builder, expr)) {
         return 1;
     }
     if (KrtAstIsArrayView(expr)) {
@@ -2219,7 +2255,7 @@ static KrtIRValue irgen_expr_call(KrtIRBuilder* builder, ASTNode* expr) {
                 if (irgen_emit_virtual_dispatch(builder, owner_class, func_name, call_func_name, iargs, ac,
                                                 &dispatched)) {
                     if (expr->function_type) {
-                        dispatched = KrtIrTyped(builder, dispatched, KrtSourceStorage(expr->function_type->result));
+                        dispatched = KrtIrTyped(builder, dispatched, irgen_result_storage_type(expr->function_type));
                     }
                     KRT_IRGEN_SAFE_FREE(iargs);
                     KRT_IRGEN_SAFE_FREE(fallback_mangled);
@@ -2227,7 +2263,7 @@ static KrtIRValue irgen_expr_call(KrtIRBuilder* builder, ASTNode* expr) {
                 }
                 KrtIRValue iresult = KrtIrCall(builder, call_func_name, iargs, ac + 1);
                 if (expr->function_type) {
-                    iresult = KrtIrTyped(builder, iresult, KrtSourceStorage(expr->function_type->result));
+                    iresult = KrtIrTyped(builder, iresult, irgen_result_storage_type(expr->function_type));
                 }
                 KRT_IRGEN_SAFE_FREE(iargs);
                 KRT_IRGEN_SAFE_FREE(fallback_mangled);
@@ -2324,7 +2360,7 @@ static KrtIRValue irgen_expr_call(KrtIRBuilder* builder, ASTNode* expr) {
     } else {
         result = KrtIrCall(builder, call_func_name, args, expr->data.call.argument_count);
         if (expr->function_type) {
-            result = KrtIrTyped(builder, result, KrtSourceStorage(expr->function_type->result));
+            result = KrtIrTyped(builder, result, irgen_result_storage_type(expr->function_type));
         }
     }
     KRT_IRGEN_SAFE_FREE(args);
@@ -2463,7 +2499,7 @@ static KrtIRValue irgen_expr_lambda_expression(KrtIRBuilder* builder, ASTNode* e
     }
     params[count].name = "__krt_env";
     params[count].type = TOKEN_UINT64;
-    KrtTokenType result = KrtSourceStorage(expr->resolved_type.function->result);
+    KrtTokenType result = irgen_result_storage_type(expr->resolved_type.function);
     KrtIRFunction* function = KrtIrFunctionCreate(builder, name, params, count + 1, result);
     KRT_FREE(params);
     KRT_IRGEN_CHECK_ALLOC(function, void_val_return());
@@ -2606,6 +2642,36 @@ static KrtIRValue irgen_expr_tuple_expression(KrtIRBuilder* builder, ASTNode* ex
     }
     return tuple_ptr;
 }
+static KrtIRValue irgen_materialize_string_array(KrtIRBuilder* builder, KrtIRValue string) {
+    char kn[64], cl[64], bl[64], el[64];
+    int id = builder->label_counter++;
+    snprintf(kn, sizeof(kn), "__bca_%d", id);
+    snprintf(cl, sizeof(cl), "bca_chk_%d", id);
+    snprintf(bl, sizeof(bl), "bca_body_%d", id);
+    snprintf(el, sizeof(el), "bca_end_%d", id);
+
+    string = KrtIrCast(builder, string, TOKEN_UINT64);
+    KrtIRValue length = irgen_synth_strlen(builder, string);
+    KrtIRValue array = irgen_allocate_memory(builder, length);
+
+    KrtIrAlloc(builder, kn);
+    KrtIrStore(builder, kn, KRT_IMM_ZERO(builder));
+    KrtIRBasicBlock* chk = KrtIrBlockCreate(builder, cl);
+    KrtIRBasicBlock* bod = KrtIrBlockCreate(builder, bl);
+    KrtIRBasicBlock* fin = KrtIrBlockCreate(builder, el);
+    KrtIrJump(builder, chk);
+    KrtIrBlockSetCurrent(builder, chk);
+    KrtIRValue k = KrtIrLoad(builder, kn);
+    KrtIrBranch(builder, KrtIrCompare(builder, KRT_IR_LT, k, length), bod, fin);
+    KrtIrBlockSetCurrent(builder, bod);
+    KrtIRValue byte = KrtIrLoadPtrSized(builder, KrtIrAdd(builder, string, k), 0, 1);
+    KrtIrArrayStoreSized(builder, array, k, byte, 1);
+    KrtIrStore(builder, kn, KrtIrAdd(builder, k, KrtIrImm(builder, 1)));
+    KrtIrJump(builder, chk);
+    KrtIrBlockSetCurrent(builder, fin);
+    return irgen_mark_array_length(builder, array, length);
+}
+
 /* Unboxing: a cast from object to a scalar checks the box tag and loads the
  * payload; a mismatched box yields zero. */
 static KrtIRValue irgen_expr_cast_expression(KrtIRBuilder* builder, ASTNode* expr) {
@@ -2615,6 +2681,9 @@ static KrtIRValue irgen_expr_cast_expression(KrtIRBuilder* builder, ASTNode* exp
         return irgen_checked_cast(builder, val, expr->declared_type, false, NULL);
     }
     if (expr->data.cast_expr.target_is_pointer) {
+        if (irgen_cast_materializes_array(builder, expr)) {
+            return irgen_materialize_string_array(builder, val);
+        }
         return KrtIrCast(builder, val, expr->declared_type.pointer_depth ? TOKEN_UINT64 : TOKEN_EOF);
     }
     if (expr->data.cast_expr.target_type == TOKEN_OBJECT) {
@@ -3881,7 +3950,7 @@ static void irgen_stmt_function_declaration(KrtIRBuilder* builder, ASTNode* stmt
 
     const char* func_name = mangled_name ? mangled_name : stmt->data.function_decl.name;
     KrtIRFunction* func = KrtIrFunctionCreate(builder, func_name, params, stmt->data.function_decl.parameter_count,
-                                              stmt->data.function_decl.return_type);
+                                              irgen_function_decl_return_type(stmt));
 
     if (strcmp(stmt->data.function_decl.name, "main") == 0) {
         builder->module->main_function = func;
@@ -4077,7 +4146,7 @@ static void irgen_stmt_class_declaration(KrtIRBuilder* builder, ASTNode* stmt) {
                         break;
                     }
                     KrtIRFunction* func =
-                        KrtIrFunctionCreate(builder, mangled, params, pc + 1, member->data.function_decl.return_type);
+                        KrtIrFunctionCreate(builder, mangled, params, pc + 1, irgen_function_decl_return_type(member));
                     KrtIrFunctionSetEntry(builder, func);
                     KRT_IRGEN_FREE(params);
 
@@ -4291,7 +4360,7 @@ static void irgen_stmt_static_function_declaration(KrtIRBuilder* builder, ASTNod
 
     KrtIRFunction* func =
         KrtIrFunctionCreate(builder, function_name, params, stmt->data.static_function_decl.parameter_count,
-                            stmt->data.static_function_decl.return_type);
+                            irgen_function_decl_return_type(stmt));
     KrtIRFunction* saved_func = builder->current_function;
     KrtIrFunctionSetEntry(builder, func);
     KRT_IRGEN_SAFE_FREE(params);
@@ -4542,8 +4611,8 @@ static void irgen_declare_functions(KrtIRBuilder* builder, ASTNode* ast) {
         char* mangled = irgen_is_entry_name(name)
                             ? NULL
                             : name_mangle_function(ns_path, name, stmt->data.function_decl.parameter_types, count);
-        KrtIRFunction* function =
-            KrtIrFunctionCreate(builder, mangled ? mangled : name, params, count, stmt->data.function_decl.return_type);
+        KrtIRFunction* function = KrtIrFunctionCreate(builder, mangled ? mangled : name, params, count,
+                                                      irgen_function_decl_return_type(stmt));
         // The single-module Linux seed supplies both reserved runtime hooks.
         // Resolve them as a pair before lowering any body, including handlers.
         if (ast->type == AST_PROGRAM && ns_count == 0 && count == 1 && params[0].type == TOKEN_INT64 &&

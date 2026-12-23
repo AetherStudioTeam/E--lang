@@ -1028,6 +1028,9 @@ KrtIRValue KrtIrCallIndirect(KrtIRBuilder* builder, KrtIRValue callee, KrtIRValu
         return (KrtIRValue){.type = KRT_IR_VALUE_VOID};
     }
     for (int i = 0; i < declared; i++) {
+        if (signature->parameters[i].is_array || signature->parameters[i].is_array_parameter) {
+            continue;
+        }
         args[i] = KrtIrCast(builder, args[i], KrtSourceAbiStorage(signature->parameters[i]));
     }
     args[declared] = KrtIrCast(builder, args[declared], TOKEN_UINT64);
@@ -1039,7 +1042,7 @@ KrtIRValue KrtIrCallIndirect(KrtIRBuilder* builder, KrtIRValue callee, KrtIRValu
     for (int i = 0; i < count; i++) {
         ir_add_operand(inst, args[i]);
     }
-    inst->result.value_type = KrtSourceStorage(signature->result);
+    inst->result.value_type = signature->result.is_array ? TOKEN_EOF : KrtSourceStorage(signature->result);
     builder->current_function->has_calls = 1;
     return inst->result;
 }

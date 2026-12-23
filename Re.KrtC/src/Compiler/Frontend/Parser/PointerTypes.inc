@@ -132,6 +132,7 @@ bool KrtParseSourceType(Parser* parser, KrtSourceType* type) {
             type->pointee_nullable = ((type->pointee_nullable << 1) | type->nullable) << (levels - 1);
             type->nullable = false;
             type->pointer_depth += levels;
+            type->is_array = false;
             if (parser->current_token.type == TOKEN_MUL_ASSIGN) {
                 parser->current_token.type = TOKEN_ASSIGN;
                 break;
@@ -140,6 +141,16 @@ bool KrtParseSourceType(Parser* parser, KrtSourceType* type) {
         } else if (parser->current_token.type == TOKEN_QUESTION && !type->nullable) {
             type->nullable = true;
             parser_advance(parser);
+        } else if (parser->current_token.type == TOKEN_LEFT_BRACKET && !type->pointer_depth && !type->function) {
+            Token close = lexer_peek_token(parser->lexer);
+            bool empty = close.type == TOKEN_RIGHT_BRACKET;
+            token_free(&close);
+            if (!empty) {
+                break;
+            }
+            parser_advance(parser);
+            parser_advance(parser);
+            type->is_array = true;
         } else {
             break;
         }

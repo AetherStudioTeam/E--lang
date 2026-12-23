@@ -185,6 +185,8 @@ static bool semantic_check_call_signature(SemanticAnalyzer* analyzer, ASTNode* c
     if (!fn) {
         return true;
     }
+    call_expr->function_type = fn;
+    call_expr->resolved_type = fn->result;
     if (fn->parameter_count != call_expr->data.call.argument_count) {
         semantic_analyzer_add_error_at(analyzer, call_expr, "Function '%s' expects %d argument(s), got %d",
                                        call_expr->data.call.name, fn->parameter_count,

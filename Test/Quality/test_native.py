@@ -70,5 +70,40 @@ int32 main() {
 """)
 
 
+    def test_seed_krtc_byte_arrays_and_top_level_variables(self):
+        hotspots.NativeCodeSize().compile_run("""
+byte[] Lit(string s) {
+    return (byte[])s;
+}
+int64 First(byte[] b, int64 len) {
+    if (len <= 0) { return -1; }
+    return (int64)b[0] & 255;
+}
+byte[] Values() {
+    return [1, 3, 5, 7];
+}
+int64 global_value = 5;
+int32 main() {
+    byte[] b = Lit("abcd");
+    if (b.Length != 4) { return 1; }
+    if ((int32)b[0] != 97 || (int32)b[3] != 100) { return 2; }
+    b[1] = 120;
+    if ((int32)b[1] != 120) { return 3; }
+    if (First(b, 4) != 97) { return 4; }
+    if (First((byte[])"abcd", 4) != 97) { return 5; }
+    byte[] values = Values();
+    if (values.Length != 4 || (int32)values[0] != 1 || (int32)values[3] != 7) { return 6; }
+    if (global_value != 5) { return 7; }
+    global_value = 9;
+    if (global_value != 9) { return 8; }
+    char[] chars = (char[])"abcd";
+    int32 length = 0;
+    while (chars[length] != '\\0') { length++; }
+    if (length != 4) { return 9; }
+    return 0;
+}
+""")
+
+
 if __name__ == "__main__":
     unittest.main()
