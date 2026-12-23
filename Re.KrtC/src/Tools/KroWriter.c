@@ -64,55 +64,55 @@ typedef struct KROWriter {
 
 static bool allocate_writer_buffers(KROWriter* writer) {
     writer->text_capacity = INITIAL_CAPACITY;
-    writer->text = (uint8_t*)malloc(writer->text_capacity);
+    writer->text = (uint8_t*)KRT_MALLOC(writer->text_capacity);
     if (!writer->text) {
         return false;
     }
 
     writer->data_capacity = INITIAL_CAPACITY;
-    writer->data = (uint8_t*)malloc(writer->data_capacity);
+    writer->data = (uint8_t*)KRT_MALLOC(writer->data_capacity);
     if (!writer->data) {
         return false;
     }
 
     writer->rodata_capacity = INITIAL_CAPACITY;
-    writer->rodata = (uint8_t*)malloc(writer->rodata_capacity);
+    writer->rodata = (uint8_t*)KRT_MALLOC(writer->rodata_capacity);
     if (!writer->rodata) {
         return false;
     }
 
     writer->sym_capacity = 64;
-    writer->symbols = (KROSymbol*)calloc(writer->sym_capacity, sizeof(KROSymbol));
+    writer->symbols = (KROSymbol*)KRT_CALLOC(writer->sym_capacity, sizeof(KROSymbol));
     if (!writer->symbols) {
         return false;
     }
 
     writer->text_relocs.capacity = 16;
-    writer->text_relocs.relocs = (KRORelocation*)calloc(writer->text_relocs.capacity, sizeof(KRORelocation));
+    writer->text_relocs.relocs = (KRORelocation*)KRT_CALLOC(writer->text_relocs.capacity, sizeof(KRORelocation));
     if (!writer->text_relocs.relocs) {
         return false;
     }
 
     writer->data_relocs.capacity = 16;
-    writer->data_relocs.relocs = (KRORelocation*)calloc(writer->data_relocs.capacity, sizeof(KRORelocation));
+    writer->data_relocs.relocs = (KRORelocation*)KRT_CALLOC(writer->data_relocs.capacity, sizeof(KRORelocation));
     if (!writer->data_relocs.relocs) {
         return false;
     }
 
     writer->rodata_relocs.capacity = 16;
-    writer->rodata_relocs.relocs = (KRORelocation*)calloc(writer->rodata_relocs.capacity, sizeof(KRORelocation));
+    writer->rodata_relocs.relocs = (KRORelocation*)KRT_CALLOC(writer->rodata_relocs.capacity, sizeof(KRORelocation));
     if (!writer->rodata_relocs.relocs) {
         return false;
     }
 
     writer->bss_relocs.capacity = 16;
-    writer->bss_relocs.relocs = (KRORelocation*)calloc(writer->bss_relocs.capacity, sizeof(KRORelocation));
+    writer->bss_relocs.relocs = (KRORelocation*)KRT_CALLOC(writer->bss_relocs.capacity, sizeof(KRORelocation));
     if (!writer->bss_relocs.relocs) {
         return false;
     }
 
     writer->string_capacity = STRING_INITIAL_CAPACITY;
-    writer->strings = (char*)malloc(writer->string_capacity);
+    writer->strings = (char*)KRT_MALLOC(writer->string_capacity);
     if (!writer->strings) {
         return false;
     }
@@ -123,7 +123,7 @@ static bool allocate_writer_buffers(KROWriter* writer) {
 }
 
 KROWriter* kro_writer_create(uint32_t arch) {
-    KROWriter* writer = (KROWriter*)calloc(1, sizeof(KROWriter));
+    KROWriter* writer = (KROWriter*)KRT_CALLOC(1, sizeof(KROWriter));
     if (!writer) {
         return NULL;
     }
@@ -145,17 +145,17 @@ void kro_writer_destroy(KROWriter* writer) {
         return;
     }
 
-    free(writer->text);
-    free(writer->data);
-    free(writer->rodata);
-    free(writer->symbols);
-    free(writer->symbol_slots);
-    free(writer->text_relocs.relocs);
-    free(writer->data_relocs.relocs);
-    free(writer->rodata_relocs.relocs);
-    free(writer->bss_relocs.relocs);
-    free(writer->strings);
-    free(writer);
+    KRT_FREE(writer->text);
+    KRT_FREE(writer->data);
+    KRT_FREE(writer->rodata);
+    KRT_FREE(writer->symbols);
+    KRT_FREE(writer->symbol_slots);
+    KRT_FREE(writer->text_relocs.relocs);
+    KRT_FREE(writer->data_relocs.relocs);
+    KRT_FREE(writer->rodata_relocs.relocs);
+    KRT_FREE(writer->bss_relocs.relocs);
+    KRT_FREE(writer->strings);
+    KRT_FREE(writer);
 }
 
 static bool ensure_capacity(uint8_t** buffer, uint32_t* capacity, uint32_t required) {
@@ -168,7 +168,7 @@ static bool ensure_capacity(uint8_t** buffer, uint32_t* capacity, uint32_t requi
         new_capacity = required;
     }
 
-    uint8_t* new_buffer = (uint8_t*)realloc(*buffer, new_capacity);
+    uint8_t* new_buffer = (uint8_t*)KRT_REALLOC(*buffer, new_capacity);
     if (!new_buffer) {
         return false;
     }
@@ -261,7 +261,7 @@ static bool align_offset(uint32_t value, uint32_t alignment, uint32_t* result) {
     return true;
 }
 
-bool kro_patch_code(KROWriter* writer, uint32_t offset, const void* data, uint32_t size) {
+bool KrtPatchCode(KROWriter* writer, uint32_t offset, const void* data, uint32_t size) {
     if (!writer || !data || size == 0 || size > writer->text_offset || offset > writer->text_offset - size) {
         return false;
     }
@@ -351,7 +351,7 @@ static int64_t add_string(KROWriter* writer, const char* str) {
             new_capacity *= 2;
         }
 
-        char* new_strings = (char*)realloc(writer->strings, new_capacity);
+        char* new_strings = (char*)KRT_REALLOC(writer->strings, new_capacity);
         if (!new_strings) {
             writer->error_count++;
             KrtError("KRO string table allocation failed");
@@ -389,7 +389,7 @@ static int append_symbol(KROWriter* writer, const char* name, uint8_t type, uint
             writer->error_count++;
             return -1;
         }
-        KROSymbol* symbols = (KROSymbol*)realloc(writer->symbols, capacity * sizeof(KROSymbol));
+        KROSymbol* symbols = (KROSymbol*)KRT_REALLOC(writer->symbols, capacity * sizeof(KROSymbol));
         if (!symbols) {
             writer->error_count++;
             return -1;
@@ -458,11 +458,11 @@ static bool sync_symbol_index(KROWriter* writer) {
         capacity *= 2;
     }
     if (writer->slot_capacity != capacity) {
-        uint32_t* slots = (uint32_t*)calloc(capacity, sizeof(uint32_t));
+        uint32_t* slots = (uint32_t*)KRT_CALLOC(capacity, sizeof(uint32_t));
         if (!slots) {
             return false;
         }
-        free(writer->symbol_slots);
+        KRT_FREE(writer->symbol_slots);
         writer->symbol_slots = slots;
         writer->slot_capacity = capacity;
         writer->indexed_count = 0;
@@ -511,7 +511,7 @@ static bool add_reloc_to_list(RelocList* list, const KRORelocation* reloc) {
         if (new_capacity < 16) {
             new_capacity = 16;
         }
-        KRORelocation* new_relocs = (KRORelocation*)realloc(list->relocs, new_capacity * sizeof(KRORelocation));
+        KRORelocation* new_relocs = (KRORelocation*)KRT_REALLOC(list->relocs, new_capacity * sizeof(KRORelocation));
         if (!new_relocs) {
             return false;
         }
