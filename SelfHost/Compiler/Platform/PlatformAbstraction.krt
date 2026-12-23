@@ -198,7 +198,7 @@ bool KrtDriverFileExists(int64 path) { return (KrtDriverFileMode(path, true) & 6
 
 bool KrtDriverIsDirectory(int64 path) { return (KrtDriverFileMode(path, true) & 61440) == 16384; }
 
-int64 KrtDriverPlatform() { return __krt_target_windows()?(int64)"windows":(int64)"linux"; }
+int64 KrtDriverPlatform() { return __krt_target_windows()?(int64)"windows":(__krt_target_minios()?(int64)"minios":(int64)"linux"); }
 
 int64 KrtDriverCurrentDirectory() {
     int64 buffer = KrtDriverAlloc(16384);
@@ -481,9 +481,9 @@ int64 KrtDriverGetEnv(string name) {
             if(host==0){return (int64)"";}
             KrtDriverEnvironment=host;
         } else {
-        KrtDriverEnvironment = buffer.data;
         // Two terminators make the environment traversal independent of size.
         int64 copy = KrtDriverAlloc(buffer.length + 2);
+        if (copy == 0) { return (int64)""; }
         unsafe(using krt.mem;) {
             byte* source = (byte*)buffer.data; byte* target = (byte*)copy; int64 index = 0;
             while (index < buffer.length) { target[index] = source[index]; index = index + 1; }

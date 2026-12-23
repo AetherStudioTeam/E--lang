@@ -56,22 +56,39 @@ void KrtPackageShaUpdate(KrtPackageSha256 hash,int64 data,int64 length){
     }
 }
 
+void KrtPackageShaDispose(KrtPackageSha256 hash){
+    delete hash.state;delete hash.constants;delete hash.block;delete hash.words;delete hash;
+}
+
 int64 KrtPackageShaFinish(KrtPackageSha256 hash){
     uint64 bits=hash.length*8;int32 position=hash.count;hash.count=hash.count+1;hash.block[position]=128;
     if(hash.count>56){while(hash.count<64){position=hash.count;hash.count=hash.count+1;hash.block[position]=0;}KrtPackageShaBlock(hash);hash.count=0;}
     while(hash.count<56){position=hash.count;hash.count=hash.count+1;hash.block[position]=0;}
     int32 i=0;while(i<8){hash.block[56+i]=(byte)(bits>>(56-i*8));i++;}KrtPackageShaBlock(hash);
     int64 result=KrtDriverAlloc(65);
+    if(result==0){KrtPackageShaDispose(hash);return 0;}
     unsafe(using krt.mem;){byte* output=(byte*)result;byte* digits=(byte*)(int64)"0123456789abcdef";i=0;
         while(i<32){int32 value=(int32)((hash.state[i/4]>>(24-(i%4)*8))&255);output[i*2]=digits[value>>4];output[i*2+1]=digits[value&15];i++;}output[64]=0;
     }
-    delete hash.state;delete hash.constants;delete hash.block;delete hash.words;delete hash;return result;
+    KrtPackageShaDispose(hash);return result;
 }
 
 int64 KrtPackageHashBytes(int64 data,int64 length){KrtPackageSha256 hash=KrtPackageShaNew();KrtPackageShaUpdate(hash,data,length);return KrtPackageShaFinish(hash);}
 
+static int64 KrtPackageHashBuffer = 0;
+
 int64 KrtPackageHashFile(int64 path){
-    int64 fd=__KrtHostOpen(path,0,0);if(fd<0){return 0;}KrtPackageSha256 hash=KrtPackageShaNew();int64 buffer=KrtDriverAlloc(65536);
-    while(true){int64 count=__KrtHostRead(fd,buffer,65536);if(count==-4){continue;}if(count<0){__KrtHostClose(fd);return 0;}if(count==0){break;}KrtPackageShaUpdate(hash,buffer,count);}
+    int64 fd=__KrtHostOpen(path,0,0);if(fd<0){return 0;}
+    KrtPackageSha256 hash=KrtPackageShaNew();
+    if(KrtPackageHashBuffer==0){KrtPackageHashBuffer=KrtDriverAlloc(65536);}
+    int64 buffer=KrtPackageHashBuffer;
+    if(buffer==0){__KrtHostClose(fd);KrtPackageShaDispose(hash);return 0;}
+    while(true){
+        int64 count=__KrtHostRead(fd,buffer,65536);
+        if(count==-4){continue;}
+        if(count<0){__KrtHostClose(fd);KrtPackageShaDispose(hash);return 0;}
+        if(count==0){break;}
+        KrtPackageShaUpdate(hash,buffer,count);
+    }
     __KrtHostClose(fd);return KrtPackageShaFinish(hash);
 }

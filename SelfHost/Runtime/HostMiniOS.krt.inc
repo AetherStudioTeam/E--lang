@@ -38,7 +38,14 @@ int32 __KrtHostMkdir(int64 path,int32 mode){return (int32)syscall(35,path,0,0,0,
 int32 __KrtHostRemoveFile(int64 path){return (int32)syscall(19,path,0,0,0,0,0);}
 int32 __KrtHostRemoveDirectory(int64 path){return (int32)syscall(36,path,0,0,0,0,0);}
 int32 __KrtHostChmod(int64 path,int32 mode){return -38;}
-int32 __KrtHostRename(int64 first,int64 second,bool replace){return (int32)syscall(30,first,second,0,0,0,0);}
+int32 __KrtHostRename(int64 first,int64 second,bool replace){
+    if(!replace){
+        int32 result=(int32)syscall(81,first,second,0,0,0,0);
+        if(result!=-38){return result;}
+        if(__KrtHostFileMode(second,false)!=0){return -17;}
+    }
+    return (int32)syscall(30,first,second,0,0,0,0);
+}
 int64 __KrtHostProcessId(){return syscall(3,0,0,0,0,0,0);}
 int64 __KrtHostDirectoryOpen(int64 directory){return syscall(18,directory,0,0,0,0,0);}
 int64 __KrtHostDirectoryRead(int64 handle,int64 buffer,int64 capacity){
@@ -72,8 +79,7 @@ int64 __KrtHostTemporaryDirectory(){return (int64)"/home";}
 int64 __KrtHostFindExecutable(int64 name){return 0;}
 int64 __KrtHostProcessStart(int64 executable,int64 arguments,int64 log,bool inherit){
     unsafe(using krt.mem;){
-        if(log==0&&inherit){}
-        // Packed SYS_SPAWN_ARGS (76): 512 arguments, 65536 bytes, preserves empty tokens.
+        // Packed SYS_EXEC_ARGS (75): 512 arguments, 65536 bytes, preserves empty tokens.
         // Heap-map the block; a 66 KiB stackalloc is too large and can emit a Linux stack probe.
         int64 raw=__KrtHostAllocate(66568);
         if(raw==0){return -12;}
@@ -92,9 +98,14 @@ int64 __KrtHostProcessStart(int64 executable,int64 arguments,int64 log,bool inhe
             used=used+n+1;count=count+1;
         }
         header[1]=(uint32)count;
-        int64 result=syscall(76,executable,raw,0,0,0,0);
-        __KrtHostUnmap(raw,66568);
-        return result;
+        // MiniOS fork copies the parent environment and exec preserves it, so
+        // inherit=true matches native exec; inherit=false cannot clear it here.
+        int64 process=syscall(33,0,0,0,0,0,0);
+        if(process!=0){__KrtHostUnmap(raw,66568);return process;}
+        if(log!=0){int64 handle=__KrtHostOpen(log,577,384);if(handle<0||syscall(17,handle,1,0,0,0,0)<0||syscall(17,handle,2,0,0,0,0)<0){__krt_platform_exit(127);}if(handle!=1&&handle!=2){__KrtHostClose(handle);}}
+        syscall(75,executable,raw,0,0,0,0);
+        __krt_platform_exit(127);
+        return 0;
     }
 }
 int32 __KrtHostProcessWait(int64 process,bool block,ref int32 result){

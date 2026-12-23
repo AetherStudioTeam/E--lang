@@ -424,7 +424,7 @@ int64 KrtProjectObjectOutput(KrtProject project, int64 source) {
     else { relative = KrtProjectCat(KrtProjectCat((int64)"_external/",KrtProjectHex(KrtProjectHashString(14695981039346656037,source))),KrtProjectCat((int64)"-",KrtProjectName(source))); }
     int64 length = KrtDriverStringLength(relative); int64 dot = length;
     unsafe(using krt.mem;) { byte* bytes = (byte*)relative; while (dot > 0 && bytes[dot-1] != 46 && bytes[dot-1] != 47) { dot--; }
-        if (dot == 0 || bytes[dot-1] == 47) { dot = length+1; }
+        if (dot <= 1 || bytes[dot-1] == 47 || (dot >= 2 && bytes[dot-2] == 47)) { dot = length+1; }
     }
     relative = KrtProjectCat(KrtDriverCopyString(relative,dot-1),(int64)".kro");
     return KrtDriverAbsolutePath(KrtDriverJoinPath(KrtDriverJoinPath(project.directory,(int64)"obj"),relative));
@@ -549,6 +549,7 @@ int32 KrtProjectClean(KrtProject project) {
 
 int64 KrtProjectJsonQuote(int64 value) {
     int64 length = KrtDriverStringLength(value); int64 result = KrtDriverAlloc(length*6+3); int64 count = 0;
+    if (result == 0) { return 0; }
     unsafe(using krt.mem;) { byte* source = (byte*)value; byte* output = (byte*)result; byte* digits = (byte*)(int64)"0123456789abcdef"; output[count++] = 34; int64 i = 0;
         while (i < length) { int64 b = source[i++]; if (b == 34 || b == 92) { output[count++] = 92; output[count++] = (byte)b; }
             else if (b < 32) { output[count++] = 92; output[count++] = 117; output[count++] = 48; output[count++] = 48; output[count++] = digits[b/16]; output[count++] = digits[b%16]; }
@@ -584,10 +585,14 @@ int32 KrtProjectNew(KrtDriverOptions options) {
         companion_name = (int64)"drivers.krt"; companion_source = (int64)"void init_drivers() { }\n";
     }
     int64 filename = KrtDriverJoinPath(source_dir,source_name);
-    int64 configuration = KrtProjectCat((int64)"// Native Kairote project\nfunction Configure(Project p) {\n    p.Name(",KrtProjectJsonQuote(name));
-    configuration = KrtProjectCat(configuration,KrtProjectCat((int64)");\n    p.Type(",KrtProjectJsonQuote(kind)));
-    configuration = KrtProjectCat(configuration,(int64)");\n    p.Sources(\"src/**/*.krt\");\n    p.Output(");
-    configuration = KrtProjectCat(configuration,KrtProjectJsonQuote(KrtProjectCat((int64)"bin/${config}/",name))); configuration = KrtProjectCat(configuration,(int64)");\n}\n");
+    int64 quoted_name = KrtProjectJsonQuote(name);
+    int64 quoted_kind = KrtProjectJsonQuote(kind);
+    int64 quoted_output = KrtProjectJsonQuote(KrtProjectJoin((int64)"bin/${config}/",name));
+    int64 configuration = KrtProjectJoin((int64)"// Native Kairote project\nfunction Configure(Project p) {\n    p.Name(",quoted_name);
+    configuration = KrtProjectJoin(configuration,KrtProjectJoin((int64)");\n    p.Type(",quoted_kind));
+    configuration = KrtProjectJoin(configuration,(int64)");\n    p.Sources(\"src/**/*.krt\");\n    p.Output(");
+    configuration = KrtProjectJoin(configuration,quoted_output); configuration = KrtProjectJoin(configuration,(int64)");\n}\n");
+    if (configuration == 0) { KrtDriverError("E_MEMORY","unable to allocate project configuration"); return 1; }
     int64 project_path = KrtDriverJoinPath(directory,(int64)"project.krt"); int64 ignore = (int64)"bin/\nobj/\n.krtcache/\n";
     if (!KrtDriverWriteFile(filename,source,KrtDriverStringLength(source)) || !KrtDriverWriteFile(project_path,configuration,KrtDriverStringLength(configuration)) || !KrtDriverWriteFile(KrtDriverJoinPath(directory,(int64)".gitignore"),ignore,KrtDriverStringLength(ignore))) { KrtDriverError("E_OUTPUT","unable to write new project"); return 1; }
     if (companion_name != 0 && !KrtDriverWriteFile(KrtDriverJoinPath(source_dir,companion_name),companion_source,KrtDriverStringLength(companion_source))) { KrtDriverError("E_OUTPUT","unable to write new project source"); return 1; }
@@ -596,21 +601,28 @@ int32 KrtProjectNew(KrtDriverOptions options) {
 
 int64 KrtProjectInfoPaths(KrtDriverPath paths) {
     int64 result = (int64)"["; bool first = true;
-    while (paths != null) { if (!first) { result = KrtProjectCat(result,(int64)","); }
-        result = KrtProjectCat(result,KrtProjectJsonQuote(paths.value)); first = false; paths = paths.next;
-    } return KrtProjectCat(result,(int64)"]");
+    while (paths != null) {
+        if (!first) { result = KrtProjectJoin(result,(int64)","); }
+        result = KrtProjectJoin(result,KrtProjectJsonQuote(paths.value)); first = false; paths = paths.next;
+    } return KrtProjectJoin(result,(int64)"]");
+}
+
+int64 KrtProjectInfoQuote(int64 result, int64 prefix, int64 value) {
+    return KrtProjectJoin(result,KrtProjectJoin(prefix,KrtProjectJsonQuote(value)));
 }
 
 int32 KrtProjectInfo(KrtProject project) {
-    int64 result = KrtProjectCat((int64)"{\"path\":",KrtProjectJsonQuote(project.path));
-    result = KrtProjectCat(result,KrtProjectCat((int64)",\"name\":",KrtProjectJsonQuote(project.name)));
-    result = KrtProjectCat(result,KrtProjectCat((int64)",\"type\":",KrtProjectJsonQuote(project.kind)));
-    result = KrtProjectCat(result,KrtProjectCat((int64)",\"output\":",KrtProjectJsonQuote(project.output)));
-    result = KrtProjectCat(result,KrtProjectCat((int64)",\"configuration\":",KrtProjectJsonQuote(project.configuration)));
-    result = KrtProjectCat(result,KrtProjectCat((int64)",\"sources\":",KrtProjectInfoPaths(project.sources)));
-    result = KrtProjectCat(result,KrtProjectCat((int64)",\"includes\":",KrtProjectInfoPaths(project.includes)));
-    result = KrtProjectCat(result,KrtProjectCat((int64)",\"objects\":",KrtProjectInfoPaths(project.objects)));
-    KrtDriverPrint((string)KrtProjectCat(result,(int64)"}\n")); return 0;
+    int64 result = KrtProjectJoin((int64)"{\"path\":",KrtProjectJsonQuote(project.path));
+    result = KrtProjectInfoQuote(result,(int64)",\"name\":",project.name);
+    result = KrtProjectInfoQuote(result,(int64)",\"type\":",project.kind);
+    result = KrtProjectInfoQuote(result,(int64)",\"output\":",project.output);
+    result = KrtProjectInfoQuote(result,(int64)",\"configuration\":",project.configuration);
+    result = KrtProjectJoin(result,KrtProjectJoin((int64)",\"sources\":",KrtProjectInfoPaths(project.sources)));
+    result = KrtProjectJoin(result,KrtProjectJoin((int64)",\"includes\":",KrtProjectInfoPaths(project.includes)));
+    result = KrtProjectJoin(result,KrtProjectJoin((int64)",\"objects\":",KrtProjectInfoPaths(project.objects)));
+    int64 output = KrtProjectJoin(result,(int64)"}\n");
+    if (output == 0) { KrtDriverError("E_MEMORY","unable to allocate project info"); return 1; }
+    KrtDriverPrint((string)output); return 0;
 }
 
 int32 KrtDriverProject(KrtDriverOptions options) {
@@ -673,12 +685,18 @@ class KrtProjectParser {
 int64 KrtProjectCat(int64 first, int64 second) {
     int64 a = KrtDriverStringLength(first); int64 b = KrtDriverStringLength(second);
     int64 result = KrtDriverAlloc(a + b + 1);
+    if (result == 0) { return 0; }
     unsafe(using krt.mem;) {
         byte* target = (byte*)result; byte* left = (byte*)first; byte* right = (byte*)second;
         int64 i = 0; while (i < a) { target[i] = left[i]; i++; }
         i = 0; while (i < b) { target[a+i] = right[i]; i++; } target[a+b] = 0;
     }
     return result;
+}
+
+int64 KrtProjectJoin(int64 first, int64 second) {
+    if (first == 0 || second == 0) { return 0; }
+    return KrtProjectCat(first, second);
 }
 
 int64 KrtProjectDecimal(int64 number) {
@@ -1043,7 +1061,7 @@ bool KrtProjectLegacy(KrtProjectParser parser) {
                 while (cursor < end) {
                     while (cursor < end && (bytes[cursor] == 32 || bytes[cursor] == 9)) { cursor++; }
                     if (cursor >= end || bytes[cursor] == 35) { break; }
-                    int64 text = KrtDriverAlloc(end-cursor+1); byte* target = (byte*)text; int64 count = 0; int64 quote = 0;
+                    int64 text = KrtDriverAlloc(end-cursor+1); if (text == 0) { KrtProjectFail(parser,"project allocation failed"); return false; } byte* target = (byte*)text; int64 count = 0; int64 quote = 0;
                     while (cursor < end) { int64 value = bytes[cursor];
                         if (quote == 0 && (value == 32 || value == 9 || value == 35)) { break; }
                         cursor++; if (value == 34 || value == 39) { if (quote == 0) { quote = value; continue; } if (quote == value) { quote = 0; continue; } }
