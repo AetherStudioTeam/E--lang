@@ -3,11 +3,43 @@ char* KrtParseNamedType(Parser* parser) {
     char text[4096];
     size_t length = 0;
     int depth = 0;
+    bool expect_component = false;
     for (;;) {
         Token* token = &parser->current_token;
+        KrtTokenType type = token->type;
         const char* part = token->value;
-        if (!part || token->type == TOKEN_EOF) {
+        if (!part || type == TOKEN_EOF) {
             goto invalid;
+        }
+        if (depth > 0) {
+            bool allowed = type == TOKEN_IDENTIFIER || parser_is_type_keyword(type) || type == TOKEN_LESS ||
+                           type == TOKEN_GREATER || type == TOKEN_RSHIFT || type == TOKEN_COMMA || type == TOKEN_DOT ||
+                           type == TOKEN_MULTIPLY || type == TOKEN_POWER || type == TOKEN_QUESTION ||
+                           type == TOKEN_FN || type == TOKEN_ARROW || type == TOKEN_LEFT_PAREN ||
+                           type == TOKEN_RIGHT_PAREN || type == TOKEN_LEFT_BRACKET || type == TOKEN_RIGHT_BRACKET;
+            if (!allowed) {
+                goto invalid;
+            }
+        } else if (type != TOKEN_IDENTIFIER && type != TOKEN_LESS) {
+            goto invalid;
+        }
+        if (type == TOKEN_COMMA) {
+            if (expect_component) {
+                goto invalid;
+            }
+            expect_component = true;
+        } else if (type == TOKEN_GREATER || type == TOKEN_RSHIFT) {
+            if (expect_component) {
+                goto invalid;
+            }
+        } else if (type == TOKEN_LESS) {
+            expect_component = true;
+        } else if (type == TOKEN_DOT) {
+            if (expect_component) {
+                goto invalid;
+            }
+        } else if (type == TOKEN_IDENTIFIER || parser_is_type_keyword(type) || type == TOKEN_FN) {
+            expect_component = false;
         }
         size_t size = strlen(part);
         if (length + size >= sizeof(text)) {
@@ -15,19 +47,22 @@ char* KrtParseNamedType(Parser* parser) {
         }
         memcpy(text + length, part, size);
         length += size;
-        if (token->type == TOKEN_LESS) {
+        if (type == TOKEN_LESS) {
             depth++;
         }
-        if (token->type == TOKEN_GREATER) {
+        if (type == TOKEN_GREATER) {
             depth--;
         }
-        if (token->type == TOKEN_RSHIFT) {
+        if (type == TOKEN_RSHIFT) {
             depth -= 2;
         }
         if (depth < 0 || depth > 32) {
             goto invalid;
         }
         parser_advance(parser);
+        if (type == TOKEN_DOT && parser->current_token.type != TOKEN_IDENTIFIER) {
+            goto invalid;
+        }
         if (depth == 0 && parser->current_token.type != TOKEN_DOT && parser->current_token.type != TOKEN_LESS) {
             break;
         }

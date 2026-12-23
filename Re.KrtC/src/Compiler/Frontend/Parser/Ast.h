@@ -234,6 +234,7 @@ typedef struct ASTNode {
             struct ASTNode* array_size;
             int is_array;
             int is_const; /* `const` (as opposed to plain `static`) */
+            char* template_instantiation_type;
         } static_variable_decl;
         struct {
             char* name;

@@ -91,14 +91,13 @@ Parser* parser_create_with_arena(Lexer* lexer, size_t arena_size) {
     parser->source_name = NULL;
     parser->hist_len = 0;
 
-    if (arena_size > 0) {
-        parser->arena = KrtArenaCreateLocal(arena_size);
-        if (!parser->arena) {
-            KRT_FREE(parser);
-            return NULL;
-        }
-    } else {
-        parser->arena = NULL;
+    if (arena_size == 0) {
+        arena_size = KRT_PARSER_DEFAULT_ARENA_SIZE;
+    }
+    parser->arena = KrtArenaCreateLocal(arena_size);
+    if (!parser->arena) {
+        KRT_FREE(parser);
+        return NULL;
     }
 
     return parser;
