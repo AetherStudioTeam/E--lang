@@ -1693,6 +1693,75 @@ finish:
     return result;
 }
 
+static ASTNode* parser_parse_using_directive(Parser* parser, int line, int col) {
+    char** path_parts = NULL;
+    int path_count = 0;
+    int capacity = 0;
+    char* alias = NULL;
+
+    bool has_alias = false;
+    if (parser->current_token.type == TOKEN_IDENTIFIER) {
+        ParserLookahead look;
+        parser_lookahead_begin(parser, &look);
+        parser_lookahead_advance(&look);
+        has_alias = look.current == TOKEN_ASSIGN;
+        parser_lookahead_end(&look);
+    }
+    if (has_alias) {
+        alias = KrtParserStrdup(parser, parser->current_token.value);
+        parser_advance(parser);
+        parser_advance(parser);
+    }
+
+    if (parser->current_token.type != TOKEN_IDENTIFIER) {
+        parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                            "expected namespace after 'using'");
+        return NULL;
+    }
+
+    if (!parser_reserve_string_array(parser, &path_parts, &capacity, 1, line, col)) {
+        return NULL;
+    }
+    path_parts[path_count++] = KrtParserStrdup(parser, parser->current_token.value);
+    parser_advance(parser);
+
+    while (parser->current_token.type == TOKEN_DOT) {
+        parser_advance(parser);
+        if (parser->current_token.type == TOKEN_IDENTIFIER) {
+            if (!parser_reserve_string_array(parser, &path_parts, &capacity, path_count + 1, line, col)) {
+                return NULL;
+            }
+            path_parts[path_count++] = KrtParserStrdup(parser, parser->current_token.value);
+            parser_advance(parser);
+        } else if ((parser->current_token.type == TOKEN_MULTIPLY || parser->current_token.type == TOKEN_POWER)) {
+            parser_advance(parser);
+            if (!parser_reserve_string_array(parser, &path_parts, &capacity, path_count + 1, line, col)) {
+                return NULL;
+            }
+            path_parts[path_count++] = KrtParserStrdup(parser, "*");
+            break;
+        } else {
+            parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                                "expected identifier after '.' in using directive");
+            return NULL;
+        }
+    }
+
+    if (parser->current_token.type != TOKEN_SEMICOLON) {
+        parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                            "expected ';' after using directive");
+        return NULL;
+    }
+    parser_advance(parser);
+
+    ASTNode* node = KrtParserCreateNode(parser, AST_USING_DIRECTIVE, line, col);
+    node->data.using_directive.alias = alias;
+    node->data.using_directive.namespace_path = path_parts;
+    node->data.using_directive.path_length = path_count;
+    node->data.using_directive.is_alias = alias ? 1 : 0;
+    return node;
+}
+
 ASTNode* parser_parse_statement(Parser* parser) {
     Token token = parser->current_token;
 
@@ -1963,74 +2032,7 @@ ASTNode* parser_parse_statement(Parser* parser) {
         int line = parser->current_token.line;
         int col = parser->current_token.column;
         parser_advance(parser);
-
-        char** path_parts = NULL;
-        int path_count = 0;
-        int capacity = 0;
-        char* alias = NULL;
-
-        bool has_alias = false;
-        if (parser->current_token.type == TOKEN_IDENTIFIER) {
-            ParserLookahead look;
-            parser_lookahead_begin(parser, &look);
-            parser_lookahead_advance(&look);
-            has_alias = look.current == TOKEN_ASSIGN;
-            parser_lookahead_end(&look);
-        }
-        if (has_alias) {
-            alias = KrtParserStrdup(parser, parser->current_token.value);
-            parser_advance(parser);
-            parser_advance(parser);
-        }
-
-        if (parser->current_token.type == TOKEN_IDENTIFIER) {
-            if (!parser_reserve_string_array(parser, &path_parts, &capacity, 1, line, col)) {
-                return NULL;
-            }
-            path_parts[path_count++] = KrtParserStrdup(parser, parser->current_token.value);
-            parser_advance(parser);
-
-            while (parser->current_token.type == TOKEN_DOT) {
-                parser_advance(parser);
-                if (parser->current_token.type == TOKEN_IDENTIFIER) {
-                    if (!parser_reserve_string_array(parser, &path_parts, &capacity, path_count + 1, line, col)) {
-                        return NULL;
-                    }
-                    path_parts[path_count++] = KrtParserStrdup(parser, parser->current_token.value);
-                    parser_advance(parser);
-                } else if ((parser->current_token.type == TOKEN_MULTIPLY ||
-                            parser->current_token.type == TOKEN_POWER)) {
-                    parser_advance(parser);
-                    if (!parser_reserve_string_array(parser, &path_parts, &capacity, path_count + 1, line, col)) {
-                        return NULL;
-                    }
-                    path_parts[path_count++] = KrtParserStrdup(parser, "*");
-                    break;
-                } else {
-                    parser_report_error(parser, parser->current_token.line, parser->current_token.column,
-                                        "expected identifier after '.' in using directive");
-                    return NULL;
-                }
-            }
-
-            if (parser->current_token.type != TOKEN_SEMICOLON) {
-                parser_report_error(parser, parser->current_token.line, parser->current_token.column,
-                                    "expected ';' after using directive");
-                return NULL;
-            }
-            parser_advance(parser);
-
-            ASTNode* node = KrtParserCreateNode(parser, AST_USING_DIRECTIVE, line, col);
-            node->data.using_directive.alias = alias;
-            node->data.using_directive.namespace_path = path_parts;
-            node->data.using_directive.path_length = path_count;
-            node->data.using_directive.is_alias = alias ? 1 : 0;
-            return node;
-        } else {
-            parser_report_error(parser, parser->current_token.line, parser->current_token.column,
-                                "expected namespace after 'using'");
-            return NULL;
-        }
+        return parser_parse_using_directive(parser, line, col);
     }
 
     case TOKEN_VOID:
