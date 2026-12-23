@@ -76,7 +76,6 @@ pub fn build(b: *std.Build) void {
             "src/Compiler/Middle/Ir/IrOptimizer.c",
             "src/Compiler/Middle/Ir/IrParamTable.c",
             "src/Compiler/Middle/Ir/IrSsa.c",
-            "src/Compiler/Middle/Ir/IrType.c",
             "src/Compiler/Backend/Kro/X86/KroCodegen.c",
             "src/Compiler/Backend/Kro/Arm64/Arm64Codegen.c",
             "src/Compiler/Backend/Asm/X86/X86CodeOpt.c",

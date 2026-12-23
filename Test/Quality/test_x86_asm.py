@@ -82,7 +82,7 @@ int main() {
     if (!(f < 2.0 && f == 1.5)) return 18;
     if ((int)(-3.75) != -3) return 19;
     if ((float64)5 != 5.0) return 20;
-    double m = 7.5 % 2.0;
+    double m = d % 2.0;
     if (m != 1.5) return 21;
     return 0;
 }
@@ -315,7 +315,7 @@ static int emit_normal(const char* path) {
     KrtIRValue its_ok = KrtIrCompare(builder, KRT_IR_NE, its, KrtIrImm(builder, 0));
     KrtIRValue dts = KrtIrDoubleToString(builder, KrtIrImmF(builder, 2.5));
     KrtIRValue dts_ok = KrtIrCompare(builder, KRT_IR_NE, dts, KrtIrImm(builder, 0));
-    KrtIRValue pow_value = KrtIrPow(builder, KrtIrImmF(builder, 2.0), KrtIrImmF(builder, 3.0));
+    KrtIRValue pow_value = KrtIrFloatBinary(builder, KRT_IR_POW, KrtIrImmF(builder, 2.0), KrtIrImmF(builder, 3.0));
     KrtIRValue pow64 = KrtIrTyped(builder, pow_value, TOKEN_FLOAT64);
     KrtIRValue pow_ok = KrtIrCompare(builder, KRT_IR_FEQ, pow64, KrtIrImmF(builder, 6.0));
     KrtIRValue all_ok = KrtIrAnd(builder, KrtIrAnd(builder, cat_ok, its_ok), KrtIrAnd(builder, dts_ok, pow_ok));
@@ -335,9 +335,8 @@ static int emit_errors(const char* path) {
         const char* names[1] = {"x"};
         const KrtTokenType types[1] = {TOKEN_INT64};
         begin_function(builder, "f_phi", 1, names, types, TOKEN_INT64);
-        KrtIRValue values[2] = {KrtIrImm(builder, 1), KrtIrImm(builder, 2)};
-        KrtIRBasicBlock* blocks[2] = {builder->current_block, builder->current_block};
-        KrtIrReturn(builder, KrtIrPhi(builder, values, blocks, 2));
+        KrtIRValue phi = KrtIrCompare(builder, KRT_IR_PHI, KrtIrImm(builder, 1), KrtIrImm(builder, 2));
+        KrtIrReturn(builder, phi);
         status = generate_to(builder, path);
         KrtIrBuilderDestroy(builder);
     }

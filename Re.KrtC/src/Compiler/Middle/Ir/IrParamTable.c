@@ -1,4 +1,5 @@
 #include "Ir.h"
+#include <limits.h>
 #include <string.h>
 
 static size_t hash_string(const char* str) {
@@ -17,7 +18,15 @@ KrtIRParamTable* KrtIrParamTableCreate(KrtIRMemoryArena* arena, int initial_buck
 
     int bucket_count = 1;
     while (bucket_count < initial_bucket_count) {
+        if (bucket_count > INT_MAX / 2) {
+            return NULL;
+        }
         bucket_count <<= 1;
+    }
+
+    size_t buckets_bytes = 0;
+    if (!KrtSizeMultiply((size_t)bucket_count, sizeof(KrtIRParamNode*), &buckets_bytes)) {
+        return NULL;
     }
 
     KrtIRParamTable* table = (KrtIRParamTable*)KrtIrArenaAlloc(arena, sizeof(KrtIRParamTable));
@@ -25,12 +34,12 @@ KrtIRParamTable* KrtIrParamTableCreate(KrtIRMemoryArena* arena, int initial_buck
         return NULL;
     }
 
-    table->buckets = (KrtIRParamNode**)KrtIrArenaAlloc(arena, bucket_count * sizeof(KrtIRParamNode*));
+    table->buckets = (KrtIRParamNode**)KrtIrArenaAlloc(arena, buckets_bytes);
     if (!table->buckets) {
         return NULL;
     }
 
-    memset(table->buckets, 0, bucket_count * sizeof(KrtIRParamNode*));
+    memset(table->buckets, 0, buckets_bytes);
 
     table->bucket_count = bucket_count;
     table->param_count = 0;

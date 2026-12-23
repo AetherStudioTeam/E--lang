@@ -279,8 +279,6 @@ typedef enum {
     KRT_IR_OPCODE_COUNT,
 } KrtIROpcode;
 
-#define KRT_IR_CACHE_LINE_SIZE 64
-
 typedef struct KrtIRInst {
     KrtIROpcode opcode;
     int operand_count;
@@ -292,16 +290,12 @@ typedef struct KrtIRInst {
     KrtIRInst* next;
 } KrtIRInst;
 
-#define KRT_IR_BLOCK_CACHE_SIZE 4
-
 typedef struct KrtIRBasicBlock {
     char* label;
     int id;
     int inst_count;
     int inst_capacity;
-    int cache_count;
     KrtIRInst** insts;
-    KrtIRInst* cache[KRT_IR_BLOCK_CACHE_SIZE];
     KrtIRInst* first_inst;
     KrtIRInst* last_inst;
     struct KrtIRBasicBlock** preds;
@@ -427,8 +421,6 @@ int KrtIrBlockGetSuccCount(KrtIRBasicBlock* block);
 KrtIRBasicBlock* KrtIrBlockGetPred(KrtIRBasicBlock* block, int index);
 KrtIRBasicBlock* KrtIrBlockGetSucc(KrtIRBasicBlock* block, int index);
 
-void KrtIrBlockInvalidateCache(KrtIRBasicBlock* block);
-KrtIRInst* KrtIrBlockFindCachedInst(KrtIRBasicBlock* block, KrtIROpcode opcode);
 KrtIRValue KrtIrLoad(KrtIRBuilder* builder, const char* name);
 void KrtIrStore(KrtIRBuilder* builder, const char* name, KrtIRValue value);
 void KrtIrAlloc(KrtIRBuilder* builder, const char* name);
@@ -461,7 +453,6 @@ KrtIRValue KrtIrOr(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
 KrtIRValue KrtIrXor(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
 KrtIRValue KrtIrLshift(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
 KrtIRValue KrtIrRshift(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
-KrtIRValue KrtIrPow(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
 KrtIRValue KrtIrStrcat(KrtIRBuilder* builder, KrtIRValue lhs, KrtIRValue rhs);
 KrtIRValue KrtIrIntToString(KrtIRBuilder* builder, KrtIRValue value);
 KrtIRValue KrtIrDoubleToString(KrtIRBuilder* builder, KrtIRValue value);
@@ -480,7 +471,6 @@ KrtIRBasicBlock* KrtIrGetCurrentContinueBlock(KrtIRBuilder* builder);
 KrtIRBasicBlock* KrtIrGetCurrentBreakBlock(KrtIRBuilder* builder);
 KrtIRValue KrtIrImm(KrtIRBuilder* builder, double value);
 KrtIRValue KrtIrVar(KrtIRBuilder* builder, const char* name);
-KrtIRValue KrtIrTemp(KrtIRBuilder* builder);
 /** @brief Emit the address of storage, or return a void value if instruction creation fails. */
 KrtIRValue KrtIrAddressOf(KrtIRBuilder* builder, KrtIRValue storage);
 /**
@@ -497,7 +487,6 @@ KrtIRValue KrtIrCallIndirect(KrtIRBuilder* builder, KrtIRValue callee, KrtIRValu
                              KrtFunctionType* signature);
 KrtIRValue KrtIrArg(KrtIRBuilder* builder, int index);
 KrtIRValue KrtIrStringConst(KrtIRBuilder* builder, const char* str);
-KrtIRValue KrtIrPhi(KrtIRBuilder* builder, KrtIRValue* values, KrtIRBasicBlock** blocks, int count);
 KrtIRGlobal* KrtIrModuleAddGlobal(KrtIRBuilder* builder, const char* name, KrtTokenType type);
 KrtIRGlobal* KrtIrModuleFindGlobal(KrtIRModule* module, const char* name);
 void KrtIrModuleSetGlobalNumberInitializer(KrtIRGlobal* global, double value);

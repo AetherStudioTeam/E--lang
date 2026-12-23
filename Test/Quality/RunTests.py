@@ -21,7 +21,10 @@ def main():
     common = [prefix + "Core/Memory/Allocator.c", prefix + "Core/Memory/Arena.c", prefix + "Compiler/Middle/Ir/IrMemory.c"]
     suites = {
         "test_memory": common,
-        "test_ir": common + [prefix + "Compiler/Middle/Ir/" + name for name in ("Ir.c", "IrType.c", "IrOptimizer.c")] + [prefix + "Compiler/Frontend/Lexer/Tokenizer.c"],
+        "test_ir": common + [prefix + "Compiler/Middle/Ir/" + name for name in ("Ir.c", "IrOptimizer.c")] + [prefix + "Compiler/Frontend/Lexer/Tokenizer.c"],
+        "test_ir_core": common + [prefix + "Compiler/Middle/Ir/" + name for name in ("Ir.c", "IrOptimizer.c", "IrParamTable.c")] + [prefix + name for name in (
+            "Compiler/Frontend/Lexer/Tokenizer.c", "Compiler/Frontend/Semantic/SymbolTable.c",
+            "Compiler/Frontend/Semantic/NameMangling.c", "Accelerator.c")],
         "test_linker": ["ArkLink/src/Backend/BackendCommon.c", "ArkLink/src/Core/HostFiles.c",
                         "ArkLink/src/Loader/Loader.c", "ArkLink/src/Loader/LoaderKro.c",
                         prefix + "Tools/KroWriter.c"],

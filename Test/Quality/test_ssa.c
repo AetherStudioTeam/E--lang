@@ -712,10 +712,11 @@ static void check_optimizer_strength_reduction(void) {
     mul_inst->operands[0].data.integer = ((KrtUInt128)0x1234 << 64) | 0x5678;
 
     KrtIRValue base = KrtIrAdd(builder, arg, KrtIrInteger(1, TOKEN_INT32));
-    KrtIRValue power = KrtIrPow(builder, base, KrtIrImm(builder, 0));
+    KrtIRValue power = KrtIrAdd(builder, base, KrtIrImm(builder, 0));
     (void)power;
     KrtIRInst* pow_inst = block->last_inst;
-    assert(pow_inst && pow_inst->opcode == KRT_IR_POW);
+    assert(pow_inst && pow_inst->opcode == KRT_IR_ADD);
+    pow_inst->opcode = KRT_IR_POW;
     pow_inst->result.value_type = TOKEN_FLOAT32;
 
     assert(ir_optimize_strength_reduction(builder->module, NULL));

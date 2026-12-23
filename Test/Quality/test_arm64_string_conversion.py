@@ -76,7 +76,6 @@ class Arm64StringConversion(unittest.TestCase):
             prefix / "Compiler/Backend/Kro/Arm64/Arm64Codegen.c",
             prefix / "Tools/KroWriter.c",
             prefix / "Compiler/Middle/Ir/Ir.c",
-            prefix / "Compiler/Middle/Ir/IrType.c",
             prefix / "Compiler/Middle/Ir/IrMemory.c",
             prefix / "Compiler/Frontend/Lexer/Tokenizer.c",
             prefix / "Compiler/Frontend/Semantic/SymbolTable.c",
