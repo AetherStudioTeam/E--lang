@@ -64,9 +64,9 @@ int KrtProjAddDependency(KrtProject* project, const char* name, const char* vers
 
 /** @brief Return a newly allocated array of Compile item paths and store the count; caller frees entries and array. */
 char** KrtProjGetSourceFiles(KrtProject* project, int* count);
-/* The returned path is owned by the project; callers must not free or modify it. */
+/** @brief Return the output path for config, or NULL when unset; the returned path is owned by the project. */
 char* KrtProjGetOutputPath(KrtProject* project, KrtProjectConfig config);
-/* The returned path is owned by the project; callers must not free or modify it. */
+/** @brief Return the intermediate path for config, or NULL when unset; the returned path is owned by the project. */
 char* KrtProjGetIntermediatePath(KrtProject* project, KrtProjectConfig config);
 
 /*
