@@ -136,6 +136,55 @@ static int run_tail_null_name(void) {
     return 0;
 }
 
+static void build_string_const_invalid(KrtIRBuilder* builder) {
+    begin(builder, "f", 0, TOKEN_INT64, TOKEN_EOF, TOKEN_EOF);
+    KrtIrReturn(builder, KrtIrInteger(0, TOKEN_INT64));
+    KrtIRInst* ret = builder->current_block->last_inst;
+    if (ret && ret->operand_count >= 1) {
+        KrtIRValue bad;
+        memset(&bad, 0, sizeof(bad));
+        bad.type = KRT_IR_VALUE_STRING_CONST;
+        bad.value_type = TOKEN_INT64;
+        bad.data.string_const_id = 99;
+        ret->operands[0] = bad;
+    }
+}
+
+static void build_function_null_name(KrtIRBuilder* builder) {
+    begin(builder, "f", 0, TOKEN_INT64, TOKEN_EOF, TOKEN_EOF);
+    KrtIrReturn(builder, KrtIrInteger(0, TOKEN_INT64));
+    KrtIRInst* ret = builder->current_block->last_inst;
+    if (ret && ret->operand_count >= 1) {
+        KrtIRValue bad;
+        memset(&bad, 0, sizeof(bad));
+        bad.type = KRT_IR_VALUE_FUNCTION;
+        bad.value_type = TOKEN_INT64;
+        bad.data.function_name = NULL;
+        ret->operands[0] = bad;
+    }
+}
+
+static int run_symbol_errors(const char* path) {
+    KROWriter* writer = kro_writer_create(KRO_ARCH_X86_64);
+    if (!writer) {
+        return 2;
+    }
+    KROCodegenContext ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.writer = writer;
+    emit_load_string_addr_to_reg(&ctx, -1, 0);
+    printf("bad_symbol_failed=%d\n", ctx.failed);
+    ctx.failed = false;
+    emit_jump_to_block(&ctx, NULL);
+    printf("jump_failed=%d\n", ctx.failed);
+    ctx.failed = false;
+    emit_cond_jump_to_block(&ctx, 0, NULL);
+    printf("cond_jump_failed=%d\n", ctx.failed);
+    kro_writer_destroy(writer);
+    (void)path;
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         return 2;
@@ -148,6 +197,9 @@ int main(int argc, char** argv) {
     }
     if (strcmp(argv[1], "tail_null_name") == 0) {
         return run_tail_null_name();
+    }
+    if (strcmp(argv[1], "symbol_errors") == 0) {
+        return run_symbol_errors(argc > 2 ? argv[2] : NULL);
     }
     if (argc < 3) {
         return 2;
@@ -180,6 +232,10 @@ int main(int argc, char** argv) {
     } else if (strcmp(scenario, "arg_valid") == 0) {
         expect_ok = true;
         build_arg_valid(builder);
+    } else if (strcmp(scenario, "string_const_invalid") == 0) {
+        build_string_const_invalid(builder);
+    } else if (strcmp(scenario, "function_null_name") == 0) {
+        build_function_null_name(builder);
     } else {
         KrtIrBuilderDestroy(builder);
         return 2;

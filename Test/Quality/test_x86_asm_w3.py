@@ -242,6 +242,53 @@ static int emit_tempnull_checks(const char* path) {
     return 0;
 }
 
+static int emit_result_checks(const char* path) {
+    int valid = 0;
+    int invalid = 0;
+    int null_output = 0;
+    int null_module = 0;
+    KrtIRBuilder* builder = KrtIrBuilderCreate();
+    if (!builder) {
+        return 2;
+    }
+    begin_function(builder, "ok_fn", 0, NULL, NULL, TOKEN_INT64);
+    KrtIrReturn(builder, KrtIrImm(builder, 0));
+    FILE* output = fopen(path, "w");
+    if (!output) {
+        KrtIrBuilderDestroy(builder);
+        return 2;
+    }
+    valid = KrtX86Generate(output, builder->module) ? 1 : 0;
+    null_output = KrtX86Generate(NULL, builder->module) ? 1 : 0;
+    null_module = KrtX86Generate(output, NULL) ? 1 : 0;
+    fclose(output);
+    KrtIrBuilderDestroy(builder);
+
+    builder = KrtIrBuilderCreate();
+    if (!builder) {
+        return 2;
+    }
+    begin_function(builder, "bad_fn", 0, NULL, NULL, TOKEN_INT64);
+    KrtIRValue bad = {0};
+    bad.type = KRT_IR_VALUE_STRING_CONST;
+    bad.value_type = TOKEN_INT64;
+    bad.data.string_const_id = 99;
+    replace_return_operand(builder, bad);
+    output = fopen(path, "w");
+    if (!output) {
+        KrtIrBuilderDestroy(builder);
+        return 2;
+    }
+    invalid = KrtX86Generate(output, builder->module) ? 1 : 0;
+    fclose(output);
+    KrtIrBuilderDestroy(builder);
+    printf("valid=%d\n", valid);
+    printf("invalid=%d\n", invalid);
+    printf("null_output=%d\n", null_output);
+    printf("null_module=%d\n", null_module);
+    return 0;
+}
+
 static int emit_regalloc_checks(void) {
     KrtIRBuilder* builder = KrtIrBuilderCreate();
     if (!builder) {
@@ -337,6 +384,9 @@ int main(int argc, char** argv) {
     }
     if (strcmp(argv[1], "tempnull") == 0) {
         return emit_tempnull_checks(argv[2]);
+    }
+    if (strcmp(argv[1], "result") == 0) {
+        return emit_result_checks(argv[2]);
     }
     return 64;
 }
@@ -441,6 +491,17 @@ class X86AsmW3Backend(unittest.TestCase):
         ):
             self.assertIn(message, result.stderr)
         self.assertNotIn("string_const_99", str_asm)
+
+    def test_generate_reports_failure(self):
+        with tempfile.TemporaryDirectory(prefix="kairote-x86-w4-result-") as directory:
+            asm_path = Path(directory) / "Result.asm"
+            result = self.run_emitter("result", asm_path)
+        values = dict(re.findall(r"^(\w+)=(\S+)$", result.stdout, re.M))
+        self.assertEqual(values.get("valid"), "1")
+        self.assertEqual(values.get("invalid"), "0")
+        self.assertEqual(values.get("null_output"), "0")
+        self.assertEqual(values.get("null_module"), "0")
+        self.assertIn("invalid string constant id 99", result.stderr)
 
     def test_null_register_name_is_rejected(self):
         with tempfile.TemporaryDirectory(prefix="kairote-x86-w3-null-") as directory:

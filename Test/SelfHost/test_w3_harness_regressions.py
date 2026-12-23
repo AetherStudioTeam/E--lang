@@ -183,7 +183,7 @@ class MiniOSHarnessTimeoutTests(unittest.TestCase):
             work = root / "work"
             env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ.get('PATH', '')}")
             result = subprocess.run(
-                [sys.executable, str(ROOT / "Test/SelfHost/run_minios_acceptance.py"),
+                [sys.executable, str(ROOT / "Test/SelfHost/RunMiniosAcceptance.py"),
                  "--mode", "smoke", "--kernel", str(root / "kernel"), "--mkinitrd", str(root / "mkinitrd"),
                  "--krtc", str(root / "krtc"), "--arklink", str(root / "arklink"),
                  "--minios", str(root / "minios"), "--sdk-build", str(sdk), "--work", str(work),
