@@ -3645,8 +3645,25 @@ static void irgen_stmt_delete_statement(KrtIRBuilder* builder, ASTNode* stmt) {
     irgen_free_memory(builder, obj);
 }
 static void irgen_stmt_fixed_statement(KrtIRBuilder* builder, ASTNode* stmt) {
-    krt_ir_generate_expression(builder, stmt->data.fixed_statement.expression);
+    ASTNode* expression = stmt->data.fixed_statement.expression;
+    const char* name = stmt->data.fixed_statement.variable_name;
+    KrtIRValue value = krt_ir_generate_expression(builder, expression);
+    if (!name) {
+        krt_ir_generate_statement(builder, stmt->data.fixed_statement.body);
+        return;
+    }
+    KrtSourceType target = stmt->declared_type;
+    if (!target.token && !target.type_name && !target.pointer_depth && !target.function) {
+        target = expression ? expression->resolved_type : (KrtSourceType){0};
+    }
+    value = irgen_convert_value_for_target(builder, expression, value, target);
+    int vt_saved = builder->var_type_count;
+    KrtIrVarTypePush(builder, name, (int)KrtSourceStorage(target), 0);
+    const char* slot = KrtIrVarTypeResolveIRName(builder, name);
+    KrtIrAlloc(builder, slot);
+    KrtIrStore(builder, slot, value);
     krt_ir_generate_statement(builder, stmt->data.fixed_statement.body);
+    KrtIrVarTypeTruncate(builder, vt_saved);
 }
 /* ---- exception runtime (try/catch/throw) ---------------------------------- */
 /* Layout shared with the backend setjmp/longjmp stubs. */
