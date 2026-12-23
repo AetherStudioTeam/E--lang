@@ -1,5 +1,0 @@
-public static extern int64 syscall(int64 n, int64 a1, int64 a2, int64 a3, int64 a4, int64 a5, int64 a6);
-function main() {
-    int64 L = Sys::InternalStringLength("hello");
-    syscall(60, L, 0, 0, 0, 0, 0);
-}

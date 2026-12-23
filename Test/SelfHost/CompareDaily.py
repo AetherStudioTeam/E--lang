@@ -138,11 +138,29 @@ class Comparison:
         try:
             stdout, stderr = process.communicate(timeout=timeout)
             record.update(returncode=process.returncode, stdout=stdout.decode(errors="replace"), stderr=stderr.decode(errors="replace"), timeout=False)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as error:
             # Kill compiler and linker together; a malformed source must not leave
             # a spinning compiler behind or hold inherited output pipes open.
-            os.killpg(process.pid, signal.SIGKILL)
-            stdout, stderr = process.communicate()
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+            try:
+                stdout, stderr = process.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                for stream in (process.stdout, process.stderr):
+                    if stream is not None:
+                        stream.close()
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                process.wait()
+                stdout = error.stdout or b""
+                stderr = error.stderr or b""
             record.update(returncode=None, stdout=stdout.decode(errors="replace"), stderr=stderr.decode(errors="replace"), timeout=True)
         record["seconds"] = time.perf_counter() - start
         self.report["commands"].append(record)

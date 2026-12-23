@@ -1,5 +1,0 @@
-function Apply(int32 v, object f) { return v; }
-function main() {
-    int32 inc = function (int32 a) => a + 1;
-    P("?", 1);
-}

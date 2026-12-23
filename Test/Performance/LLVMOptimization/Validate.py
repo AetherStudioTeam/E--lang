@@ -15,6 +15,33 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 
 
+def write_report(source, destination, label, level, compiler, sanitized, study=HERE.name):
+    header = [
+        f"# SyntaxAudit 验证报告 — {study} {label}O{level}",
+        "",
+        f"- 研究: {study}",
+        f"- 配置: {label} O{level}",
+        f"- 优化级别: -O{level}",
+        f"- Sanitizer: {'是' if sanitized else '否'}",
+        f"- 生成时间 (UTC): {datetime.now(timezone.utc).isoformat()}",
+        f"- 编译器: {compiler}",
+        f"- 编译器 SHA-256: {hashlib.sha256(compiler.read_bytes()).hexdigest()}",
+        "",
+    ]
+    destination.write_text("\n".join(header) + "\n" + source.read_text())
+
+
+def run_logged(command, cwd, environment, log_path, timeout=300):
+    with log_path.open("w") as log:
+        try:
+            result = subprocess.run(command, cwd=cwd, env=environment, stdout=log,
+                                    stderr=subprocess.STDOUT, timeout=timeout)
+            return result.returncode, None
+        except subprocess.TimeoutExpired:
+            log.write(f"\nTIMEOUT after {timeout}s\n")
+            return None, f"timeout after {timeout}s"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=ROOT/"Re.KrtC/build/KrtC")
@@ -36,10 +63,12 @@ def main():
             command = [sys.executable, str(ROOT/"Test/Pointers/RunTests.py"),
                        "--suite", str(ROOT/"Test"/suite), f"--compiler-flag=-O{level}",
                        "--output", str(output/(stem+".json"))]
-            with (output/(stem+".log")).open("w") as log:
-                result = subprocess.run(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=300)
-            results.append({"name":stem, "command":command, "returncode":result.returncode})
-            print(stem, "PASS" if result.returncode == 0 else "FAIL", flush=True)
+            returncode, failure = run_logged(command, ROOT, environment, output/(stem+".log"))
+            row = {"name": stem, "command": command, "returncode": returncode}
+            if failure:
+                row["failure"] = failure
+            results.append(row)
+            print(stem, "PASS" if returncode == 0 else "FAIL", flush=True)
         # This older shell suite expects one compiler executable, so give it a
         # temporary wrapper while retaining the actual compiler hash below.
         with tempfile.TemporaryDirectory(prefix="kairote-syntax-level-") as directory:
@@ -56,17 +85,21 @@ def main():
             wrapper.chmod(0o755)
             stem = f"{label}O{level}Syntax"
             command = ["bash", str(syntax/"run.sh")]
-            with (output/(stem+".log")).open("w") as log:
-                result = subprocess.run(command, cwd=ROOT, env=dict(environment,KRTC=str(wrapper)),
-                                        stdout=log, stderr=subprocess.STDOUT, timeout=300)
-            shutil.copy2(syntax/"RESULTS.md",output/(stem+".md"))
-            results.append({"name":stem, "command":command, "returncode":result.returncode})
-            print(stem, "PASS" if result.returncode == 0 else "FAIL", flush=True)
-    report = {"date_utc":datetime.now(timezone.utc).isoformat(), "compiler":str(compiler),
-              "compiler_sha256":hashlib.sha256(compiler.read_bytes()).hexdigest(),
-              "sanitized":args.sanitized, "leak_sanitizer":False, "results":results,
-              "passed":all(row["returncode"] == 0 for row in results)}
-    (output/(label+".json")).write_text(json.dumps(report,indent=2)+"\n")
+            returncode, failure = run_logged(command, ROOT, dict(environment, KRTC=str(wrapper)),
+                                             output/(stem+".log"))
+            row = {"name": stem, "command": command, "returncode": returncode}
+            report_path = syntax/"RESULTS.md"
+            if returncode == 0 and report_path.is_file():
+                write_report(report_path, output/(stem+".md"), label, level, compiler, args.sanitized)
+            else:
+                row["failure"] = failure or ("missing RESULTS.md" if returncode == 0 else "run.sh failed")
+            results.append(row)
+            print(stem, "PASS" if returncode == 0 else "FAIL", flush=True)
+    report = {"date_utc": datetime.now(timezone.utc).isoformat(), "compiler": str(compiler),
+              "compiler_sha256": hashlib.sha256(compiler.read_bytes()).hexdigest(),
+              "sanitized": args.sanitized, "leak_sanitizer": False, "results": results,
+              "passed": all(row["returncode"] == 0 for row in results)}
+    (output/(label+".json")).write_text(json.dumps(report, indent=2)+"\n")
     raise SystemExit(not report["passed"])
 
 

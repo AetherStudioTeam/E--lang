@@ -178,6 +178,31 @@ static int (*choose_callback(void))(int) { return callback_variable; }
         self.assertEqual(self.check_rules("#if !defined(KRT_TEST_H)\n#define KRT_TEST_H\n#endif\n"), ([], []))
         self.assertEqual(self.check_rules("#ifndef KRT_TEST_H\n/* note */\n#define KRT_TEST_H\n#endif\n"), ([], []))
 
+    def test_new_public_c_functions_are_checked_for_naming(self):
+        source = "int bad_api(void) { return 0; }\n/** @brief Documented. */\nint KrtGood(void) { return 1; }\n"
+        findings, _ = self.check_rules(source, suffix=".c")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("new API bad_api must use Krt-prefixed PascalCase", findings[0])
+
+    def test_existing_public_c_functions_keep_their_baseline(self):
+        baseline = "int legacy_api(void) { return 0; }\n"
+        source = baseline + "int KrtAdded(void) { return 1; }\n"
+        findings, _ = self.check_rules(source, baseline, ".c")
+        self.assertEqual(findings, [])
+
+    def test_arklink_c_definitions_use_the_ark_prefix(self):
+        source = "int bad_api(void) { return 0; }\nint ark_backend_extra(void) { return 1; }\n"
+        path = standards.ROOT / "ArkLink/src/StandardsFixture.c"
+        findings, _ = standards.check_rules(path, source, "")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("new API bad_api must use the existing ark_/arklink_ prefix and snake_case", findings[0])
+
+    def test_directory_migrations_retain_the_baseline(self):
+        original = {"Re.KrtC/src/Compiler/Backend/X86/X86Codegen.h"}
+        self.assertEqual(standards.baseline_name("Re.KrtC/src/Compiler/Backend/Asm/X86/X86Codegen.h", original),
+                         "Re.KrtC/src/Compiler/Backend/X86/X86Codegen.h")
+        self.assertIsNone(standards.baseline_name("Re.KrtC/src/Compiler/Backend/New/X86Codegen.h", original))
+
 
 if __name__ == "__main__":
     unittest.main()

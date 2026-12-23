@@ -70,6 +70,18 @@ def file_sha256(path):
 def summary_sha256(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
+
+def unittest_summary(stderr):
+    count = re.search(r"Ran (\d+) tests? in", stderr)
+    summary = re.search(r"^OK(?: \((.*)\))?$", stderr, re.MULTILINE)
+    details = summary.group(1) or "" if summary else ""
+    skipped = re.search(r"skipped=(\d+)", details)
+    expected_failures = re.search(r"expected failures=(\d+)", details)
+    return {"test_count": int(count.group(1)) if count else None,
+            "ok": summary is not None,
+            "skipped": int(skipped.group(1)) if skipped else 0,
+            "expected_failures": int(expected_failures.group(1)) if expected_failures else 0}
+
 PROBES = {
     "constant": ("int32 main() { return 7; }", 7),
     "logic": ("int32 main() { if (!true || !false != true) { return 1; } return 19; }", 19),
@@ -390,7 +402,7 @@ class Bootstrap:
                     self._resume_link_checks.append((output, binary, cwd))
 
         stage1 = self.work / "stage1"
-        require_command([KRTC, "-O2", self.work / "Compiler.krt", "output", stage1], self.work, False)
+        require_command([KRTC, "-O2", self.work / "Compiler.krt", "output", stage1, "--keep-temp"], self.work, False)
         require_binary(self.work / "Compiler.kro", stage1, self.work)
         generation_hashes = []
         compiler = stage1
@@ -454,7 +466,7 @@ class Bootstrap:
             with tempfile.TemporaryDirectory(prefix="resume-seed-", dir=self.work) as directory:
                 cwd = Path(directory)
                 binary = cwd / "stage1"
-                self.run([KRTC, "-O2", self.work / "Compiler.krt", "output", binary], cwd, timeout=300)
+                self.run([KRTC, "-O2", self.work / "Compiler.krt", "output", binary, "--keep-temp"], cwd, timeout=300)
                 if (file_sha256(binary) != file_sha256(self.work / "stage1") or
                         file_sha256(cwd / "Compiler.kro") != file_sha256(self.work / "Compiler.kro")):
                     raise RuntimeError("Saved seed executable or KRO differs from isolated Stage 0 replay")
@@ -518,7 +530,7 @@ class Bootstrap:
 
     def seed(self):
         binary = self.work / "stage1"
-        self.run([KRTC, "-O2", self.work / "Compiler.krt", "output", binary], self.work, timeout=300)
+        self.run([KRTC, "-O2", self.work / "Compiler.krt", "output", binary, "--keep-temp"], self.work, timeout=300)
         binary.chmod(0o755)
         self.record_artifacts(self.work / "Compiler.krt", self.work / "Compiler.kro", binary)
         self.save()
@@ -625,8 +637,7 @@ class Bootstrap:
                 changed_inputs = {path for path in old_inputs.keys() | new_inputs.keys()
                                   if old_inputs.get(path) != new_inputs.get(path)}
                 unrelated_test_edits = all(
-                    (path == "Test/SelfHost/Bootstrap.py" or
-                     (path.startswith("Test/SelfHost/") and path.endswith(".py") and path not in dependencies))
+                    path.startswith("Test/SelfHost/") and path.endswith(".py") and path not in dependencies
                     for path in changed_inputs)
                 previous_evidence = previous["evidence_after"]
                 same_artifacts = all(previous_evidence.get(key) == batch_before.get(key)
@@ -671,9 +682,8 @@ class Bootstrap:
                                    f"{batch_index}/{len(batches)} after {elapsed:.1f}s:\n{stdout}{stderr}") from error
             elapsed = time.perf_counter() - started
             batch_after = self.evidence_snapshot()
-            count = re.search(r"Ran (\d+) tests in", result.stderr)
-            passed = (result.returncode == 0 and batch_before == batch_after and
-                      re.search(r"\nOK\s*$", result.stderr) is not None)
+            summary = unittest_summary(result.stderr)
+            passed = (result.returncode == 0 and batch_before == batch_after and summary["ok"])
             self.commands.append({"argv": argv, "cwd": str(ROOT), "isolated_path": True,
                                   "returncode": result.returncode, "stdout": result.stdout,
                                   "stderr": result.stderr, "native_driver": label,
@@ -685,12 +695,14 @@ class Bootstrap:
                                   "evidence_before": batch_before, "evidence_after": batch_after,
                                   "evidence_before_sha256": summary_sha256(batch_before),
                                   "evidence_after_sha256": summary_sha256(batch_after),
-                                  "test_count": int(count.group(1)) if count else None})
+                                  "test_count": summary["test_count"],
+                                  "skipped": summary["skipped"],
+                                  "expected_failures": summary["expected_failures"]})
             self.save()
             if not passed:
                 raise RuntimeError(f"Native CLI regressions failed for {label} batch "
                                    f"{batch_index}/{len(batches)}:\n{result.stdout}{result.stderr}")
-            batch_tests = int(count.group(1)) if count else 0
+            batch_tests = summary["test_count"] or 0
             total_tests += batch_tests
             print(f"PASS {label}: native CLI batch {batch_index}/{len(batches)} "
                   f"({batch_tests} tests, {elapsed:.1f}s)", flush=True)

@@ -36,8 +36,11 @@ class CliImportParsing(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="kairote-arklink-arm64-") as directory:
             work = Path(directory)
             kro = work / "arm64.kro"
-            header = struct.pack("<17I", 0x004F524B, 2, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0xAA64)
-            kro.write_bytes(header + struct.pack("<I", 0xD65F03C0))
+            text = struct.pack("<I", 0xD65F03C0)
+            strings = b"_start\0"
+            header = struct.pack("<17I", 0x004F524B, 2, 0, 0, len(text), 0, 0, 0, 0, 0, 0, 0, 8, 1, len(strings), 0, 0xAA64)
+            symbol = struct.pack("<8I", 0, 0, len(text), 1, 1, 1, 0, 0)
+            kro.write_bytes(header + text + symbol + strings)
             shared = work / "arm64.so"
             result = self.run_linker(str(kro), "--target", "elf", "--shared", "-o", str(shared))
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)

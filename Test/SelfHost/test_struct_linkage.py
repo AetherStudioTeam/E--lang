@@ -271,8 +271,11 @@ if(indirect.value!=22||indirect.extra!=22||sum(ref value)!=52){return 4;}return 
 
     @staticmethod
     def digest(path):
+        digest = hashlib.sha256()
         with path.open('rb') as stream:
-            return hashlib.file_digest(stream, 'sha256').hexdigest()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(chunk)
+        return digest.hexdigest()
 
     def test_large_scalar_and_abi2_objects_publish_and_restore_project_cache(self):
         cases = (

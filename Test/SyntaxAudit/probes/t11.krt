@@ -1,8 +1,0 @@
-public static extern int64 syscall(int64 n, int64 a1, int64 a2, int64 a3, int64 a4, int64 a5, int64 a6);
-function main() {
-    int64 b = syscall(9, 0, 12, 3, 34, -1, 0);
-    char[] chars = (char[])b;
-    chars[0] = 65;
-    chars[1] = 66;
-    Console.Write("ok\n");
-}
