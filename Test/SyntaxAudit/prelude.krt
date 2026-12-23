@@ -26,6 +26,10 @@ function OutDigit(int32 d) {
 }
 
 function OutInt(int32 num) {
+    if (num == -2147483648) {
+        OutStrN("-2147483648", 11);
+        return;
+    }
     if (num < 0) {
         OutStrN("-", 1);
         num = 0 - num;
@@ -159,5 +163,8 @@ function OutInt(int32 num) {
             OutDigit(d9);
             started = true;
         }
+    }
+    if (started == false) {
+        OutDigit(0);
     }
 }
