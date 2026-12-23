@@ -8,14 +8,9 @@
 #define KRT_ERROR_INITIAL_CAPACITY 16
 
 #define KRT_COL_RED "\033[31m"
-#define KRT_COL_GREEN "\033[32m"
 #define KRT_COL_YELLOW "\033[33m"
-#define KRT_COL_BLUE "\033[34m"
-#define KRT_COL_MAGENTA "\033[35m"
 #define KRT_COL_CYAN "\033[36m"
-#define KRT_COL_WHITE "\033[37m"
 #define KRT_COL_GRAY "\033[90m"
-#define KRT_COL_BOLD "\033[1m"
 #define KRT_COL_RESET "\033[0m"
 
 const char* KrtErrorStageName(KrtErrorStage stage) {

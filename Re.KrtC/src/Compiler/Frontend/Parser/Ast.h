@@ -233,7 +233,8 @@ typedef struct ASTNode {
              * identical to variable_decl, including its array metadata. */
             struct ASTNode* array_size;
             int is_array;
-            int is_const; /* `const` (as opposed to plain `static`) */
+            /* `const` (as opposed to plain `static`) */
+            int is_const;
             char* template_instantiation_type;
         } static_variable_decl;
         struct {
@@ -358,7 +359,8 @@ typedef struct ASTNode {
             int template_param_count;
             struct ASTNode** constraints;
             int constraint_count;
-            int declaration_kind; /* 0 = class, 1 = struct, 2 = interface */
+            /* 0 = class, 1 = struct, 2 = interface */
+            int declaration_kind;
         } class_decl;
         struct {
             struct ASTNode* object;
@@ -625,6 +627,7 @@ typedef struct ASTNode {
             struct ASTNode* body;
         } pattern_case;
         struct {
+            char unused;
         } pattern_wildcard;
         struct {
             struct ASTNode* value;
@@ -708,8 +711,32 @@ static inline bool KrtAstIsArrayView(const ASTNode* node) {
            !node->declared_type.pointer_depth;
 }
 
+/**
+ * @brief Create a zero-initialized heap-allocated AST node.
+ * @param type Node kind.
+ * @param line 1-based source line.
+ * @param col 1-based source column.
+ * @return Heap node owned by the caller, or NULL when allocation fails.
+ * @note Release with ast_destroy_node; string, array and child fields set by
+ * the caller must be heap-owned and are freed recursively.
+ */
 ASTNode* ast_create_node(ASTNodeType type, int line, int col);
+
+/**
+ * @brief Create a zero-initialized AST node in an arena or on the heap.
+ * @param type Node kind.
+ * @param line 1-based source line.
+ * @param col 1-based source column.
+ * @param arena Arena owning the node, or NULL to allocate on the heap.
+ * @return New node, or NULL when allocation fails.
+ * @note Arena nodes are released with the arena and ignored by ast_destroy_node.
+ */
 ASTNode* ast_create_node_arena(ASTNodeType type, int line, int col, KrtArena* arena);
+
+/**
+ * @brief Release a heap-allocated node and all fields it owns.
+ * @param node Node to destroy; NULL and arena-allocated nodes are ignored.
+ */
 void ast_destroy_node(ASTNode* node);
 /** @brief Deep-copy a tree into arena; return NULL for invalid input or allocation failure. */
 ASTNode* KrtAstClone(KrtArena* arena, const ASTNode* node);

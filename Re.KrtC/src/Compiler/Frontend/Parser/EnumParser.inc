@@ -18,11 +18,12 @@ static bool enum_constant(ASTNode* expr, ASTNode* body, int64_t* result) {
         }
     }
     if (expr->type == AST_UNARY_OPERATION && enum_constant(expr->data.unary_op.operand, body, &a)) {
-        if (expr->data.unary_op.operator== TOKEN_MINUS) {
+        KrtTokenType op = expr->data.unary_op.operator;
+        if (op == TOKEN_MINUS) {
             *result = -a;
-        } else if (expr->data.unary_op.operator== TOKEN_TILDE) {
+        } else if (op == TOKEN_TILDE) {
             *result = ~a;
-        } else if (expr->data.unary_op.operator== TOKEN_PLUS) {
+        } else if (op == TOKEN_PLUS) {
             *result = a;
         } else {
             return false;

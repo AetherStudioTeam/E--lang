@@ -9,8 +9,6 @@
 
 #define KRT_PARSER_CREATE_NODE(type, line, col) KrtParserCreateNode(parser, type, line, col)
 
-extern ASTNode* parser_parse_statement(Parser* parser);
-
 ASTNode* parser_parse(Parser* parser) {
     if (!parser) {
         return NULL;

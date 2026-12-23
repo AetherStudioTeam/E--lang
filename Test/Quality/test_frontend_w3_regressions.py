@@ -328,7 +328,7 @@ static void check_parser_zero_arena(void) {
 }
 
 static void check_top_level_unexpected_token(void) {
-    Lexer* lexer = lexer_create("print");
+    Lexer* lexer = lexer_create("@");
     Parser* parser = lexer ? parser_create(lexer) : NULL;
     CHECK(parser != NULL, "parser create failed");
     if (parser) {
@@ -344,13 +344,19 @@ static void check_top_level_unexpected_token(void) {
         size_t length = fread(output, 1, sizeof(output) - 1, temporary);
         output[length] = '\0';
         fclose(temporary);
-        CHECK(program != NULL && parser->error_count == 1, "print errors=%d", parser->error_count);
-        CHECK(strstr(output, "unexpected token 'EOF'") != NULL, "missing unexpected token diagnostic: %s", output);
+        CHECK(program != NULL && parser->error_count == 1, "unknown token errors=%d", parser->error_count);
+        CHECK(strstr(output, "unexpected token 'UNKNOWN'") != NULL, "missing unexpected token diagnostic: %s",
+              output);
     }
     destroy_parse(parser, lexer);
 
     ASTNode* program = parse_source("print 1;", &parser, &lexer);
     CHECK(program != NULL && parser && parser->error_count >= 1, "print 1 errors=%d",
+          parser ? parser->error_count : -1);
+    destroy_parse(parser, lexer);
+
+    program = parse_source("print", &parser, &lexer);
+    CHECK(program != NULL && parser && parser->error_count == 1, "print errors=%d",
           parser ? parser->error_count : -1);
     destroy_parse(parser, lexer);
 }
