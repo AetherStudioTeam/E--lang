@@ -1,6 +1,5 @@
 """Native scope, type, and reference checks used by compiler generations."""
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,6 +10,7 @@ from Test.SelfHost.Bootstrap import KRTC, seed_source_bundle
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@unittest.skipUnless(KRTC.is_file(), 'build the C seed first')
 class NativeBindingTests(unittest.TestCase):
     def test_bindings_and_rejections(self):
         cases = [

@@ -7,6 +7,8 @@ from Test.SelfHost import test_http_server as http
 FIXTURES = http.ROOT / 'Test/SelfHost/fixtures/runtime-http'
 
 
+@http.unittest.skipUnless(http.COMPILER.is_file() and http.LINKER.is_file(),
+                          'build the native compiler and ArkLink first')
 class RuntimeHttpTests(http.unittest.TestCase):
     setUp = http.HttpServerTests.setUp
     receive = http.HttpServerTests.receive

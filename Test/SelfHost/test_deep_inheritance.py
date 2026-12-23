@@ -1,7 +1,5 @@
 """Unbounded inheritance distances and wide overload rank accumulation."""
-import subprocess
-
-from Test.SelfHost.test_native_optimizer import COMPILER, NativeCompilerFixture
+from Test.SelfHost.test_native_optimizer import NativeCompilerFixture
 
 
 class DeepInheritanceTests(NativeCompilerFixture):

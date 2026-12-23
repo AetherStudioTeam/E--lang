@@ -3,16 +3,21 @@ import ctypes
 from _ctypes import dlclose
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-LINKER = Path(os.environ.get("KRT_SELFHOST_ARKLINK", os.environ.get("ARKLINK", ROOT / "build/ArkLink/ArkLink")))
+LINKER = Path(os.environ.get("KRT_SELFHOST_ARKLINK", os.environ.get("ARKLINK", ROOT / "build/ArkLink/ArkLink"))).resolve()
+CC = shutil.which("cc")
 
 
+@unittest.skipUnless(sys.platform.startswith("linux") and LINKER.is_file() and CC,
+                     "requires Linux, ArkLink and a host C compiler")
 class DynamicLinkerTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="kairote-shared-")
@@ -23,7 +28,7 @@ class DynamicLinkerTests(unittest.TestCase):
         path = self.work / (name + ".c")
         path.write_text(source)
         output = path.with_suffix(".o")
-        result = subprocess.run(["cc", "-c", "-O2", "-fno-pic", "-fno-pie", "-fno-stack-protector",
+        result = subprocess.run([CC, "-c", "-O2", "-fno-pic", "-fno-pie", "-fno-stack-protector",
                                  "-fno-asynchronous-unwind-tables", *( ["-fPIC"] if pic else []), str(path), "-o", str(output)],
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)

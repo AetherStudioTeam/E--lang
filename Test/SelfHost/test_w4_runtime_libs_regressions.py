@@ -40,7 +40,7 @@ int32 main(){return AsyncHttpServer.Run(0,LIMIT,TIMEOUT,&Handler);}
     def test_handler_int64_exceptions_return_500(self):
         for level in range(4):
             with self.subTest(level=level):
-                process, port = self.start(self.server(level, 4))
+                process, port = self.start(self.server(level, 3))
                 with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
                     client.sendall(b"GET /fail HTTP/1.1\r\nHost: loopback\r\n\r\n")
                     self.receive(client, 500, b"Internal Server Error\n")

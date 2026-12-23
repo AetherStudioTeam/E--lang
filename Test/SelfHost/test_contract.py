@@ -30,7 +30,7 @@ def compiler_prelude(parts, *, native=False):
     selected = {ROOT / 'SelfHost' / part for part in parts}
     if any('Compiler/Frontend/Parser/' in part for part in parts):
         selected.update((ROOT / 'SelfHost/Compiler/Frontend/Parser').glob('*.krt'))
-    if any('Semantic.krt' in part or part == 'Compiler/Frontend/Semantic/Semantic.krt' for part in parts):
+    if any('Semantic.krt' in part for part in parts):
         selected.update(path for path in (ROOT / 'SelfHost').rglob('*.krt') if path.name not in {'Main.krt', 'project.krt'})
     if any('Compiler/Pipeline/CompilerPipeline.krt' in part for part in parts):
         selected.add(ROOT / 'SelfHost/Compiler/Backend/Kro/KroBackend.krt')

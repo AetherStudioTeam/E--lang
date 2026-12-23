@@ -2,7 +2,7 @@
 import re
 import subprocess
 
-from Test.SelfHost.test_native_optimizer import COMPILER, ROOT, NativeCompilerFixture
+from Test.SelfHost.test_native_optimizer import COMPILER, NativeCompilerFixture
 
 
 POSITIVE_CASES = {

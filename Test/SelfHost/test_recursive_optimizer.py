@@ -1,8 +1,9 @@
 """Exercise general recursion and value numbering through actual native/VM code."""
+import shutil
 import signal
 import subprocess
 
-from Test.SelfHost.test_native_optimizer import COMPILER, NativeCompilerFixture
+from Test.SelfHost.test_native_optimizer import NativeCompilerFixture
 from Test.SelfHost import test_language_completion as language_completion
 from Test.SelfHost import test_module_abi as module_abi
 
@@ -97,6 +98,9 @@ if(Repeat(5,(int32)2147483647)!=-32){return 3;}return 0;}
 ''', 'affine-projection-boundaries')
 
     def test_metadata_templates_keep_original_source_lines_after_optimization(self):
+        readelf = shutil.which('readelf')
+        if readelf is None:
+            self.skipTest('readelf is required')
         provider_source = '''namespace RecursiveLibrary;
 public T Select<T>(int32 depth,T value){
     if(depth==0){return value;}
@@ -113,7 +117,7 @@ public T Select<T>(int32 depth,T value){
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         result = subprocess.run([str(output)], cwd=self.work, env=self.env, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        decoded = subprocess.run(['/usr/bin/readelf', '--wide', '--debug-dump=decodedline', str(output)],
+        decoded = subprocess.run([readelf, '--wide', '--debug-dump=decodedline', str(output)],
                                  capture_output=True, text=True, timeout=15)
         self.assertEqual(decoded.returncode, 0, decoded.stderr)
         self.assertIn('recursive-provenance-provider', decoded.stdout)

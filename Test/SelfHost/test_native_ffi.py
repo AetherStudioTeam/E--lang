@@ -3,13 +3,17 @@ import ctypes
 from _ctypes import dlclose
 import os
 from pathlib import Path
+import shutil
 import unittest
 
 from Test.SelfHost.test_native_optimizer import NativeCompilerFixture
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPILER = Path(os.environ.get("SELFHOST_COMPILER", ROOT / "build/selfhost/stage2/program"))
-LINKER = Path(os.environ.get("ARKLINK", ROOT / "build/ArkLink/ArkLink"))
+COMPILER = Path(os.environ.get("SELFHOST_COMPILER", ROOT / "build/selfhost/stage2/program")).resolve()
+LINKER = Path(os.environ.get("ARKLINK", ROOT / "build/ArkLink/ArkLink")).resolve()
+if "ARKLINK" not in os.environ and not LINKER.is_file():
+    LINKER = ROOT / "ArkLink/build/ArkLink"
+CC = shutil.which("cc")
 
 
 class NativeForeignTests(NativeCompilerFixture):
@@ -61,10 +65,11 @@ struct Mixed varstruct(int64_t n,...) { va_list args;va_start(args,n);struct Mix
 int64_t varwide(int32_t unused,...) { va_list args;va_start(args,unused);__int128 value=va_arg(args,__int128);va_end(args);return (int64_t)(value>>100); }
 """)
         output = self.work / "helper.so"
-        result = self.run_process(["cc", "-shared", "-fPIC", "-O2", str(source), "-o", str(output)], capture_output=True, text=True, timeout=30)
+        result = self.run_process([CC, "-shared", "-fPIC", "-O2", str(source), "-o", str(output)], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         return output
 
+    @unittest.skipUnless(CC, "requires a host C compiler")
     def test_variadic_default_promotions_banks_stack_aggregate_and_wide(self):
         library = self.helper()
         source = f'''struct Mixed {{ public float64 x;public int64 y; }}
@@ -87,6 +92,7 @@ int32 main() {{
                 result = self.run_process([str(output)],capture_output=True,timeout=10)
                 self.assertEqual(result.returncode,0,result.stderr)
 
+    @unittest.skipUnless(CC, "requires a host C compiler")
     def test_foreign_function_addresses_use_internal_callable_adapters(self):
         library = self.helper()
         source = f'''struct Mixed {{ public float64 x;public int64 y; }}
@@ -123,6 +129,7 @@ value=adjust(value,25);if(value.x!=3.75||value.y!=42){return 1;}return 0;}
                 result=self.run_process([str(output)],capture_output=True,timeout=10)
                 self.assertEqual(result.returncode,0,result.stderr)
 
+    @unittest.skipUnless(CC, "requires a host C compiler")
     def test_c_native_object_inputs_and_platform_diagnostics(self):
         source=self.work/"static.c"
         source.write_text('''#include <stdint.h>
@@ -130,7 +137,7 @@ struct Mixed{double x;int64_t y;};
 struct Mixed static_adjust(struct Mixed value,int64_t extra){value.x+=1.25;value.y+=extra;return value;}
 ''')
         native=self.work/"static.o"
-        result=self.run_process(["cc","-c","-O2","-fPIC","-fno-asynchronous-unwind-tables",str(source),"-o",str(native)],capture_output=True,text=True,timeout=30)
+        result=self.run_process([CC,"-c","-O2","-fPIC","-fno-asynchronous-unwind-tables",str(source),"-o",str(native)],capture_output=True,text=True,timeout=30)
         self.assertEqual(result.returncode,0,result.stderr)
         program='''struct Mixed{public float64 x;public int64 y;}
 extern "C" Mixed static_adjust(Mixed value,int64 extra);
@@ -182,6 +189,7 @@ extern "C" int64 Disturb(int64 value){int64 values[128];int64 total=0;int32 i=0;
                 self.assertEqual(words[0]|words[1]<<64,(37<<100)+19)
                 library.ClearError();self.assertEqual(library.LastError(),0)
 
+    @unittest.skipUnless(CC, "requires a host C compiler")
     def test_import_scalar_float_aggregate_ref_and_register_rollback(self):
         library = self.helper()
         declarations = """struct Mixed { public float64 x; public int64 y; }
@@ -276,6 +284,7 @@ extern "C" float64 nested(float64 value) { return floating(value,7.5); }
                 value = library.large(Large(2,4,6),9)
                 self.assertEqual((value.x,value.y,value.z),(11,13,15))
 
+    @unittest.skipUnless(CC, "requires a host C compiler")
     def test_callback_captures_outlive_original_scope_and_exceptions_stay_in_c_boundary(self):
         library = self.helper()
         source = f'''using System.Runtime.InteropServices;
@@ -319,6 +328,7 @@ int32 main() {{
                 result = self.run_process([str(output)], capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    @unittest.skipUnless(CC, "requires a host C compiler")
     def test_callback_aggregate_and_wide_error_packets_survive_return_and_collection(self):
         library = self.helper()
         source = f'''using System.Runtime.InteropServices;

@@ -2,7 +2,7 @@
 import subprocess
 
 from Test.SelfHost import test_nullable_operators as nullable_cases
-from Test.SelfHost.test_native_optimizer import COMPILER, NativeCompilerFixture
+from Test.SelfHost.test_native_optimizer import NativeCompilerFixture
 
 
 FACTORIES = '''int32 Alpha(int32 left,int32 right){return left*10+right;}

@@ -292,9 +292,11 @@ class Bootstrap:
         self.report["source_file_sha256"] = {path.relative_to(ROOT).as_posix(): file_sha256(path)
                                             for path in (*self.sources, *seed_support())}
         self.report["seed_compiler"] = str(KRTC)
-        self.report["seed_sha256"] = file_sha256(KRTC)
+        if KRTC.is_file():
+            self.report["seed_sha256"] = file_sha256(KRTC)
         self.report["linker"] = str(ARKLINK)
-        self.report["linker_sha256"] = file_sha256(ARKLINK)
+        if ARKLINK.is_file():
+            self.report["linker_sha256"] = file_sha256(ARKLINK)
         (self.work / "Compiler.krt").write_text(self.source)
         (self.work / "empty-path").mkdir(exist_ok=True)
 
@@ -530,7 +532,18 @@ class Bootstrap:
                                f"{result.stdout}{result.stderr}")
         return result
 
+    def require_seed(self):
+        if not KRTC.is_file():
+            raise RuntimeError(f"Cannot verify artifact {KRTC}: seed compiler is missing")
+        return KRTC
+
+    def require_linker(self):
+        if not ARKLINK.is_file():
+            raise RuntimeError(f"Cannot verify artifact {ARKLINK}: linker is missing")
+        return ARKLINK
+
     def seed(self):
+        self.require_seed()
         binary = self.work / "stage1"
         self.run([KRTC, "-O2", self.work / "Compiler.krt", "output", binary, "--keep-temp"], self.work, timeout=300)
         binary.chmod(0o755)
@@ -539,6 +552,7 @@ class Bootstrap:
         return binary
 
     def compile(self, compiler, source, name):
+        self.require_linker()
         work = self.work / name
         work.mkdir(exist_ok=True)
         (work / "program.krt").write_text(source)
@@ -559,6 +573,7 @@ class Bootstrap:
 
     def compile_sources(self, compiler, sources, name):
         """Exercise native source loading without generating a combined file."""
+        self.require_linker()
         work = self.work / name
         work.mkdir(exist_ok=True)
         output = work / "stage1-probe.kro"
@@ -615,6 +630,7 @@ class Bootstrap:
 
     def native_driver(self, compiler, label):
         """Run direct CLI regressions while Python executables are absent from PATH."""
+        self.require_linker()
         compiler = Path(compiler).resolve()
         before = self.evidence_snapshot()
         env = os.environ.copy()

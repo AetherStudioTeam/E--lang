@@ -1,5 +1,6 @@
 """Repeated native thread lifetimes must retain live values and bounded metadata."""
 import shutil
+import sys
 from Test.SelfHost.test_native_optimizer import NativeCompilerFixture
 from Test.SelfHost.test_managed_gc_threads import ATOMIC
 
@@ -157,6 +158,7 @@ class ManagedGcChurnTests(NativeCompilerFixture):
     def test_native_thread_churn_has_bounded_metadata_and_recovers_exit_races(self):
         cc=shutil.which("cc")
         if cc is None:self.skipTest("C compiler is required for the pthread host fixture")
+        if not sys.platform.startswith("linux"):self.skipTest("Linux /proc and SIGRTMIN/SIGRTMAX are required for the pthread host fixture")
         host_source=self.work/"host.c";host_source.write_text(HOST)
         host=self.work/"host"
         result=self.run_process([cc,"-std=c11","-O2","-pthread",str(host_source),"-ldl","-o",str(host)],capture_output=True,text=True,timeout=30)
@@ -177,6 +179,7 @@ class ManagedGcChurnTests(NativeCompilerFixture):
     def test_blocked_signal_snapshot_resumes_other_threads_and_allows_later_collection(self):
         cc=shutil.which("cc")
         if cc is None:self.skipTest("C compiler is required for the pthread host fixture")
+        if not sys.platform.startswith("linux"):self.skipTest("Linux /proc and SIGRTMIN/SIGRTMAX are required for the pthread host fixture")
         host_source=self.work/"recovery.c";host_source.write_text(RECOVERY_HOST)
         host=self.work/"recovery"
         result=self.run_process([cc,"-std=c11","-O2","-pthread",str(host_source),"-ldl","-o",str(host)],capture_output=True,text=True,timeout=30)

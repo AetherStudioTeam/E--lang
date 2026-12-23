@@ -13,10 +13,13 @@ ROOT = Path(__file__).resolve().parents[2]
 COMPILER = Path(os.environ.get("SELFHOST_COMPILER", ROOT / "build/selfhost/stage2/program")).resolve()
 LINKER = Path(os.environ.get("ARKLINK", ROOT / "build/ArkLink/ArkLink")).resolve()
 WINE = os.environ.get("SELFHOST_WINE")
+if WINE:
+    WINE = str(Path(WINE).resolve()) if Path(WINE).is_file() else shutil.which(WINE)
 CC = shutil.which(os.environ.get("SELFHOST_WINDOWS_CC", "x86_64-w64-mingw32-gcc"))
 
 
-@unittest.skipUnless(WINE and CC, "set SELFHOST_WINE and install a Win64 C compiler for execution tests")
+@unittest.skipUnless(WINE and CC and COMPILER.is_file() and LINKER.is_file(),
+                     "build the native compiler and ArkLink, set SELFHOST_WINE and install a Win64 C compiler for execution tests")
 class WindowsNativeTests(unittest.TestCase):
     def setUp(self):
         artifacts = os.environ.get("SELFHOST_TEST_ARTIFACT_DIR")

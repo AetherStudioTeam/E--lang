@@ -17,10 +17,6 @@ class NativeInterfaceTests(unittest.TestCase):
         cls.compiler = (Path(os.environ['SELFHOST_COMPILER']).resolve()
                         if 'SELFHOST_COMPILER' in os.environ else cls.build.seed())
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.directory.cleanup()
-
     def check(self, name, source):
         binary, _ = self.build.compile(self.compiler, source, name)
         result = subprocess.run([binary], capture_output=True, timeout=10)

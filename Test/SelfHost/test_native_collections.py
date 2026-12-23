@@ -5,9 +5,14 @@ import subprocess
 import tempfile
 import unittest
 
-from Test.SelfHost.Bootstrap import Bootstrap
+from Test.SelfHost.Bootstrap import ARKLINK, KRTC, Bootstrap
+
+SELFHOST_COMPILER = os.environ.get('SELFHOST_COMPILER')
 
 
+@unittest.skipUnless(ARKLINK.is_file() and
+                     (Path(SELFHOST_COMPILER).resolve().is_file() if SELFHOST_COMPILER else KRTC.is_file()),
+                     'build the native compiler or seed compiler and ArkLink first')
 class NativeCollectionsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

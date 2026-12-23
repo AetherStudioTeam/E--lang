@@ -101,7 +101,6 @@ int32 result=Validate(route,face,empty,zero);delete zero;delete route;return res
                     process.stdin.flush()
                     marker(process, b'DONE\n')
                     after = memory(process)
-                    print(f'exception packet memory O{level} before={before} after={after}')
                     self.assertLessEqual(after['VmRSS'] - before['VmRSS'], 16 * 1024 * 1024, (before, after))
                     self.assertLessEqual(after['VmSize'] - before['VmSize'], 32 * 1024 * 1024, (before, after))
                     process.stdin.write(b'2')

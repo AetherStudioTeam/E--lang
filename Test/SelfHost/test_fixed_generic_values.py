@@ -1,7 +1,5 @@
 """Fixed arrays keep their shape and value semantics through generic calls."""
-import subprocess
-
-from Test.SelfHost.test_native_optimizer import COMPILER, NativeCompilerFixture
+from Test.SelfHost.test_native_optimizer import NativeCompilerFixture
 
 
 class FixedGenericValueTests(NativeCompilerFixture):

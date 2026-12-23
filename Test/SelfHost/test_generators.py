@@ -4,7 +4,9 @@ import subprocess
 import os
 from pathlib import Path
 import select
+import sys
 import time
+import unittest
 
 from Test.SelfHost.test_native_optimizer import COMPILER, NativeCompilerFixture
 
@@ -263,6 +265,7 @@ NEGATIVE_CASES = {
 }
 
 
+@unittest.skipUnless(sys.platform.startswith('linux'), 'requires /proc')
 class NativeGeneratorTests(NativeCompilerFixture):
     def check_case(self, name):
         path = self.work / (name + '.krt'); path.write_text(PREFIX + POSITIVE_CASES[name], encoding='utf-8')
@@ -360,7 +363,6 @@ class NativeGeneratorTests(NativeCompilerFixture):
                 try:
                     marker(process, b'READY\n'); before = memory(process)
                     process.stdin.write(b'1'); process.stdin.flush(); marker(process, b'DONE\n'); after = memory(process)
-                    print(f'generator memory O{level} before={before} after={after}')
                     self.assertLessEqual(after['VmRSS'] - before['VmRSS'], 16 * 1024 * 1024, (before, after))
                     self.assertLessEqual(after['VmSize'] - before['VmSize'], 32 * 1024 * 1024, (before, after))
                     process.stdin.write(b'2'); process.stdin.flush(); stdout, stderr = process.communicate(timeout=15)
