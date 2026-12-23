@@ -1,4 +1,3 @@
-
 #ifndef KRT_X86_REGALLOC_H
 #define KRT_X86_REGALLOC_H
 
@@ -9,10 +8,6 @@
 #define X86_LIVESET_BYTES (X86_LIVESET_BITS / 8)
 #define X86_MAX_CONFLICT_NODES 256
 #define X86_NUM_ALLOCABLE_REGS 6
-#define X86_CALLER_SAVED_REGS 1
-#define X86_CALLEE_SAVED_REGS 5
-#define X86_MAX_TEMP_INITIAL 256
-#define X86_MAX_TEMP_GROWTH_FACTOR 2
 
 typedef struct {
     unsigned char bits[X86_LIVESET_BYTES];
@@ -87,8 +82,6 @@ typedef struct {
     int stack_space_needed;
 } RegAllocResult;
 
-/** @brief Allocate registers for graph. */
-RegAllocResult* regalloc_allocate(ConflictGraph* graph);
 /** @brief Color graph and record register or spill locations for capacity temporaries. */
 RegAllocResult* regalloc_allocate_with_capacity(ConflictGraph* graph, int capacity, LivenessAnalysis* liveness);
 /** @brief Release register and stack assignment tables, accepting NULL. */

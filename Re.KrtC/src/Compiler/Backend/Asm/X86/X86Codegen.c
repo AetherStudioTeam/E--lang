@@ -196,7 +196,7 @@ static void temp_array_destroy(TempLocationArray* arr) {
 }
 
 static int var_table_index(CodegenContext* ctx, const char* name) {
-    if (!ctx || !name) {
+    if (!ctx || !name || !ctx->var_offsets) {
         return -1;
     }
     for (int i = 0; i < ctx->var_count; i++) {
@@ -215,13 +215,30 @@ static int register_var_slot(CodegenContext* ctx, const char* name) {
     if (idx >= 0) {
         return ctx->var_offsets[idx].offset;
     }
-    if (ctx->var_count >= X86_MAX_VAR_OFFSETS) {
-        KrtError("X86 variable offset table full (%d entries) for '%s'", X86_MAX_VAR_OFFSETS, name);
+    if (ctx->var_count >= ctx->var_capacity) {
+        int new_capacity = ctx->var_capacity > 0 ? ctx->var_capacity * 2 : 32;
+        if (new_capacity <= ctx->var_capacity || new_capacity > INT_MAX / (int)sizeof(*ctx->var_offsets)) {
+            KrtError("X86 variable offset table capacity overflow");
+            ctx->failed = 1;
+            return -1;
+        }
+        void* grown = KRT_REALLOC(ctx->var_offsets, (size_t)new_capacity * sizeof(*ctx->var_offsets));
+        if (!grown) {
+            KrtError("X86 variable offset table allocation failed (%d entries)", new_capacity);
+            ctx->failed = 1;
+            return -1;
+        }
+        ctx->var_offsets = grown;
+        ctx->var_capacity = new_capacity;
+    }
+    char* name_copy = KRT_STRDUP(name);
+    if (!name_copy) {
+        KrtError("X86 variable name allocation failed for '%s'", name);
         ctx->failed = 1;
         return -1;
     }
     ctx->next_var_offset += 8;
-    ctx->var_offsets[ctx->var_count].name = name;
+    ctx->var_offsets[ctx->var_count].name = name_copy;
     ctx->var_offsets[ctx->var_count].offset = ctx->next_var_offset;
     return ctx->var_offsets[ctx->var_count++].offset;
 }
@@ -368,13 +385,6 @@ void codegen_context_init(CodegenContext* ctx, KrtIRFunction* func, KrtIRModule*
 
     temp_array_init(&ctx->temp_locations, X86_TEMP_INITIAL_CAPACITY);
 
-    for (int i = 0; i < g_register_count; i++) {
-        ctx->registers[i].name = g_register_names[i];
-        ctx->registers[i].is_free = 1;
-        ctx->registers[i].content = NULL;
-    }
-    ctx->registers[0].is_free = 0;
-
     ctx->regalloc = x86_allocate_registers(func);
     if (!ctx->regalloc) {
         ctx->failed = 1;
@@ -387,6 +397,13 @@ void codegen_context_destroy(CodegenContext* ctx) {
         return;
     }
     temp_array_destroy(&ctx->temp_locations);
+    for (int i = 0; i < ctx->var_count; i++) {
+        KRT_FREE(ctx->var_offsets[i].name);
+    }
+    KRT_FREE(ctx->var_offsets);
+    ctx->var_offsets = NULL;
+    ctx->var_count = 0;
+    ctx->var_capacity = 0;
     if (ctx->regalloc) {
         x86_regalloc_destroy((RegAllocResult*)ctx->regalloc);
         ctx->regalloc = NULL;
@@ -414,38 +431,6 @@ void codegen_set_temp_on_stack(CodegenContext* ctx, int temp_idx, int offset) {
     }
     ctx->temp_locations.locations[temp_idx].type = TEMP_LOC_STACK;
     ctx->temp_locations.locations[temp_idx].offset = offset;
-}
-
-const char* codegen_alloc_register(CodegenContext* ctx) {
-    if (!ctx) {
-        return NULL;
-    }
-    for (int i = 12; i < g_register_count; i++) {
-        if (ctx->registers[i].is_free) {
-            ctx->registers[i].is_free = 0;
-            return ctx->registers[i].name;
-        }
-    }
-    for (int i = 10; i <= 11; i++) {
-        if (ctx->registers[i].is_free) {
-            ctx->registers[i].is_free = 0;
-            return ctx->registers[i].name;
-        }
-    }
-    return NULL;
-}
-
-void codegen_free_register(CodegenContext* ctx, const char* reg) {
-    if (!ctx || !reg) {
-        return;
-    }
-    for (int i = 0; i < g_register_count; i++) {
-        if (strcmp(ctx->registers[i].name, reg) == 0) {
-            ctx->registers[i].is_free = 1;
-            ctx->registers[i].content = NULL;
-            return;
-        }
-    }
 }
 
 int codegen_get_var_offset(CodegenContext* ctx, const char* var_name) {
@@ -765,20 +750,41 @@ static void emit_binary_op(Emitter* em, KrtIROpcode op, KrtIRValue* lhs, KrtIRVa
         fprintf(em->output, "    imul rax, r8\n");
         break;
     case KRT_IR_DIV:
-    case KRT_IR_MOD:
+    case KRT_IR_MOD: {
+        int label_id = em->label_counter++;
+        int is_unsigned = type_unsigned(common);
         fprintf(em->output, "    test r8, r8\n");
-        fprintf(em->output, "    jz %s_div_by_zero\n", safe_name);
-        if (type_unsigned(common)) {
+        fprintf(em->output, "    jnz %s_div_nonzero_%d\n", safe_name, label_id);
+        if (op != KRT_IR_MOD) {
+            fprintf(em->output, "    xor eax, eax\n");
+        }
+        fprintf(em->output, "    jmp %s_div_done_%d\n", safe_name, label_id);
+        fprintf(em->output, "%s_div_nonzero_%d:\n", safe_name, label_id);
+        if (is_unsigned) {
             fprintf(em->output, "    xor rdx, rdx\n");
             fprintf(em->output, "    div r8\n");
+            if (op == KRT_IR_MOD) {
+                fprintf(em->output, "    mov rax, rdx\n");
+            }
         } else {
+            fprintf(em->output, "    cmp r8, -1\n");
+            fprintf(em->output, "    jne %s_div_general_%d\n", safe_name, label_id);
+            if (op == KRT_IR_MOD) {
+                fprintf(em->output, "    xor eax, eax\n");
+            } else {
+                fprintf(em->output, "    neg rax\n");
+            }
+            fprintf(em->output, "    jmp %s_div_done_%d\n", safe_name, label_id);
+            fprintf(em->output, "%s_div_general_%d:\n", safe_name, label_id);
             fprintf(em->output, "    cqo\n");
             fprintf(em->output, "    idiv r8\n");
+            if (op == KRT_IR_MOD) {
+                fprintf(em->output, "    mov rax, rdx\n");
+            }
         }
-        if (op == KRT_IR_MOD) {
-            fprintf(em->output, "    mov rax, rdx\n");
-        }
+        fprintf(em->output, "%s_div_done_%d:\n", safe_name, label_id);
         break;
+    }
     case KRT_IR_AND:
         fprintf(em->output, "    and rax, r8\n");
         break;
@@ -850,19 +856,19 @@ static void emit_compare(Emitter* em, KrtIROpcode op, KrtIRValue* lhs, KrtIRValu
         switch (op) {
         case KRT_IR_FEQ:
         case KRT_IR_EQ:
-            fprintf(em->output, "    sete al\n    setnp cl\n    and al, cl\n");
+            fprintf(em->output, "    sete al\n    setnp r11b\n    and al, r11b\n");
             break;
         case KRT_IR_FNE:
         case KRT_IR_NE:
-            fprintf(em->output, "    setne al\n    setp cl\n    or al, cl\n");
+            fprintf(em->output, "    setne al\n    setp r11b\n    or al, r11b\n");
             break;
         case KRT_IR_FLT:
         case KRT_IR_LT:
-            fprintf(em->output, "    setb al\n    setnp cl\n    and al, cl\n");
+            fprintf(em->output, "    setb al\n    setnp r11b\n    and al, r11b\n");
             break;
         case KRT_IR_FLE:
         case KRT_IR_LE:
-            fprintf(em->output, "    setbe al\n    setnp cl\n    and al, cl\n");
+            fprintf(em->output, "    setbe al\n    setnp r11b\n    and al, r11b\n");
             break;
         case KRT_IR_FGT:
         case KRT_IR_GT:
@@ -1087,19 +1093,56 @@ static void emit_conversion_inst(Emitter* em, KrtIRInst* inst) {
     emit_store_result(em, &inst->result, "rax");
 }
 
-static int instruction_value_size(KrtIRInst* inst, int operand_index, int default_size) {
+static int instruction_value_size(Emitter* em, KrtIRInst* inst, int operand_index, int default_size) {
     if (!inst || operand_index < 0 || operand_index >= inst->operand_count) {
         return default_size;
     }
     KrtIRValue* value = &inst->operands[operand_index];
     if (value->type != KRT_IR_VALUE_IMM) {
-        return default_size;
+        KrtError("X86 backend: access size operand must be an immediate");
+        em->ctx->failed = 1;
+        return -1;
     }
-    int size = (int)value->data.imm;
-    if (size == 1 || size == 2 || size == 4 || size == 8 || size == 16) {
-        return size;
+    double raw = value->data.imm;
+    if (!(raw >= 1.0 && raw <= 16.0) || raw != (double)(int)raw) {
+        KrtError("X86 backend: invalid access size %g", raw);
+        em->ctx->failed = 1;
+        return -1;
     }
-    return default_size;
+    int size = (int)raw;
+    if (size != 1 && size != 2 && size != 4 && size != 8 && size != 16) {
+        KrtError("X86 backend: unsupported access size %d", size);
+        em->ctx->failed = 1;
+        return -1;
+    }
+    return size;
+}
+
+static void emit_ptr_offset(Emitter* em, KrtIRValue* offset) {
+    if (!offset) {
+        return;
+    }
+    if (offset->type != KRT_IR_VALUE_IMM) {
+        emit_load_value(em, offset, "rdx");
+        return;
+    }
+    double raw = offset->data.imm;
+    if (!(raw >= -9223372036854775808.0 && raw < 9223372036854775808.0)) {
+        KrtError("X86 backend: pointer offset is out of range");
+        em->ctx->failed = 1;
+        return;
+    }
+    long long value = (long long)raw;
+    if ((double)value != raw) {
+        KrtError("X86 backend: pointer offset must be an integer");
+        em->ctx->failed = 1;
+        return;
+    }
+    if (value == 0) {
+        fprintf(em->output, "    xor edx, edx\n");
+    } else {
+        fprintf(em->output, "    mov rdx, 0x%llx\n", (unsigned long long)value);
+    }
 }
 
 static void emit_store_width(Emitter* em, const char* mem, int size, const char* reg64) {
@@ -1120,14 +1163,24 @@ static void emit_loadptr(Emitter* em, KrtIRInst* inst) {
         em->ctx->failed = 1;
         return;
     }
-    int size = instruction_value_size(inst, 2, 8);
-    int bits = type_bits(inst->result.value_type);
-    int is_unsigned = type_unsigned(inst->result.value_type);
-    int is_signed = bits > 0 && bits < 64 && !is_unsigned;
+    int size = instruction_value_size(em, inst, 2, 8);
+    if (size < 0) {
+        return;
+    }
+    if (size == 16) {
+        KrtError("X86 backend: 128-bit pointer loads are not supported");
+        em->ctx->failed = 1;
+        return;
+    }
+    int result_bits = type_bits(inst->result.value_type);
+    int is_signed = result_bits > 0 && !type_unsigned(inst->result.value_type);
     emit_load_value(em, &inst->operands[0], "rcx");
     const char* mem = "[rcx]";
     if (inst->operand_count >= 2) {
-        emit_load_value(em, &inst->operands[1], "rdx");
+        emit_ptr_offset(em, &inst->operands[1]);
+        if (em->ctx->failed) {
+            return;
+        }
         mem = "[rcx + rdx]";
     }
     if (size == 1) {
@@ -1136,12 +1189,8 @@ static void emit_loadptr(Emitter* em, KrtIRInst* inst) {
         fprintf(em->output, is_signed ? "    movsx rax, word %s\n" : "    movzx rax, word %s\n", mem);
     } else if (size == 4) {
         fprintf(em->output, is_signed ? "    movsxd rax, dword %s\n" : "    mov eax, dword %s\n", mem);
-    } else if (size == 8) {
-        fprintf(em->output, "    mov rax, %s\n", mem);
     } else {
-        KrtError("X86 backend: 128-bit pointer loads are not supported");
-        em->ctx->failed = 1;
-        return;
+        fprintf(em->output, "    mov rax, %s\n", mem);
     }
     emit_store_result(em, &inst->result, "rax");
 }
@@ -1152,14 +1201,25 @@ static void emit_storeptr(Emitter* em, KrtIRInst* inst) {
         em->ctx->failed = 1;
         return;
     }
-    int size = instruction_value_size(inst, 3, 8);
+    if (inst->operands[2].type == KRT_IR_VALUE_VOID) {
+        KrtError("X86 STOREPTR expects a non-void value operand");
+        em->ctx->failed = 1;
+        return;
+    }
+    int size = instruction_value_size(em, inst, 3, 8);
+    if (size < 0) {
+        return;
+    }
     if (size == 16) {
         KrtError("X86 backend: 128-bit pointer stores are not supported");
         em->ctx->failed = 1;
         return;
     }
     emit_load_value(em, &inst->operands[0], "rcx");
-    emit_load_value(em, &inst->operands[1], "rdx");
+    emit_ptr_offset(em, &inst->operands[1]);
+    if (em->ctx->failed) {
+        return;
+    }
     emit_load_value(em, &inst->operands[2], "rax");
     emit_store_width(em, "rcx + rdx", size, size == 1 ? "al" : (size == 2 ? "ax" : (size == 4 ? "eax" : "rax")));
 }
@@ -1170,7 +1230,10 @@ static void emit_array_store(Emitter* em, KrtIRInst* inst) {
         em->ctx->failed = 1;
         return;
     }
-    int size = instruction_value_size(inst, 3, 8);
+    int size = instruction_value_size(em, inst, 3, 8);
+    if (size < 0) {
+        return;
+    }
     if (size == 16) {
         KrtError("X86 backend: 128-bit array stores are not supported");
         em->ctx->failed = 1;
@@ -1244,23 +1307,173 @@ static void emit_syscall(Emitter* em, KrtIRInst* inst) {
 #endif
 }
 
+static const char* g_runtime_externs[] = {
+    "exit",
+    "_print_int",
+    "_print_int64",
+    "_print_float",
+    "_print_string",
+    "_println_string",
+    "Console__WriteLine",
+    "Console__Write",
+    "Console__WriteInt",
+    "KrtMalloc",
+    "KrtFree",
+    "KrtRealloc",
+    "KrtStrcat",
+    "KrtIntToString",
+    "KrtDoubleToString",
+    "KrtPow",
+    "timer_start",
+    "timer_start_int",
+    "timer_elapsed",
+    "timer_elapsed_int",
+    "timer_current",
+    "timer_current_int",
+    "KrtIsInstance",
+    "KrtAsInstance",
+    "KrtNullCoalesce",
+    "KrtNullConditional",
+    "KrtCastToInt32",
+    "KrtCastToInt64",
+    "KrtCastToFloat32",
+    "KrtCastToFloat64",
+    "KrtCastToBool",
+    "KrtCastToString",
+    "KrtSizeOfInt32",
+    "KrtSizeOfInt64",
+    "KrtSizeOfFloat32",
+    "KrtSizeOfFloat64",
+    "KrtSizeOfPointer",
+    "KrtStringConcat",
+    "KrtInt32ToString",
+    "KrtInt64ToString",
+    "KrtFloat32ToString",
+    "KrtFloat64ToString",
+    "KrtBoolToString",
+    "KrtCreateTuple",
+    "KrtTupleSetElement",
+    "KrtTupleGetElement",
+    "KrtLoadPtr",
+    "KrtStorePtr",
+    "KrtStackAlloc",
+    "KrtPinObject",
+    "KrtUnpinObject",
+    "KrtAwaitTask",
+    "KrtCreateTask",
+    "KrtCompleteTask",
+    "KrtLinqWhere",
+    "KrtLinqOrderBy",
+    "KrtLinqGroupBy",
+    "KrtLinqSelect",
+    "KrtCreateDelegate",
+    "KrtInvokeDelegate",
+    "Monitor_Enter",
+    "Monitor_Exit",
+    "KrtThrowException",
+    "KrtRethrowException",
+    "KrtGetGenericStaticField",
+    "KrtSetGenericStaticField",
+    "KrtClearGenericStaticFields",
+    "KrtIsClass",
+    "KrtIsStruct",
+    "KrtImplementsInterface",
+    "KrtInheritsFrom",
+    "KrtCheckGenericConstraint",
+};
+
+static int x86_runtime_extern_known(const char* name) {
+    if (!name) {
+        return 0;
+    }
+    size_t count = sizeof(g_runtime_externs) / sizeof(g_runtime_externs[0]);
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(g_runtime_externs[i], name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int x86_module_has_function(KrtIRModule* module, const char* name) {
+    if (!module || !name) {
+        return 0;
+    }
+    for (KrtIRFunction* fn = module->functions; fn; fn = fn->next) {
+        if (fn->name && strcmp(fn->name, name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int x86_symbol_is_known(CodegenContext* ctx, const char* name) {
     if (!ctx || !name) {
         return 0;
     }
-    if (strcmp(name, "_print_string") == 0 || strcmp(name, "_println_string") == 0 ||
-        strcmp(name, "KrtStringConcat") == 0 || strcmp(name, "KrtIntToString") == 0 ||
-        strcmp(name, "KrtDoubleToString") == 0 || strcmp(name, "KrtPow") == 0) {
+    if (x86_runtime_extern_known(name)) {
         return 1;
     }
-    if (ctx->current_module) {
-        for (KrtIRFunction* fn = ctx->current_module->functions; fn; fn = fn->next) {
-            if (fn->name && strcmp(fn->name, name) == 0) {
-                return 1;
+    return x86_module_has_function(ctx->current_module, name);
+}
+
+static void emit_referenced_function_externs(FILE* output, KrtIRModule* module) {
+    if (!output || !module) {
+        return;
+    }
+    int ref_count = 0;
+    for (KrtIRFunction* func = module->functions; func; func = func->next) {
+        for (KrtIRBasicBlock* block = func->entry_block; block; block = block->next) {
+            for (KrtIRInst* inst = block->first_inst; inst; inst = inst->next) {
+                for (int i = 0; i < inst->operand_count; i++) {
+                    if (inst->operands[i].type == KRT_IR_VALUE_FUNCTION && inst->operands[i].data.function_name &&
+                        inst->operands[i].data.function_name[0]) {
+                        ref_count++;
+                    }
+                }
+                if (inst->result.type == KRT_IR_VALUE_FUNCTION && inst->result.data.function_name &&
+                    inst->result.data.function_name[0]) {
+                    ref_count++;
+                }
             }
         }
     }
-    return 0;
+    if (ref_count <= 0) {
+        return;
+    }
+    const char** refs = backend_allocate_zeroed((size_t)ref_count, sizeof(const char*));
+    int refs_used = 0;
+    for (KrtIRFunction* func = module->functions; func; func = func->next) {
+        for (KrtIRBasicBlock* block = func->entry_block; block; block = block->next) {
+            for (KrtIRInst* inst = block->first_inst; inst; inst = inst->next) {
+                for (int i = 0; i < inst->operand_count; i++) {
+                    if (inst->operands[i].type == KRT_IR_VALUE_FUNCTION && inst->operands[i].data.function_name &&
+                        inst->operands[i].data.function_name[0]) {
+                        refs[refs_used++] = inst->operands[i].data.function_name;
+                    }
+                }
+                if (inst->result.type == KRT_IR_VALUE_FUNCTION && inst->result.data.function_name &&
+                    inst->result.data.function_name[0]) {
+                    refs[refs_used++] = inst->result.data.function_name;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < refs_used; i++) {
+        const char* name = refs[i];
+        int seen = 0;
+        for (int j = 0; j < i; j++) {
+            if (strcmp(refs[j], name) == 0) {
+                seen = 1;
+                break;
+            }
+        }
+        if (seen || x86_module_has_function(module, name) || x86_runtime_extern_known(name)) {
+            continue;
+        }
+        fprintf(output, "extern %s\n", name);
+    }
+    KRT_FREE(refs);
 }
 
 static void emit_call(Emitter* em, const char* func_name, KrtIRValue* callee, KrtIRValue* args, int arg_count,
@@ -1812,14 +2025,6 @@ static void emit_function(FILE* output, KrtIRFunction* func, KrtIRModule* module
 
     emit_function_epilogue(output, &ctx);
 
-    char safe_name[256];
-    sanitize_label_name(func->name, safe_name, sizeof(safe_name));
-    if (func->uses_division || func->uses_modulo) {
-        fprintf(output, "%s_div_by_zero:\n", safe_name);
-        fprintf(output, "    mov rax, -1\n");
-        fprintf(output, "    jmp %s_epilogue\n", safe_name);
-    }
-
     codegen_context_destroy(&ctx);
 }
 
@@ -1872,78 +2077,10 @@ void KrtX86Generate(FILE* output, KrtIRModule* module) {
 
     fprintf(output, "section .text\n\n");
 
-    fprintf(output, "extern exit\n");
-    fprintf(output, "extern _print_int\n");
-    fprintf(output, "extern _print_int64\n");
-    fprintf(output, "extern _print_float\n");
-    fprintf(output, "extern _print_string\n");
-    fprintf(output, "extern _println_string\n");
-    fprintf(output, "extern Console__WriteLine\n");
-    fprintf(output, "extern Console__Write\n");
-    fprintf(output, "extern Console__WriteInt\n");
-    fprintf(output, "extern KrtMalloc\n");
-    fprintf(output, "extern KrtFree\n");
-    fprintf(output, "extern KrtRealloc\n");
-    fprintf(output, "extern KrtStrcat\n");
-    fprintf(output, "extern KrtIntToString\n");
-    fprintf(output, "extern KrtDoubleToString\n");
-    fprintf(output, "extern KrtPow\n");
-    fprintf(output, "extern timer_start\n");
-    fprintf(output, "extern timer_start_int\n");
-    fprintf(output, "extern timer_elapsed\n");
-    fprintf(output, "extern timer_elapsed_int\n");
-    fprintf(output, "extern timer_current\n");
-    fprintf(output, "extern timer_current_int\n");
-    fprintf(output, "extern KrtIsInstance\n");
-    fprintf(output, "extern KrtAsInstance\n");
-    fprintf(output, "extern KrtNullCoalesce\n");
-    fprintf(output, "extern KrtNullConditional\n");
-    fprintf(output, "extern KrtCastToInt32\n");
-    fprintf(output, "extern KrtCastToInt64\n");
-    fprintf(output, "extern KrtCastToFloat32\n");
-    fprintf(output, "extern KrtCastToFloat64\n");
-    fprintf(output, "extern KrtCastToBool\n");
-    fprintf(output, "extern KrtCastToString\n");
-    fprintf(output, "extern KrtSizeOfInt32\n");
-    fprintf(output, "extern KrtSizeOfInt64\n");
-    fprintf(output, "extern KrtSizeOfFloat32\n");
-    fprintf(output, "extern KrtSizeOfFloat64\n");
-    fprintf(output, "extern KrtSizeOfPointer\n");
-    fprintf(output, "extern KrtStringConcat\n");
-    fprintf(output, "extern KrtInt32ToString\n");
-    fprintf(output, "extern KrtInt64ToString\n");
-    fprintf(output, "extern KrtFloat32ToString\n");
-    fprintf(output, "extern KrtFloat64ToString\n");
-    fprintf(output, "extern KrtBoolToString\n");
-    fprintf(output, "extern KrtCreateTuple\n");
-    fprintf(output, "extern KrtTupleSetElement\n");
-    fprintf(output, "extern KrtTupleGetElement\n");
-    fprintf(output, "extern KrtLoadPtr\n");
-    fprintf(output, "extern KrtStorePtr\n");
-    fprintf(output, "extern KrtStackAlloc\n");
-    fprintf(output, "extern KrtPinObject\n");
-    fprintf(output, "extern KrtUnpinObject\n");
-    fprintf(output, "extern KrtAwaitTask\n");
-    fprintf(output, "extern KrtCreateTask\n");
-    fprintf(output, "extern KrtCompleteTask\n");
-    fprintf(output, "extern KrtLinqWhere\n");
-    fprintf(output, "extern KrtLinqOrderBy\n");
-    fprintf(output, "extern KrtLinqGroupBy\n");
-    fprintf(output, "extern KrtLinqSelect\n");
-    fprintf(output, "extern KrtCreateDelegate\n");
-    fprintf(output, "extern KrtInvokeDelegate\n");
-    fprintf(output, "extern Monitor_Enter\n");
-    fprintf(output, "extern Monitor_Exit\n");
-    fprintf(output, "extern KrtThrowException\n");
-    fprintf(output, "extern KrtRethrowException\n");
-    fprintf(output, "extern KrtGetGenericStaticField\n");
-    fprintf(output, "extern KrtSetGenericStaticField\n");
-    fprintf(output, "extern KrtClearGenericStaticFields\n");
-    fprintf(output, "extern KrtIsClass\n");
-    fprintf(output, "extern KrtIsStruct\n");
-    fprintf(output, "extern KrtImplementsInterface\n");
-    fprintf(output, "extern KrtInheritsFrom\n");
-    fprintf(output, "extern KrtCheckGenericConstraint\n");
+    for (size_t i = 0; i < sizeof(g_runtime_externs) / sizeof(g_runtime_externs[0]); i++) {
+        fprintf(output, "extern %s\n", g_runtime_externs[i]);
+    }
+    emit_referenced_function_externs(output, module);
 #ifdef _WIN32
     fprintf(output, "extern ExitProcess\n");
 #endif

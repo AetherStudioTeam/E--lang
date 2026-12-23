@@ -5,10 +5,6 @@
 #include "../../../../Core/Target/KairoteTarget.h"
 #include "../../../Middle/Ir/Ir.h"
 
-#define X86_MAX_REGISTERS 14
-#define X86_MAX_VAR_OFFSETS 1024
-#define X86_MAX_VAR_NAME_LEN 64
-#define X86_MAX_TEMP_SPACE 256
 #define X86_REGISTER_COUNT 14
 #define X86_MAX_LABEL_LEN 256
 #define X86_STACK_ALIGNMENT KRT_STACK_ALIGNMENT
@@ -32,12 +28,6 @@ typedef struct {
 } TempLocation;
 
 typedef struct {
-    const char* name;
-    int is_free;
-    const char* content;
-} RegisterState;
-
-typedef struct {
     TempLocation* locations;
     int count;
     int capacity;
@@ -48,14 +38,14 @@ typedef struct {
     KrtIRFunction* current_func;
     KrtIRModule* current_module;
     TempLocationArray temp_locations;
-    RegisterState registers[X86_MAX_REGISTERS];
     int stack_size;
     int temp_stack_base;
     struct {
-        const char* name;
+        char* name;
         int offset;
-    } var_offsets[X86_MAX_VAR_OFFSETS];
+    }* var_offsets;
     int var_count;
+    int var_capacity;
     int next_var_offset;
     const char* callee_saved_used[5];
     int callee_saved_offsets[5];
@@ -77,10 +67,6 @@ TempLocation* codegen_get_temp_location(CodegenContext* ctx, int temp_idx);
 void codegen_set_temp_in_register(CodegenContext* ctx, int temp_idx, const char* reg);
 /** @brief Record the frame offset containing temp_idx. */
 void codegen_set_temp_on_stack(CodegenContext* ctx, int temp_idx, int offset);
-/** @brief Reserve a free register, or return NULL when all are occupied. */
-const char* codegen_alloc_register(CodegenContext* ctx);
-/** @brief Mark reg as available for subsequent allocation. */
-void codegen_free_register(CodegenContext* ctx, const char* reg);
 /** @brief Return the stack offset for var_name, registered during frame planning. Returns -1 on failure. */
 int codegen_get_var_offset(CodegenContext* ctx, const char* var_name);
 

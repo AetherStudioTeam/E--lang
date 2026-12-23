@@ -1,4 +1,3 @@
-
 #include "../../BackendAllocation.h"
 #include "X86RegAlloc.h"
 #include <string.h>
@@ -73,60 +72,12 @@ void liveness_union(LiveSet* result, LiveSet* a, LiveSet* b) {
     }
 }
 
-void liveness_copy(LiveSet* dst, LiveSet* src) {
+static void liveness_copy(LiveSet* dst, LiveSet* src) {
     memcpy(dst->bits, src->bits, sizeof(dst->bits));
 }
 
-int liveness_equal(LiveSet* a, LiveSet* b) {
+static int liveness_equal(LiveSet* a, LiveSet* b) {
     return memcmp(a->bits, b->bits, sizeof(a->bits)) == 0;
-}
-
-static void collect_temp_indices(KrtIRInst* inst, int* temps, int* count) {
-    *count = 0;
-
-    for (int i = 0; i < inst->operand_count; i++) {
-        if (inst->operands[i].type == KRT_IR_VALUE_TEMP) {
-            int idx = inst->operands[i].data.index;
-
-            int found = 0;
-            for (int j = 0; j < *count; j++) {
-                if (temps[j] == idx) {
-                    found = 1;
-                    break;
-                }
-            }
-            if (!found && *count < 16) {
-                temps[(*count)++] = idx;
-            }
-        }
-    }
-
-    if (inst->result.type == KRT_IR_VALUE_TEMP) {
-        int idx = inst->result.data.index;
-        int found = 0;
-        for (int j = 0; j < *count; j++) {
-            if (temps[j] == idx) {
-                found = 1;
-                break;
-            }
-        }
-        if (!found && *count < 16) {
-            temps[(*count)++] = idx;
-        }
-    }
-}
-
-static int inst_uses_temp(KrtIRInst* inst, int temp_idx) {
-    for (int i = 0; i < inst->operand_count; i++) {
-        if (inst->operands[i].type == KRT_IR_VALUE_TEMP && inst->operands[i].data.index == temp_idx) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static int inst_defines_temp(KrtIRInst* inst, int temp_idx) {
-    return inst->result.type == KRT_IR_VALUE_TEMP && inst->result.data.index == temp_idx;
 }
 
 LivenessAnalysis* liveness_analysis_create(KrtIRFunction* func) {
@@ -165,127 +116,128 @@ void liveness_analysis_destroy(LivenessAnalysis* analysis) {
     }
 }
 
+static int find_block_index(KrtIRBasicBlock** blocks, int block_count, KrtIRBasicBlock* target) {
+    if (!blocks || !target) {
+        return -1;
+    }
+    for (int i = 0; i < block_count; i++) {
+        if (blocks[i] == target) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 void liveness_analysis_run(LivenessAnalysis* analysis, KrtIRFunction* func) {
     if (!analysis || !func) {
         return;
     }
-
-    int block_idx = 0;
+    int block_count = 0;
+    int inst_count = 0;
     KrtIRBasicBlock* block = func->entry_block;
     while (block) {
+        block_count++;
+        KrtIRInst* inst = block->first_inst;
+        while (inst) {
+            inst_count++;
+            inst = inst->next;
+        }
+        block = block->next;
+    }
+    if (block_count <= 0 || block_count > analysis->block_count || inst_count > analysis->inst_count) {
+        return;
+    }
+
+    KrtIRBasicBlock** blocks = backend_allocate_zeroed((size_t)block_count, sizeof(KrtIRBasicBlock*));
+    int* block_start = backend_allocate_zeroed((size_t)block_count, sizeof(int));
+    int* block_inst_count = backend_allocate_zeroed((size_t)block_count, sizeof(int));
+    KrtIRInst** insts = backend_allocate_zeroed((size_t)(inst_count > 0 ? inst_count : 1), sizeof(KrtIRInst*));
+
+    int block_idx = 0;
+    int global_inst_idx = 0;
+    block = func->entry_block;
+    while (block) {
+        blocks[block_idx] = block;
+        block_start[block_idx] = global_inst_idx;
         BlockLiveInfo* info = &analysis->block_info[block_idx];
         liveness_init_set(&info->use);
         liveness_init_set(&info->def);
         liveness_init_set(&info->live_in);
         liveness_init_set(&info->live_out);
-
         KrtIRInst* inst = block->first_inst;
         while (inst) {
-
-            int temps[16], temp_count;
-            collect_temp_indices(inst, temps, &temp_count);
-
-            for (int i = 0; i < temp_count; i++) {
-                int temp_idx = temps[i];
-
-                if (!liveness_is_live(&info->def, temp_idx)) {
-                    if (inst_uses_temp(inst, temp_idx)) {
+            insts[global_inst_idx++] = inst;
+            for (int i = 0; i < inst->operand_count; i++) {
+                if (inst->operands[i].type == KRT_IR_VALUE_TEMP) {
+                    int temp_idx = inst->operands[i].data.index;
+                    if (!liveness_is_live(&info->def, temp_idx)) {
                         liveness_add(&info->use, temp_idx);
                     }
                 }
-
-                if (inst_defines_temp(inst, temp_idx)) {
-                    liveness_add(&info->def, temp_idx);
-                }
             }
-
+            if (inst->result.type == KRT_IR_VALUE_TEMP) {
+                liveness_add(&info->def, inst->result.data.index);
+            }
             inst = inst->next;
         }
-
+        block_inst_count[block_idx] = global_inst_idx - block_start[block_idx];
         block_idx++;
         block = block->next;
     }
 
-    if (analysis->block_count > 0) {
-
-        int max_temp = find_max_temp_index(func);
-        int temp_capacity = max_temp > X86_LIVESET_BITS ? max_temp : X86_LIVESET_BITS;
-        if ((size_t)temp_capacity > ((size_t)-1) / sizeof(int)) {
-            return;
-        }
-
-        int* def_pos = (int*)backend_allocate(temp_capacity * sizeof(int));
-        int* first_use_pos = (int*)backend_allocate(temp_capacity * sizeof(int));
-        int* last_use_pos = (int*)backend_allocate(temp_capacity * sizeof(int));
-
-        memset(def_pos, -1, temp_capacity * sizeof(int));
-        memset(first_use_pos, -1, temp_capacity * sizeof(int));
-        memset(last_use_pos, -1, temp_capacity * sizeof(int));
-
-        KrtIRBasicBlock* scan_block = func->entry_block;
-        int global_inst_idx = 0;
-
-        while (scan_block) {
-            KrtIRInst* inst = scan_block->first_inst;
-            while (inst) {
-
-                if (inst->result.type == KRT_IR_VALUE_TEMP) {
-                    int temp_idx = inst->result.data.index;
-                    if (temp_idx >= 0 && temp_idx < temp_capacity) {
-                        def_pos[temp_idx] = global_inst_idx;
-                        if (last_use_pos[temp_idx] < 0) {
-                            last_use_pos[temp_idx] = global_inst_idx;
-                        }
-                    }
-                }
-
-                for (int i = 0; i < inst->operand_count; i++) {
-                    if (inst->operands[i].type == KRT_IR_VALUE_TEMP) {
-                        int temp_idx = inst->operands[i].data.index;
-                        if (temp_idx >= 0 && temp_idx < temp_capacity) {
-                            if (first_use_pos[temp_idx] < 0) {
-                                first_use_pos[temp_idx] = global_inst_idx;
-                            }
-                            last_use_pos[temp_idx] = global_inst_idx;
-                        }
-                    }
-                }
-                inst = inst->next;
-                global_inst_idx++;
-            }
-            scan_block = scan_block->next;
-        }
-
-        for (int i = 0; i < global_inst_idx && i < X86_MAX_INSTRUCTIONS; i++) {
-            liveness_init_set(&analysis->inst_live[i]);
-
-            for (int temp_idx = 0; temp_idx < temp_capacity; temp_idx++) {
-                int dpos = def_pos[temp_idx];
-                int lupos = last_use_pos[temp_idx];
-
-                if (dpos < 0 || lupos < 0) {
-                    continue;
-                }
-
-                /* A loop can use a temp before its definition in linear order
-                 * (loop-carried value). Cover the whole span, including uses
-                 * before the definition, so interference is never lost. */
-                int start = dpos;
-                int end = lupos > dpos ? lupos : dpos;
-                if (first_use_pos[temp_idx] >= 0 && first_use_pos[temp_idx] < start) {
-                    start = first_use_pos[temp_idx];
-                }
-
-                if (start <= i && i <= end) {
-                    liveness_add(&analysis->inst_live[i], temp_idx);
+    int changed = 1;
+    while (changed) {
+        changed = 0;
+        for (int b = 0; b < block_count; b++) {
+            KrtIRBasicBlock* current = blocks[b];
+            BlockLiveInfo* info = &analysis->block_info[b];
+            LiveSet new_out;
+            liveness_init_set(&new_out);
+            for (int s = 0; s < current->succ_count; s++) {
+                KrtIRBasicBlock* succ = current->succs ? current->succs[s] : NULL;
+                int succ_idx = find_block_index(blocks, block_count, succ);
+                if (succ_idx >= 0) {
+                    liveness_union(&new_out, &new_out, &analysis->block_info[succ_idx].live_in);
                 }
             }
+            LiveSet new_in;
+            liveness_copy(&new_in, &info->use);
+            for (int t = 0; t < X86_LIVESET_BITS; t++) {
+                if (liveness_is_live(&new_out, t) && !liveness_is_live(&info->def, t)) {
+                    liveness_add(&new_in, t);
+                }
+            }
+            if (!liveness_equal(&info->live_out, &new_out) || !liveness_equal(&info->live_in, &new_in)) {
+                liveness_copy(&info->live_out, &new_out);
+                liveness_copy(&info->live_in, &new_in);
+                changed = 1;
+            }
         }
-
-        KRT_FREE(def_pos);
-        KRT_FREE(first_use_pos);
-        KRT_FREE(last_use_pos);
     }
+
+    for (int b = 0; b < block_count; b++) {
+        LiveSet live;
+        liveness_copy(&live, &analysis->block_info[b].live_out);
+        int start = block_start[b];
+        int end = start + block_inst_count[b];
+        for (int k = end - 1; k >= start; k--) {
+            KrtIRInst* inst = insts[k];
+            liveness_copy(&analysis->inst_live[k], &live);
+            if (inst->result.type == KRT_IR_VALUE_TEMP) {
+                liveness_remove(&live, inst->result.data.index);
+            }
+            for (int i = 0; i < inst->operand_count; i++) {
+                if (inst->operands[i].type == KRT_IR_VALUE_TEMP) {
+                    liveness_add(&live, inst->operands[i].data.index);
+                }
+            }
+        }
+    }
+
+    KRT_FREE(insts);
+    KRT_FREE(block_inst_count);
+    KRT_FREE(block_start);
+    KRT_FREE(blocks);
 }
 
 ConflictGraph* conflict_graph_create(void) {
@@ -400,16 +352,18 @@ void conflict_graph_build(ConflictGraph* graph, LivenessAnalysis* liveness, KrtI
         KrtIRInst* inst = block->first_inst;
         while (inst) {
 
-            LiveSet* live_after = &liveness->inst_live[inst_idx];
+            LiveSet* live_after = inst_idx < liveness->inst_count ? &liveness->inst_live[inst_idx] : NULL;
 
             if (inst->result.type == KRT_IR_VALUE_TEMP) {
                 int def_temp = inst->result.data.index;
 
                 conflict_graph_get_or_create_node(graph, def_temp);
 
-                for (int i = 0; i < X86_LIVESET_BITS; i++) {
-                    if (liveness_is_live(live_after, i) && i != def_temp) {
-                        conflict_graph_add_edge(graph, def_temp, i);
+                if (live_after) {
+                    for (int i = 0; i < X86_LIVESET_BITS; i++) {
+                        if (liveness_is_live(live_after, i) && i != def_temp) {
+                            conflict_graph_add_edge(graph, def_temp, i);
+                        }
                     }
                 }
             }
