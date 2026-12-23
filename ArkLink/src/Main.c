@@ -49,6 +49,10 @@ static int ark_main(int argc, char** argv) {
 
     char* input_paths[argc];
     int input_count = 0;
+    const char* import_specs[argc];
+    int import_functions[argc];
+    int import_count = 0;
+    int minios_target = 0;
     const char* output_path = "a.out";
     ArkLinkTarget target = ARK_LINK_TARGET_PE;
     ArkLinkOutputKind output_kind = ARK_LINK_OUTPUT_EXECUTABLE;
@@ -72,18 +76,29 @@ static int ark_main(int argc, char** argv) {
             const char* target_name = argv[++i];
             if (strcmp(target_name, "elf") == 0 || strcmp(target_name, "minios") == 0) {
                 target = ARK_LINK_TARGET_ELF;
+                minios_target = strcmp(target_name, "minios") == 0;
             } else if (strcmp(target_name, "pe") == 0) {
                 target = ARK_LINK_TARGET_PE;
+                minios_target = 0;
             } else {
                 fprintf(stderr, "Unknown target: %s\n", target_name);
                 return 1;
             }
         } else if (strcmp(argv[i], "--shared") == 0) {
             output_kind = ARK_LINK_OUTPUT_SHARED_LIBRARY;
-        } else if (strcmp(argv[i], "--entry") == 0 && i + 1 < argc) {
+        } else if (strcmp(argv[i], "--entry") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Option --entry requires an argument\n");
+                return 1;
+            }
             entry_point = argv[++i];
-        } else if ((strcmp(argv[i], "--import") == 0 || strcmp(argv[i], "--import-data") == 0) && i + 1 < argc) {
-            ++i; /* Applied after the session is created. */
+        } else if (strcmp(argv[i], "--import") == 0 || strcmp(argv[i], "--import-data") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Option %s requires an argument\n", argv[i]);
+                return 1;
+            }
+            import_functions[import_count] = strcmp(argv[i], "--import") == 0;
+            import_specs[import_count++] = argv[++i];
         } else if (argv[i][0] != '-') {
             input_paths[input_count++] = argv[i];
         } else {
@@ -106,31 +121,31 @@ static int ark_main(int argc, char** argv) {
 
     arklink_session_set_logger(session, logger_callback, NULL);
     arklink_session_set_output_kind(session, output_kind);
-    for (int j = 1; j < argc; ++j) {
-        if ((strcmp(argv[j], "-t") == 0 || strcmp(argv[j], "--target") == 0) && j + 1 < argc &&
-            strcmp(argv[j + 1], "minios") == 0) {
-            arklink_session_set_image_base(session, 0x400000ull);
-            break;
-        }
-    }
+    if (minios_target) arklink_session_set_image_base(session, 0x400000ull);
     if (entry_point) arklink_session_set_entry_point(session, entry_point);
-    for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--import") != 0 && strcmp(argv[i], "--import-data") != 0) continue;
-        int is_function = strcmp(argv[i], "--import") == 0;
-        const char* specification = argv[++i];
+    for (int i = 0; i < import_count; ++i) {
+        const char* specification = import_specs[i];
+        int is_function = import_functions[i];
         const char* delimiter = strrchr(specification, ':');
         if (!delimiter || delimiter == specification || !delimiter[1]) {
-            fprintf(stderr, "Expected LIBRARY:SYMBOL after import option\n"); arklink_session_destroy(session); return 1;
+            fprintf(stderr, "Expected LIBRARY:SYMBOL after import option\n");
+            arklink_session_destroy(session);
+            return 1;
         }
         size_t length = (size_t)(delimiter - specification);
         char* module = malloc(length + 1);
-        if (!module) { arklink_session_destroy(session); return 1; }
-        memcpy(module, specification, length); module[length] = 0;
+        if (!module) {
+            arklink_session_destroy(session);
+            return 1;
+        }
+        memcpy(module, specification, length);
+        module[length] = 0;
         ArkLinkResult imported = arklink_session_add_import(session, module, delimiter + 1, is_function);
         free(module);
         if (imported != ARK_LINK_OK) {
             fprintf(stderr, "Invalid or conflicting dynamic import: %s\n", specification);
-            arklink_session_destroy(session); return 1;
+            arklink_session_destroy(session);
+            return 1;
         }
     }
 
