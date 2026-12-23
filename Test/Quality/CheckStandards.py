@@ -221,7 +221,7 @@ def check_rules(path, source, baseline, strict_lengths=False):
             name = declaration.name
             valid_name = re.fullmatch(r"Krt[A-Z][A-Za-z0-9]*", name)
             naming_rule = "Krt-prefixed PascalCase"
-            if relative.startswith("ArkLink/"):
+            if relative.startswith(("ArkLink/", "Re.KrtC/StubInclude/ArkLink/")):
                 valid_name = re.fullmatch(r"(?:ark_|arklink_)[a-z][a-z0-9_]*", name)
                 naming_rule = "the existing ark_/arklink_ prefix and snake_case"
             if not valid_name:
