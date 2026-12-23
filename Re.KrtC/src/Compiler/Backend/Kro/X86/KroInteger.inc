@@ -177,6 +177,7 @@ static void emit_load_for_type(KROCodegenContext* ctx, KrtIRValue* value, KrtTok
     emit_load_value_to_reg(ctx, value, low);
     bool source_float = value->value_type == TOKEN_FLOAT32 || value->value_type == TOKEN_FLOAT64;
     bool target_float = type == TOKEN_FLOAT32 || type == TOKEN_FLOAT64;
+    int target_bits = KrtTokenIntegerBits(type);
     if (type == TOKEN_BOOL) {
         if (source_float) {
             emit_shift_imm(ctx, low, 4, 1);
@@ -187,21 +188,33 @@ static void emit_load_for_type(KROCodegenContext* ctx, KrtIRValue* value, KrtTok
         emit_normalize_bool(ctx, low);
         return;
     }
+    if (type == TOKEN_CHAR) {
+        if (source_float) {
+            emit_float_wide_cast(ctx, low, high);
+        }
+        emit_extend_scalar(ctx, 8, true, low, low);
+        return;
+    }
     if (target_float && !source_float) {
         emit_load_high(ctx, value, low, high);
         emit_integer_float_cast(ctx, low, high, KrtTokenIsUnsigned(value->value_type), type == TOKEN_FLOAT32 ? 4 : 8);
-    } else if (source_float && KrtTokenIntegerBits(type)) {
+    } else if (source_float && target_bits) {
         /* Both expression forms carry binary64 bits. Truncate the full
          * magnitude before narrowing, including values above INT64_MAX. */
         emit_float_wide_cast(ctx, low, high);
+        if (target_bits < 64) {
+            emit_extend_scalar(ctx, target_bits, KrtTokenIsUnsigned(type), low, low);
+        }
         return;
     }
     if (type == TOKEN_FLOAT32) {
         emit_float32_conversion(ctx, low, true);
         emit_float32_conversion(ctx, low, false);
     }
-    if (KrtTokenIntegerBits(type) > 64) {
+    if (target_bits > 64) {
         emit_load_high(ctx, value, low, high);
+    } else if (target_bits > 0 && target_bits < 64) {
+        emit_extend_scalar(ctx, target_bits, KrtTokenIsUnsigned(type), low, low);
     }
 }
 
@@ -225,6 +238,9 @@ static void emit_store_value_internal(KROCodegenContext* ctx, KrtIRValue* dest, 
     KROTempSlot* temp = NULL;
     if (normalize_bool && dest->value_type == TOKEN_BOOL) {
         emit_normalize_bool(ctx, KRT_REG_RAX);
+    }
+    if (normalize_bool && dest->value_type == TOKEN_CHAR) {
+        emit_extend_scalar(ctx, 8, true, KRT_REG_RAX, KRT_REG_RAX);
     }
     if (dest->type == KRT_IR_VALUE_TEMP) {
         temp = find_temp_location(ctx, dest->data.index);

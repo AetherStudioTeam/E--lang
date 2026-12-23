@@ -12,17 +12,7 @@
 
 // #define KRO_DEBUG  //如果要调试一定要打开
 
-#define KRT_X86_MOV_R64_IMM64 0x48B8
-#define KRT_X86_MOV_R64_R64 0x4889
-#define KRT_X86_PUSH_R64 0x50
-#define KRT_X86_POP_R64 0x58
 #define KRT_X86_RET 0xC3
-#define KRT_X86_CALL_REL32 0xE8
-#define KRT_X86_JMP_REL32 0xE9
-#define KRT_X86_ADD_R64_IMM32 0x4881
-#define KRT_X86_SUB_R64_IMM32 0x4881
-#define KRT_X86_XOR_R64_R64 0x4831
-#define KRT_KRO_MAX_LABEL_LEN 256
 
 #define KRT_REG_RAX 0
 #define KRT_REG_RCX 1
@@ -95,6 +85,7 @@ static void emit_load_packed_field(KROCodegenContext* ctx, const KROPackedField*
                                    int target_reg);
 static void emit_store_packed_field(KROCodegenContext* ctx, const KROPackedField* field, int source_reg);
 static void emit_extend_scalar(KROCodegenContext* ctx, int bits, bool is_unsigned, int src, int dst);
+static void emit_normalize_bool(KROCodegenContext* ctx, int reg);
 static void plan_tail_calls(KROCodegenContext* ctx, KrtIRFunction* func);
 
 static KROLocalVar* find_or_alloc_local_var(KROCodegenContext* ctx, const char* name) {
@@ -622,9 +613,15 @@ static void emit_load_value_to_reg(KROCodegenContext* ctx, KrtIRValue* value, in
                 if (local_var->type == TOKEN_FLOAT32) {
                     emit_float32_conversion(ctx, target_reg, false);
                 }
-                int bits = KrtTokenIntegerBits(local_var->type);
-                if (local_var->address_taken && bits && bits < 64) {
-                    emit_extend_scalar(ctx, bits, KrtTokenIsUnsigned(local_var->type), target_reg, target_reg);
+                if (local_var->type == TOKEN_BOOL) {
+                    emit_normalize_bool(ctx, target_reg);
+                } else if (local_var->type == TOKEN_CHAR) {
+                    emit_extend_scalar(ctx, 8, true, target_reg, target_reg);
+                } else {
+                    int bits = KrtTokenIntegerBits(local_var->type);
+                    if (local_var->address_taken && bits && bits < 64) {
+                        emit_extend_scalar(ctx, bits, KrtTokenIsUnsigned(local_var->type), target_reg, target_reg);
+                    }
                 }
             }
         } else {
@@ -639,9 +636,15 @@ static void emit_load_value_to_reg(KROCodegenContext* ctx, KrtIRValue* value, in
                 if (value->value_type == TOKEN_FLOAT32) {
                     emit_float32_conversion(ctx, target_reg, false);
                 }
-                int bits = KrtTokenIntegerBits(value->value_type);
-                if (bits && bits < 64) {
-                    emit_extend_scalar(ctx, bits, KrtTokenIsUnsigned(value->value_type), target_reg, target_reg);
+                if (value->value_type == TOKEN_BOOL) {
+                    emit_normalize_bool(ctx, target_reg);
+                } else if (value->value_type == TOKEN_CHAR) {
+                    emit_extend_scalar(ctx, 8, true, target_reg, target_reg);
+                } else {
+                    int bits = KrtTokenIntegerBits(value->value_type);
+                    if (bits && bits < 64) {
+                        emit_extend_scalar(ctx, bits, KrtTokenIsUnsigned(value->value_type), target_reg, target_reg);
+                    }
                 }
             } else {
                 local_var = find_or_alloc_local_var(ctx, value->data.name);
@@ -671,9 +674,15 @@ static void emit_load_value_to_reg(KROCodegenContext* ctx, KrtIRValue* value, in
             if (value->value_type == TOKEN_FLOAT32) {
                 emit_float32_conversion(ctx, target_reg, false);
             }
-            int bits = KrtTokenIntegerBits(value->value_type);
-            if (ctx->arg_address_taken[arg_idx] && bits && bits < 64) {
-                emit_extend_scalar(ctx, bits, KrtTokenIsUnsigned(value->value_type), target_reg, target_reg);
+            if (value->value_type == TOKEN_BOOL) {
+                emit_normalize_bool(ctx, target_reg);
+            } else if (value->value_type == TOKEN_CHAR) {
+                emit_extend_scalar(ctx, 8, true, target_reg, target_reg);
+            } else {
+                int bits = KrtTokenIntegerBits(value->value_type);
+                if (bits && bits < 64) {
+                    emit_extend_scalar(ctx, bits, KrtTokenIsUnsigned(value->value_type), target_reg, target_reg);
+                }
             }
         } else if (arg_idx >= 0 && arg_idx < g_arg_reg_count) {
             emit_move_reg_to_reg(ctx, g_arg_regs[arg_idx], target_reg);
@@ -762,6 +771,10 @@ static void emit_float_remainder(KROCodegenContext* ctx, KrtIRInst* inst) {
     emit_bytes(ctx, (const uint8_t*)"\xF6\xC4\x04\x75\xF7", 5); /* test ah,4, jnz fprem */
     emit_bytes(ctx, (const uint8_t*)"\xDD\x5C\x24\x08", 4);     /* fstp qword [rsp+8] */
     emit_bytes(ctx, (const uint8_t*)"\xDD\xD8\x59\x58", 4);     /* fstp st(0), pop rcx, pop rax */
+    if (inst->result.value_type == TOKEN_FLOAT32) {
+        emit_float32_conversion(ctx, KRT_REG_RAX, true);
+        emit_float32_conversion(ctx, KRT_REG_RAX, false);
+    }
     emit_store_temp_result(ctx, inst, KRT_REG_RAX);
 }
 
@@ -908,12 +921,7 @@ static void generate_instruction(KROCodegenContext* ctx, KrtIRInst* inst) {
         if (inst->operand_count < 1) {
             break;
         }
-        if (inst->result.value_type == TOKEN_BOOL) {
-            emit_load_condition(ctx, &inst->operands[0]);
-            emit_bytes(ctx, (const uint8_t*)"\x0F\x95\xC0\x48\x0F\xB6\xC0", 7);
-        } else {
-            emit_load_for_type(ctx, &inst->operands[0], inst->result.value_type, KRT_REG_RAX, KRT_REG_RDX);
-        }
+        emit_load_for_type(ctx, &inst->operands[0], inst->result.value_type, KRT_REG_RAX, KRT_REG_RDX);
         emit_store_value(ctx, &inst->result);
         break;
     }
@@ -1078,7 +1086,8 @@ static void generate_instruction(KROCodegenContext* ctx, KrtIRInst* inst) {
         bool identity = inst->operand_count >= 1 && emit_tail_identity_return(ctx, &inst->operands[0]);
         if (!identity && inst->operand_count >= 1 && inst->operands[0].type != KRT_IR_VALUE_VOID) {
             KrtIRValue* ret_val = &inst->operands[0];
-            emit_load_for_type(ctx, ret_val, ret_val->value_type, KRT_REG_RAX, KRT_REG_RDX);
+            KrtTokenType return_type = ctx->current_function ? ctx->current_function->return_type : ret_val->value_type;
+            emit_load_for_type(ctx, ret_val, return_type, KRT_REG_RAX, KRT_REG_RDX);
         } else if (!identity) {
             emit_load_imm64(ctx, 0);
         }
@@ -1317,9 +1326,13 @@ static int calculate_function_stack_size(KROCodegenContext* ctx) {
 }
 
 static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIRModule* module) {
+    if (!ctx || !func || !func->name) {
+        KrtError("KRO generate_function: invalid function");
+        return false;
+    }
     /* Exception support: raw setjmp/longjmp stubs for the static, libc-free
      * target.  Buffer layout matches KRT_JMP_BUF_* in IrGen.c. */
-    if (func->name && strcmp(func->name, "__krt_setjmp") == 0) {
+    if (strcmp(func->name, "__krt_setjmp") == 0) {
 #ifdef _WIN32
         static const uint8_t krt_setjmp[] = {
             0x48, 0x89, 0x19, 0x48, 0x89, 0x69, 0x08, 0x48, 0x89, 0x71, 0x10, 0x48, 0x89, 0x79, 0x18, 0x4C, 0x89, 0x61,
@@ -1334,7 +1347,7 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
         emit_bytes(ctx, krt_setjmp, sizeof(krt_setjmp));
         return true;
     }
-    if (func->name && strcmp(func->name, "__krt_longjmp") == 0) {
+    if (strcmp(func->name, "__krt_longjmp") == 0) {
 #ifdef _WIN32
         static const uint8_t krt_longjmp[] = {0x48, 0x8B, 0x19, 0x48, 0x8B, 0x69, 0x08, 0x48, 0x8B, 0x71, 0x10, 0x48,
                                               0x8B, 0x79, 0x18, 0x4C, 0x8B, 0x61, 0x20, 0x4C, 0x8B, 0x69, 0x28, 0x4C,
@@ -1350,7 +1363,7 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
         emit_bytes(ctx, krt_longjmp, sizeof(krt_longjmp));
         return true;
     }
-    if (!func || !prepare_temporary_storage(ctx, func)) {
+    if (!prepare_temporary_storage(ctx, func)) {
         KrtError("KRO temporary storage allocation failed");
         return false;
     }
@@ -1407,22 +1420,15 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
 
     int reg_index = 0, incoming_stack = 16 + KRT_KRO_SHADOW_SPACE_SIZE;
     for (int i = 0; i < ctx->current_param_count; i++) {
-        bool bool_param = !func->params[i].is_array && func->params[i].type == TOKEN_BOOL;
         int words = !func->params[i].is_array && KrtTokenIntegerBits(func->params[i].type) > 64 ? 2 : 1;
         if (reg_index + words <= g_arg_reg_count) {
             int source = g_arg_regs[reg_index++];
-            if (bool_param) {
-                emit_normalize_bool(ctx, source);
-            }
             emit_store_parameter_word(ctx, func, i, 0, source);
             if (words == 2) {
                 emit_store_parameter_word(ctx, func, i, 1, g_arg_regs[reg_index++]);
             }
         } else {
             emit_load_from_stack(ctx, -incoming_stack, KRT_REG_RAX);
-            if (bool_param) {
-                emit_normalize_bool(ctx, KRT_REG_RAX);
-            }
             emit_store_parameter_word(ctx, func, i, 0, KRT_REG_RAX);
             if (words == 2) {
                 emit_load_from_stack(ctx, -incoming_stack - 8, KRT_REG_RAX);
@@ -1555,6 +1561,14 @@ bool KrtKrtGenerate(FILE* output_file, const char* output_filename, KrtIRModule*
 
     if (!ctx.writer) {
         return false;
+    }
+
+    for (KrtIRFunction* func = module->functions; func; func = func->next) {
+        if (!func->name) {
+            KrtError("KRO function is missing a name");
+            kro_writer_destroy(ctx.writer);
+            return false;
+        }
     }
 
     if (!generate_data_section(&ctx, module)) {

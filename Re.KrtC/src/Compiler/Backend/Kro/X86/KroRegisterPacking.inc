@@ -40,9 +40,6 @@ static void emit_load_packed_field(KROCodegenContext* ctx, const KROPackedField*
         return;
     }
     emit_move_reg_to_reg(ctx, field->reg, target_reg);
-    if (field->bit_width == 64) {
-        return;
-    }
     int left = 64 - field->bit_offset - field->bit_width;
     if (left) {
         emit_shift_imm(ctx, target_reg, 4, left);
@@ -95,7 +92,7 @@ static int allocate_value_stack(KROCodegenContext* ctx, KrtTokenType type, const
     if (field->bit_width && KrtTokenIntegerBits(type) <= 64) {
         return 0;
     }
-    ctx->current_stack_offset += field->bit_width ? 8 : 16;
+    ctx->current_stack_offset += 16;
     return ctx->current_stack_offset;
 }
 
@@ -393,7 +390,9 @@ static bool plan_cross_block_temporaries(KROCodegenContext* ctx, KrtIRFunction* 
         }
     }
     int* definition_block = KRT_MALLOC((size_t)ctx->temp_slot_count * sizeof(*definition_block));
-    if (!definition_block) { return false; }
+    if (!definition_block) {
+        return false;
+    }
     for (int i = 0; i < ctx->temp_slot_count; i++) {
         if (!eligible[i]) {
             continue;
@@ -612,8 +611,18 @@ static void plan_function_storage(KROCodegenContext* ctx, KrtIRFunction* func) {
 
 static void emit_store_parameter_word(KROCodegenContext* ctx, KrtIRFunction* func, int index, int word,
                                       int source_reg) {
-    if (!func->params[index].is_array && func->params[index].type == TOKEN_FLOAT32) {
-        emit_float32_conversion(ctx, source_reg, true);
+    if (word == 0 && !func->params[index].is_array) {
+        KrtTokenType type = func->params[index].type;
+        int bits = KrtTokenIntegerBits(type);
+        if (type == TOKEN_FLOAT32) {
+            emit_float32_conversion(ctx, source_reg, true);
+        } else if (type == TOKEN_BOOL) {
+            emit_normalize_bool(ctx, source_reg);
+        } else if (type == TOKEN_CHAR) {
+            emit_extend_scalar(ctx, 8, true, source_reg, source_reg);
+        } else if (bits > 0 && bits < 64) {
+            emit_extend_scalar(ctx, bits, KrtTokenIsUnsigned(type), source_reg, source_reg);
+        }
     }
     KROPackedField* field = &ctx->arg_packed[index];
     int packed_word = KrtTokenIntegerBits(func->params[index].type) > 64 ? 1 : 0;
