@@ -574,6 +574,7 @@ int64 KrtNativeClosureArgumentScore(KrtAstNode node, KrtAstNode expected, KrtNat
 
 KrtAstNode KrtNativeClosureType(KrtAstNode lambda, KrtAstNode binding_context, KrtNativeBinding binding, int64 start, int64 length) {
     KrtAstNode result = KrtAstMake(KrtAstKind.Type,start,length);
+    KrtParserProbeRoot(result);
     result.native_scope = binding_context.native_scope; result.native_context = binding_context.native_context;
     result.native_using_scope = binding.using_scope;
     if (!KrtNativeAnnotateType(result,binding.module,binding.source,start,length)) { KrtNativeBindingError(binding,lambda); return null; }
@@ -587,6 +588,7 @@ KrtAstNode KrtNativeClosureDeclaredType(KrtAstNode lambda, KrtNativeBinding bind
     int32 index = 0;
     while (index < lambda.parameter_count) { if (lambda.parameter_type_lengths[index] <= 0) { return null; } index = index+1; }
     KrtAstNode shape = KrtAstMake(KrtAstKind.Function,lambda.start,lambda.length);
+    KrtParserProbeRoot(shape);
     shape.native_closure_shape = true; shape.parameter_count = lambda.parameter_count; shape.parameter_refs = lambda.parameter_refs;
     shape.parameter_starts = lambda.parameter_starts; shape.parameter_lengths = lambda.parameter_lengths;
     shape.parameter_type_starts = lambda.parameter_type_starts; shape.parameter_type_lengths = lambda.parameter_type_lengths;
@@ -672,7 +674,7 @@ bool KrtNativeClosureAssignBorrow(KrtAstNode target, KrtAstNode value, KrtNative
 // through the committed registry before using it as a specialization key.
 KrtAstNode KrtNativeClosureReifyType(KrtAstNode type, KrtNativeBinding binding, int32 depth) {
     if (type == null || depth > 192) { return null; }
-    KrtAstNode result = KrtAstMake(KrtAstKind.Type,type.start,type.length); KrtNativeCopyType(result,type);
+    KrtAstNode result = KrtAstMake(KrtAstKind.Type,type.start,type.length); KrtParserProbeRoot(result); KrtNativeCopyType(result,type);
     result.native_ref = type.native_ref; result.native_readonly = type.native_readonly;
     if (type.native_element_type != null) {
         result.native_element_type = KrtNativeClosureReifyType(type.native_element_type,binding,depth+1);
@@ -686,7 +688,7 @@ KrtAstNode KrtNativeClosureReifyType(KrtAstNode type, KrtNativeBinding binding, 
         }
         KrtAstNode owner = type.native_type.native_owner;
         if (owner != null) {
-            KrtAstNode owner_shape = KrtAstMake(KrtAstKind.Type,owner.start,0); owner_shape.native_type = owner;
+            KrtAstNode owner_shape = KrtAstMake(KrtAstKind.Type,owner.start,0); KrtParserProbeRoot(owner_shape); owner_shape.native_type = owner;
             KrtAstNode committed_owner = KrtNativeClosureReifyType(owner_shape,binding,depth + 1);
             if (committed_owner == null) { return null; } owner = committed_owner.native_type;
         }
@@ -727,7 +729,7 @@ KrtAstNode KrtNativeClosureInferShape(KrtAstNode lambda, KrtNativeBinding bindin
     // Detach prepared signatures before rollback restores their caches.
     KrtAstNode inferred = valid ? KrtNativeClosureReifyType(copy,probe,0) : null;
     int32 error = binding.module.native_error;
-    KrtNativeClosureProbeEnd(binding.module,state);
+    KrtNativeClosureProbeEndKeep(binding.module,state,inferred);
     if (!valid || inferred == null) { if (error == 14) { binding.candidate_error = 14; } return null; }
     return KrtNativeClosureReifyType(inferred,binding,0);
 }
@@ -1146,6 +1148,21 @@ KrtAstNode KrtNativeFindGlobalExpression(KrtAstNode node, KrtNativeBinding bindi
     return KrtNativeFindGlobal(binding, first.start, node.name_start + node.name_length - first.start);
 }
 
+bool KrtNativeBindGlobalFixedArray(KrtAstNode declaration, KrtAstNode owner, KrtAstNode module, int64 source, KrtNativeGlobalState state) {
+    if (declaration.syntax_array_size == null) { return true; }
+    KrtNativeBinding binding = new KrtNativeBinding();
+    binding.module = module; binding.source = source; binding.error_start = -1;
+    KrtAstNode context = KrtAstMake(KrtAstKind.Function, declaration.start, 0);
+    context.native_owner = owner; context.native_context = owner; context.native_static = true;
+    context.native_scope = declaration.native_scope; context.native_using_scope = declaration.native_using_scope;
+    binding.unit = context; binding.using_scope = declaration.native_using_scope;
+    if (!KrtNativeBindFixedArrayDeclaration(declaration, binding)) {
+        state.output.error_start = binding.error_start >= 0 ? binding.error_start : declaration.start;
+        return false;
+    }
+    return true;
+}
+
 bool KrtNativeRegisterGlobal(KrtAstNode declaration, KrtAstNode owner, KrtAstNode module, int64 source) {
     KrtNativeClosureProbeJournal(module,declaration);
     KrtNativeGlobalState state = module.native_globals;
@@ -1173,6 +1190,13 @@ bool KrtNativeRegisterGlobal(KrtAstNode declaration, KrtAstNode owner, KrtAstNod
         if (!KrtNativeAnnotateType(declaration, module, source, declaration.type_start, declaration.type_length)) {
             state.output.error_start = declaration.type_start; return false;
         }
+        if (declaration.syntax_array_size == null && declaration.syntax_type != null &&
+            declaration.syntax_type.syntax_array_rank > 0 && !declaration.native_array) {
+            if (declaration.syntax_type.syntax_array_rank != 1 || !KrtNativeApplyTypeLayer(declaration,true)) {
+                state.output.error_start = declaration.type_start; return false;
+            }
+        }
+        if (declaration.syntax_array_size != null && !KrtNativeBindGlobalFixedArray(declaration,owner,module,source,state)) { return false; }
         entry.storage_size=KrtNativeInlineValue(declaration)?declaration.native_storage_size:(KrtNativeWideKind(declaration)?16:declaration.native_width);
         if(entry.storage_size<=0||entry.storage_size>16777216){state.output.error_start=declaration.start;return false;}
         int32 alignment=KrtNativeValueAlignment(declaration);
@@ -1232,6 +1256,9 @@ bool KrtNativeBindGlobalInitializers(KrtAstNode module, int64 source) {
         KrtAstNode declaration = entry.declaration;
         if (!entry.bound) {
             entry.bound = true; state.changed = true;
+            if ((declaration.syntax_modifiers & 32) == 0 && declaration.syntax_array_size != null && declaration.native_fixed_length <= 0) {
+                if (!KrtNativeBindGlobalFixedArray(declaration, entry.owner, module, source, state)) { return false; }
+            }
             if ((declaration.syntax_modifiers & 32) != 0) {
                 KrtAstNode context = KrtAstMake(KrtAstKind.Function,declaration.start,0);
                 context.native_scope = declaration.native_scope; context.native_owner = entry.owner;
@@ -1524,6 +1551,7 @@ bool KrtNativeBindIteratorForeach(KrtAstNode statement, KrtNativeBinding binding
 KrtNativeBinding KrtNativeMakeBindingProbe(KrtNativeBinding binding) {
     KrtNativeBinding probe = new KrtNativeBinding();
     probe.module = binding.module; probe.unit = KrtAstMake(KrtAstKind.Function,binding.unit.start,0);
+    KrtParserProbeRoot(probe.unit);
     probe.unit.native_owner = binding.unit.native_owner; probe.unit.native_scope = binding.unit.native_scope;
     probe.unit.native_context = binding.unit.native_context; probe.unit.native_using_scope = binding.unit.native_using_scope;
     probe.unit.native_static = binding.unit.native_static; probe.unit.native_closure_function = binding.unit.native_closure_function;
@@ -1544,7 +1572,7 @@ KrtNativeBinding KrtNativeMakeBindingProbe(KrtNativeBinding binding) {
         generator.inferred = original.inferred; generator.inferred_task = original.inferred_task;
         generator.enumerator_type = original.enumerator_type; generator.enumerable_type = original.enumerable_type;
         generator.spill_count = original.spill_count; generator.spill_capacity = original.spill_capacity;
-        if (original.element_type != null) { generator.element_type = KrtAstMake(KrtAstKind.Type,original.element_type.start,0); KrtNativeCopyType(generator.element_type,original.element_type); }
+        if (original.element_type != null) { generator.element_type = KrtAstMake(KrtAstKind.Type,original.element_type.start,0); KrtParserProbeRoot(generator.element_type); KrtNativeCopyType(generator.element_type,original.element_type); }
         probe.generator = generator; probe.unit.native_generator = generator;
     }
     return probe;
@@ -1574,6 +1602,7 @@ bool KrtNativeBindLambdaCore(KrtAstNode lambda, KrtAstNode expected, KrtNativeBi
     if (context != null && !KrtNativeClosureCompleteType(context.native_type,0) && !inputs_only) { return KrtNativeBindingError(binding,lambda); }
     if (context != null && context.parameter_count != lambda.parameter_count) { return KrtNativeBindingError(binding,lambda); }
     KrtAstNode shape = KrtAstMake(KrtAstKind.Function,lambda.start,lambda.length);
+    KrtParserProbeRoot(shape);
     shape.native_closure_shape = true; shape.native_static = true; shape.parameter_count = lambda.parameter_count;
     shape.parameter_starts = lambda.parameter_starts; shape.parameter_lengths = lambda.parameter_lengths;
     shape.parameter_type_starts = lambda.parameter_type_starts; shape.parameter_type_lengths = lambda.parameter_type_lengths;
@@ -1590,6 +1619,7 @@ bool KrtNativeBindLambdaCore(KrtAstNode lambda, KrtAstNode expected, KrtNativeBi
             if (context_parameter == null) { return KrtNativeBindingError(binding,KrtAstMake(KrtAstKind.Identifier,lambda.parameter_starts[index],0)); }
             parameter = KrtAstMake(KrtAstKind.Type,lambda.parameter_starts[index],0); KrtNativeCopyType(parameter,context_parameter);
         }
+        KrtParserProbeRoot(parameter);
         parameter.native_ref = lambda.parameter_refs[index]; parameter.native_readonly = syntax != null && (syntax.syntax_modifiers & 16) != 0;
         if (KrtNativeVoidValue(parameter) || (context_parameter != null &&
             (parameter.native_ref != context_parameter.native_ref || !KrtNativeTypeEqual(parameter,context_parameter)))) { return KrtNativeBindingError(binding,lambda); }
@@ -1598,6 +1628,7 @@ bool KrtNativeBindLambdaCore(KrtAstNode lambda, KrtAstNode expected, KrtNativeBi
         index = index + 1;
     }
     KrtAstNode unit = KrtAstMake(KrtAstKind.Function,lambda.start,lambda.length);
+    KrtParserProbeRoot(unit);
     unit.native_closure_function = true; unit.native_static = true; unit.native_closure_signature = shape;
     unit.syntax_modifiers = lambda.syntax_modifiers;
     unit.native_owner = binding.unit.native_owner; unit.native_scope = binding.unit.native_scope; unit.native_context = binding.unit.native_context;
@@ -1612,6 +1643,7 @@ bool KrtNativeBindLambdaCore(KrtAstNode lambda, KrtAstNode expected, KrtNativeBi
     else if (context != null) { shape.native_closure_expected_type = context.native_type; }
     if (lambda.type_length > 0) {
         KrtAstNode explicit_result = KrtNativeClosureType(lambda,binding.unit,binding,lambda.type_start,lambda.type_length);
+        KrtParserProbeRoot(explicit_result);
         if (explicit_result == null || (context != null && KrtNativeClosureCompleteType(context.native_type,0) && !KrtNativeTypeEqual(explicit_result,context.native_type))) { return KrtNativeBindingError(binding,lambda); }
         shape.native_type = explicit_result; shape.native_readonly = KrtNativeVoidValue(explicit_result); child.closure_return_known = true;
     }
@@ -1646,6 +1678,7 @@ bool KrtNativeBindLambdaCore(KrtAstNode lambda, KrtAstNode expected, KrtNativeBi
     }
     while (index < unit.parameter_count) {
         KrtAstNode parameter = KrtAstMake(KrtAstKind.Variable,unit.parameter_starts[index],unit.parameter_lengths[index]);
+        KrtParserProbeRoot(parameter);
         KrtNativeCopyType(parameter,type); parameter.name_start = unit.parameter_starts[index]; parameter.name_length = unit.parameter_lengths[index];
         parameter.native_ref = unit.parameter_refs[index]; parameter.native_readonly = type.native_readonly; parameter.local_slot = -2-index;
         parameter.native_cell_initial_parameter = true;
