@@ -216,6 +216,11 @@ static void emit_load_imm64_to_reg(KROCodegenContext* ctx, uint64_t value, int r
 }
 
 static void emit_load_string_addr_to_reg(KROCodegenContext* ctx, int32_t sym_idx, int reg) {
+    if (sym_idx < 0) {
+        KrtError("KRO codegen: invalid symbol index %d", sym_idx);
+        ctx->failed = true;
+        return;
+    }
 
     if (reg < 8) {
         emit_byte(ctx, 0x48);
@@ -267,6 +272,8 @@ static int find_block_symbol(KROCodegenContext* ctx, KrtIRBasicBlock* block) {
 static void emit_jump_to_block(KROCodegenContext* ctx, KrtIRBasicBlock* target) {
     int sym_idx = find_block_symbol(ctx, target);
     if (sym_idx < 0) {
+        KrtError("KRO codegen: missing symbol for jump target block");
+        ctx->failed = true;
         return;
     }
     emit_byte(ctx, 0xE9);
@@ -278,6 +285,8 @@ static void emit_jump_to_block(KROCodegenContext* ctx, KrtIRBasicBlock* target) 
 static void emit_cond_jump_to_block(KROCodegenContext* ctx, uint8_t condition, KrtIRBasicBlock* target) {
     int sym_idx = find_block_symbol(ctx, target);
     if (sym_idx < 0) {
+        KrtError("KRO codegen: missing symbol for conditional jump target block");
+        ctx->failed = true;
         return;
     }
     emit_byte(ctx, 0x0F);
@@ -449,6 +458,8 @@ static void emit_call_external(KROCodegenContext* ctx, const char* func_name) {
     }
 
     if (sym_idx < 0) {
+        KrtError("KRO codegen: unable to create symbol for external call '%s'", func_name);
+        ctx->failed = true;
         return;
     }
 
@@ -474,6 +485,8 @@ static void emit_call_local(KROCodegenContext* ctx, const char* func_name) {
     }
 
     if (sym_idx < 0) {
+        KrtError("KRO codegen: unable to create symbol for local call '%s'", func_name);
+        ctx->failed = true;
         return;
     }
 
@@ -661,6 +674,9 @@ static void emit_load_value_to_reg(KROCodegenContext* ctx, KrtIRValue* value, in
                 local_var = find_or_alloc_local_var(ctx, value->data.name);
                 if (local_var) {
                     emit_load_from_stack(ctx, local_var->stack_offset, target_reg);
+                } else {
+                    KrtError("KRO load VAR: cannot allocate local variable slot for '%s'", value->data.name);
+                    ctx->failed = true;
                 }
             }
         }
@@ -723,6 +739,12 @@ static void emit_load_value_to_reg(KROCodegenContext* ctx, KrtIRValue* value, in
             symbol =
                 kro_add_symbol(ctx->writer, value->data.function_name, KRO_SYM_FUNC, KRO_BIND_GLOBAL, KRO_SEC_UNDEF, 0);
         }
+        if (symbol < 0) {
+            KrtError("KRO load FUNCTION: unable to create symbol for '%s'",
+                     value->data.function_name ? value->data.function_name : "<null>");
+            ctx->failed = true;
+            break;
+        }
         emit_load_string_addr_to_reg(ctx, symbol, target_reg);
         break;
     }
@@ -732,9 +754,12 @@ static void emit_load_value_to_reg(KROCodegenContext* ctx, KrtIRValue* value, in
             value->data.string_const_id < ctx->string_const_count) {
             sym_idx = ctx->string_const_sym_indices[value->data.string_const_id];
         }
-        if (sym_idx >= 0) {
-            emit_load_string_addr_to_reg(ctx, sym_idx, target_reg);
+        if (sym_idx < 0) {
+            KrtError("KRO load STRING_CONST: invalid string constant id %d", value->data.string_const_id);
+            ctx->failed = true;
+            break;
         }
+        emit_load_string_addr_to_reg(ctx, sym_idx, target_reg);
         break;
     }
     default:
@@ -1485,6 +1510,10 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
     epilogue_block.id = -1;
     make_block_symbol_name(ctx, &epilogue_block, epilogue_name, sizeof(epilogue_name));
     ctx->epilogue_symbol = kro_add_symbol(ctx->writer, epilogue_name, KRO_SYM_NOTYPE, KRO_BIND_LOCAL, KRO_SEC_TEXT, 0);
+    if (ctx->epilogue_symbol < 0) {
+        KrtError("KRO function %s: unable to create epilogue symbol", func->name);
+        return false;
+    }
 
     plan_function_storage(ctx, func);
     if (ctx->failed) {
@@ -1525,7 +1554,10 @@ static bool generate_function(KROCodegenContext* ctx, KrtIRFunction* func, KrtIR
         char block_symbol[64];
         make_block_symbol_name(ctx, symbol_block, block_symbol, sizeof(block_symbol));
         if (kro_find_symbol(ctx->writer, block_symbol) < 0) {
-            kro_add_symbol(ctx->writer, block_symbol, KRO_SYM_NOTYPE, KRO_BIND_LOCAL, KRO_SEC_TEXT, 0);
+            if (kro_add_symbol(ctx->writer, block_symbol, KRO_SYM_NOTYPE, KRO_BIND_LOCAL, KRO_SEC_TEXT, 0) < 0) {
+                KrtError("KRO function %s: unable to create block symbol", func->name);
+                return false;
+            }
         }
         symbol_block = symbol_block->next;
     }
@@ -1604,8 +1636,13 @@ static bool generate_data_section(KROCodegenContext* ctx, KrtIRModule* module) {
 
             char sym_name[64];
             snprintf(sym_name, sizeof(sym_name), "str_const_%d", i);
-            ctx->string_const_sym_indices[i] =
+            int32_t sym_idx =
                 kro_add_symbol(ctx->writer, sym_name, KRO_SYM_OBJECT, KRO_BIND_LOCAL, KRO_SEC_RODATA, rodata_offset);
+            if (sym_idx < 0) {
+                KrtError("KRO string constant %d: unable to create symbol", i);
+                return false;
+            }
+            ctx->string_const_sym_indices[i] = sym_idx;
         }
     }
 
@@ -1620,7 +1657,10 @@ static bool generate_data_section(KROCodegenContext* ctx, KrtIRModule* module) {
         KrtUInt128 init_value = KrtIrGlobalInitialBits(global);
         kro_write_data(ctx->writer, &init_value, KrtTokenIntegerBits(global->type) > 64 ? 16 : 8);
 
-        kro_add_symbol(ctx->writer, global->name, KRO_SYM_OBJECT, KRO_BIND_GLOBAL, KRO_SEC_DATA, data_offset);
+        if (kro_add_symbol(ctx->writer, global->name, KRO_SYM_OBJECT, KRO_BIND_GLOBAL, KRO_SEC_DATA, data_offset) < 0) {
+            KrtError("KRO global %s: unable to create symbol", global->name);
+            return false;
+        }
     }
     return true;
 }
@@ -1689,6 +1729,13 @@ bool KrtKrtGenerate(FILE* output_file, const char* output_filename, KrtIRModule*
     while (func) {
         uint32_t func_offset = kro_get_code_offset(ctx.writer);
         int sym_idx = kro_add_symbol(ctx.writer, func->name, KRO_SYM_FUNC, KRO_BIND_GLOBAL, KRO_SEC_TEXT, func_offset);
+        if (sym_idx < 0) {
+            KrtError("KRO function %s: unable to create symbol", func->name);
+            KRT_FREE(sym_indices);
+            KRT_FREE(ctx.string_const_sym_indices);
+            kro_writer_destroy(ctx.writer);
+            return false;
+        }
         sym_indices[func_idx] = sym_idx;
 
         if (is_entry_point_function(func->name, has_mangled_main)) {
@@ -1745,35 +1792,39 @@ bool KrtKrtGenerate(FILE* output_file, const char* output_filename, KrtIRModule*
 
         if (main_sym >= 0) {
             uint32_t start_offset = kro_get_code_offset(ctx.writer);
-            kro_add_symbol(ctx.writer, "_start", KRO_SYM_FUNC, KRO_BIND_GLOBAL, KRO_SEC_TEXT, start_offset);
-            kro_set_entry_point(ctx.writer, start_offset);
+            if (kro_add_symbol(ctx.writer, "_start", KRO_SYM_FUNC, KRO_BIND_GLOBAL, KRO_SEC_TEXT, start_offset) < 0) {
+                KrtError("KRO entry: unable to create _start symbol");
+                ctx.failed = true;
+            } else {
+                kro_set_entry_point(ctx.writer, start_offset);
 
 #ifdef _WIN32
-            emit_bytes(&ctx, (const uint8_t*)"\x48\x83\xEC\x28", 4);
+                emit_bytes(&ctx, (const uint8_t*)"\x48\x83\xEC\x28", 4);
 #endif
-            uint8_t call_op = 0xE8;
-            emit_byte(&ctx, call_op);
-            uint32_t reloc_offset = kro_get_code_offset(ctx.writer);
-            emit_u32(&ctx, 0);
-            kro_add_reloc(ctx.writer, KRO_SEC_TEXT, reloc_offset, main_sym, KRO_RELOC_PC32, 0);
+                uint8_t call_op = 0xE8;
+                emit_byte(&ctx, call_op);
+                uint32_t reloc_offset = kro_get_code_offset(ctx.writer);
+                emit_u32(&ctx, 0);
+                kro_add_reloc(ctx.writer, KRO_SEC_TEXT, reloc_offset, main_sym, KRO_RELOC_PC32, 0);
 
 #ifdef _WIN32
-            emit_move_reg_to_reg(&ctx, KRT_REG_RAX, KRT_REG_RCX);
-            emit_call_external(&ctx, "ExitProcess");
+                emit_move_reg_to_reg(&ctx, KRT_REG_RAX, KRT_REG_RCX);
+                emit_call_external(&ctx, "ExitProcess");
 #else
-            /* Only the process entry point exits; main returns like any function. */
-            emit_bytes(&ctx, (const uint8_t*)"\x48\x89\xc7", 3);
+                /* Only the process entry point exits; main returns like any function. */
+                emit_bytes(&ctx, (const uint8_t*)"\x48\x89\xc7", 3);
 
-            /* mov rax, 60 (sys_exit) */
-            emit_bytes(&ctx, (const uint8_t*)"\x48\xc7\xc0\x3c\x00\x00\x00", 7);
+                /* mov rax, 60 (sys_exit) */
+                emit_bytes(&ctx, (const uint8_t*)"\x48\xc7\xc0\x3c\x00\x00\x00", 7);
 
-            /* syscall */
-            emit_bytes(&ctx, (const uint8_t*)"\x0f\x05", 2);
+                /* syscall */
+                emit_bytes(&ctx, (const uint8_t*)"\x0f\x05", 2);
 #endif
+            }
         }
     }
 
-    bool ok = kro_write_file(ctx.writer, output_filename);
+    bool ok = !ctx.failed && kro_write_file(ctx.writer, output_filename);
     KRT_FREE(ctx.string_const_sym_indices);
     kro_writer_destroy(ctx.writer);
     return ok;
