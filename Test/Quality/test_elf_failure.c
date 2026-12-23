@@ -220,7 +220,28 @@ static void check_full_width_relocation_addresses(void) {
     tracked_free(output.data);tracked_free(output.section_maps);assert(live_allocations==0);
 }
 
+static void check_object_imports_unsupported(void) {
+    uint8_t code[16] = {0xc3};
+    ArkSectionBuffer sections[] = {
+        {.data = code, .size = sizeof(code), .kind = ARK_SECTION_CODE, .alignment = 16},
+    };
+    ArkImportEntry imports[] = {{.module = "libc.so.6", .symbol = "puts", .is_function = 1}};
+    ArkBackendInput input = {.sections = sections,
+                             .section_count = 1,
+                             .output_type = ARK_OUTPUT_OBJECT,
+                             .imports = imports,
+                             .import_count = 1};
+    ArkBackendOutput output = {0};
+    allocation_index = 0;
+    failure_index = 0;
+    assert(ark_backend_should_use_dynamic_elf(&input) == 0);
+    assert(ark_backend_elf_link(NULL, &input, &output) == ARK_LINK_ERR_UNSUPPORTED);
+    assert(!output.data && !output.section_maps && !output.size && !output.section_count);
+    assert(live_allocations == 0);
+}
+
 int main(int argc, char** argv) {
+    check_object_imports_unsupported();
     check_full_width_relocation_addresses();
     const char* directory = argc > 1 ? argv[1] : NULL;
     uint8_t code[32] = {0x31, 0xc0, 0xc3};
