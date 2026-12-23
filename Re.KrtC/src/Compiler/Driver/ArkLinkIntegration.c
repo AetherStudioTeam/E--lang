@@ -141,27 +141,43 @@ int KrtArkLinkAddObjectFile(KrtArkLinkContext* ctx, const char* obj_path) {
     return 0;
 }
 
+static const char* const g_runtime_object_names[] = {
+    "runtime.o", "krt_memory.o", "krt_string.o", "krt_printf.o", "krt_misc.o", "allocator.o", NULL};
+
+static bool runtime_object_present(const char* runtime_dir) {
+    for (int i = 0; g_runtime_object_names[i]; i++) {
+        char path[KRT_MAX_PATH];
+        int length = snprintf(path, sizeof(path), "%s%c%s", runtime_dir, KRT_PATH_SEPARATOR, g_runtime_object_names[i]);
+        if (length > 0 && (size_t)length < sizeof(path) && KrtPathExists(path)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int KrtArkLinkAddRuntimeObjects(KrtArkLinkContext* ctx, const char* runtime_dir) {
     if (!ctx || !runtime_dir) {
         return -1;
     }
 
-    const char* runtime_files[] = {
-        "runtime.o", "krt_memory.o", "krt_string.o", "krt_printf.o", "krt_misc.o", "allocator.o", NULL};
-
-    for (int i = 0; runtime_files[i]; i++) {
+    int added = 0;
+    for (int i = 0; g_runtime_object_names[i]; i++) {
         char path[KRT_MAX_PATH];
-        snprintf(path, sizeof(path), "%s%c%s", runtime_dir, KRT_PATH_SEPARATOR, runtime_files[i]);
+        int length = snprintf(path, sizeof(path), "%s%c%s", runtime_dir, KRT_PATH_SEPARATOR, g_runtime_object_names[i]);
+        if (length <= 0 || (size_t)length >= sizeof(path)) {
+            continue;
+        }
 
         if (KrtPathExists(path)) {
             if (KrtArkLinkAddObjectFile(ctx, path) != 0) {
                 KrtError("Failed to add runtime object: %s", path);
                 return -1;
             }
+            added++;
         }
     }
 
-    return 0;
+    return added;
 }
 
 int KrtArkLinkSetOutput(KrtArkLinkContext* ctx, const char* output_path) {
@@ -292,7 +308,8 @@ int KrtArkLinkLinkObjects(const char** obj_files, int obj_count, const char* out
         KRT_STRNCPY(runtime_dir, exe_dir, sizeof(runtime_dir) - 1);
         runtime_dir[sizeof(runtime_dir) - 1] = '\0';
         int added = 0;
-        for (int attempt = 0; attempt < 2 && !added; attempt++) {
+        bool add_failed = false;
+        for (int attempt = 0; attempt < 2 && !added && !add_failed; attempt++) {
             if (attempt == 1) {
                 char* last_sep = strrchr(runtime_dir, KRT_PATH_SEPARATOR);
                 if (!last_sep) {
@@ -303,11 +320,19 @@ int KrtArkLinkLinkObjects(const char** obj_files, int obj_count, const char* out
                 }
                 *last_sep = '\0';
             }
-            if (KrtPathExists(runtime_dir) && KrtArkLinkAddRuntimeObjects(ctx, runtime_dir) == 0) {
+            if (!KrtPathExists(runtime_dir) || !runtime_object_present(runtime_dir)) {
+                continue;
+            }
+            int count = KrtArkLinkAddRuntimeObjects(ctx, runtime_dir);
+            if (count < 0) {
+                add_failed = true;
+                break;
+            }
+            if (count > 0) {
                 added = 1;
             }
         }
-        if (!added) {
+        if (!added && !add_failed) {
             KrtError("无法添加运行时对象: 在 %s 及其上级目录均未找到", exe_dir);
         }
     }

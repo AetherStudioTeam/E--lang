@@ -74,7 +74,7 @@ build/Re.KrtC/KrtC build
 build/Re.KrtC/KrtC build path/to/project.krt
 ```
 
-C 版项目解析器只执行其实现过的配置调用；不能把 SelfHost 的项目字段或行为自动套用到 C 版。实际支持项以 `Re.KrtC/src/Compiler/Driver/ProjectKrt.c` 和 `Re.KrtC/src/Main.c` 为准。
+C 版项目解析器只执行其实现过的配置调用；不能把 SelfHost 的项目字段或行为自动套用到 C 版。未识别的配置方法调用和未知语句会被忽略，不会产生错误或警告；拼写错误（例如 `p.Source(...)`、`p.Outpt(...)`）同样会被静默跳过，请对照实际支持项核对。实际支持项以 `Re.KrtC/src/Compiler/Driver/ProjectKrt.c` 和 `Re.KrtC/src/Main.c` 为准。
 
 ## 项目库与 `using`
 
