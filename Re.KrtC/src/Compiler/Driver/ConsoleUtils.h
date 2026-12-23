@@ -11,13 +11,16 @@
 #define KRT_COL_MAGENTA "\033[35m"
 #define KRT_COL_BLUE "\033[34m"
 
-#define ANSI_CURSOR_UP "\033[F"
-#define ANSI_CLEAR_LINE "\033[K"
-#define ANSI_SAVE_CURSOR "\033[s"
-#define ANSI_RESTORE_CURSOR "\033[u"
+#define KRT_ANSI_CURSOR_UP "\033[F"
+#define KRT_ANSI_CLEAR_LINE "\033[K"
+#define KRT_ANSI_SAVE_CURSOR "\033[s"
+#define KRT_ANSI_RESTORE_CURSOR "\033[u"
 
+/** @brief Report whether colored console output is enabled for this process. @return Non-zero when color is enabled. */
 int KrtConsoleSupportsColor(void);
+/** @brief Enable or disable colored console output. @param enabled Non-zero to enable color, zero to disable it. */
 void KrtConsoleSetColorEnabled(int enabled);
+/** @brief Wrap an ANSI color code so it is emitted only when color is enabled. @param code ANSI escape sequence. @return The code when color is enabled, otherwise an empty string. */
 const char* KrtColor(const char* code);
 
 #endif

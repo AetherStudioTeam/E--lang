@@ -9,14 +9,15 @@
 #include <direct.h>
 #include <windows.h>
 #define KRT_MKDIR(path) _mkdir(path)
-#ifndef S_ISDIR
-#define S_ISDIR(mode) (((mode) & _S_IFDIR) != 0)
-#endif
+#define KRT_S_ISDIR(mode) (((mode) & _S_IFDIR) != 0)
+#define KRT_STRTOK_R(str, delim, context) strtok_s(str, delim, context)
 #else
 #include <sys/stat.h>
 #include <unistd.h>
 #include <dirent.h>
 #define KRT_MKDIR(path) mkdir(path, 0775)
+#define KRT_S_ISDIR(mode) S_ISDIR(mode)
+#define KRT_STRTOK_R(str, delim, context) strtok_r(str, delim, context)
 #endif
 
 #ifndef KRT_MAX_PATH
@@ -41,7 +42,7 @@ static int ensure_directory_exists(const char* path) {
 #ifdef _WIN32
         return (st.st_mode & _S_IFDIR) != 0 ? 0 : -1;
 #else
-        return S_ISDIR(st.st_mode) ? 0 : -1;
+        return KRT_S_ISDIR(st.st_mode) ? 0 : -1;
 #endif
     }
     if (KRT_MKDIR(path) == 0) {
@@ -51,7 +52,7 @@ static int ensure_directory_exists(const char* path) {
 #ifdef _WIN32
         return (st.st_mode & _S_IFDIR) != 0 ? 0 : -1;
 #else
-        return S_ISDIR(st.st_mode) ? 0 : -1;
+        return KRT_S_ISDIR(st.st_mode) ? 0 : -1;
 #endif
     }
     return -1;
@@ -186,7 +187,7 @@ static int copy_directory_recursive(const char* src_dir, const char* dst_dir, in
         if (S_ISLNK(st.st_mode)) {
             continue;
         }
-        if (S_ISDIR(st.st_mode)) {
+        if (KRT_S_ISDIR(st.st_mode)) {
             if (copy_directory_recursive(src_path, dst_path, depth + 1) != 0) {
                 result = -1;
                 break;
@@ -284,7 +285,7 @@ static int directory_exists(const char* path) {
         return 0;
     }
     struct stat st;
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    return stat(path, &st) == 0 && KRT_S_ISDIR(st.st_mode);
 }
 
 static int remove_directory_recursive(const char* path, int depth) {
@@ -343,7 +344,7 @@ static int remove_directory_recursive(const char* path, int depth) {
             if (lstat(child, &st) != 0) {
                 continue;
             }
-            if (S_ISDIR(st.st_mode)) {
+            if (KRT_S_ISDIR(st.st_mode)) {
                 remove_directory_recursive(child, depth + 1);
             } else {
                 KrtDeleteFile(child);
@@ -397,7 +398,7 @@ static int resolve_bundled_stdlib(char* result, size_t result_size) {
             continue;
         }
         struct stat st;
-        if (stat(candidate, &st) == 0 && S_ISDIR(st.st_mode)) {
+        if (stat(candidate, &st) == 0 && KRT_S_ISDIR(st.st_mode)) {
             int length = snprintf(result, result_size, "%s", candidate);
             return length >= 0 && (size_t)length < result_size;
         }
@@ -831,7 +832,7 @@ int KrtProjCreateTemplate(KrtProject* project, const char* output_dir) {
             }
             project_file_ok &= fprintf(pk, "    p.Sources(") >= 0;
             char* save = NULL;
-            char* tok = strtok_r(sources_buf, " \t", &save);
+            char* tok = KRT_STRTOK_R(sources_buf, " \t", &save);
             int first = 1;
             while (tok) {
                 if (!first) {
@@ -839,7 +840,7 @@ int KrtProjCreateTemplate(KrtProject* project, const char* output_dir) {
                 }
                 project_file_ok &= write_krt_string_literal(pk, tok) == 0;
                 first = 0;
-                tok = strtok_r(NULL, " \t", &save);
+                tok = KRT_STRTOK_R(NULL, " \t", &save);
             }
             project_file_ok &= fprintf(pk, ");\n") >= 0;
         }

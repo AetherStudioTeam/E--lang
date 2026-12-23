@@ -60,16 +60,25 @@ int ParallelCompilerLinkResults(ParallelCompiler* compiler, const char* final_ou
     if (compiler->config->target_type != KRT_TARGET_KRO) {
         int runtime_count = 0;
         const char* const* runtime_names = KrtArkLinkRuntimeObjectNames(&runtime_count);
+        int runtime_failed = 0;
         for (int i = 0; i < runtime_count; i++) {
             char runtime_path[KRT_MAX_PATH];
+            runtime_path[0] = '\0';
             FindRuntimeObj(runtime_names[i], runtime_path, sizeof(runtime_path));
             if (runtime_path[0] == '\0') {
                 KrtError("运行时对象缺失: %s", runtime_names[i]);
+                runtime_failed++;
                 continue;
             }
             if (KrtArkLinkAddObjectFile(ark_ctx, runtime_path) != 0) {
                 KrtError("Failed to add runtime object %s: %s", runtime_names[i], runtime_path);
+                runtime_failed++;
             }
+        }
+        if (runtime_failed > 0) {
+            KrtError("%d runtime object(s) could not be added", runtime_failed);
+            KrtArkLinkContextDestroy(ark_ctx);
+            return -1;
         }
     }
 

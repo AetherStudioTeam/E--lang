@@ -22,9 +22,13 @@ typedef struct {
     int bucket_count;
 } Preprocessor;
 
+/** @brief Create an empty macro preprocessor; returns NULL on allocation failure. */
 Preprocessor* PreprocessorCreate(void);
+/** @brief Destroy a preprocessor and all registered macros. */
 void PreprocessorDestroy(Preprocessor* preprocessor);
+/** @brief Register or replace a macro; returns false for an invalid name or allocation failure. */
 bool PreprocessorAddMacro(Preprocessor* preprocessor, const char* name, const char* replacement);
+/** @brief Return a newly allocated copy of source with macros expanded; caller frees; NULL on failure. */
 char* PreprocessorProcess(Preprocessor* preprocessor, const char* source);
 
 #endif
