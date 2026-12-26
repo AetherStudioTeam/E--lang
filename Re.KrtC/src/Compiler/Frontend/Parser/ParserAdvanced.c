@@ -27,7 +27,7 @@ ASTNode* parser_parse_class_declaration(Parser* parser) {
     if (parser->current_token.type == TOKEN_LESS) {
         parser_advance(parser);
 
-        while (parser->current_token.type != TOKEN_GREATER) {
+        while (parser->current_token.type != TOKEN_GREATER && parser->current_token.type != TOKEN_EOF) {
             if (!KrtParserReserveStringArray(parser, &template_params, &template_capacity, template_param_count + 1,
                                              line, col)) {
                 return NULL;
@@ -49,6 +49,11 @@ ASTNode* parser_parse_class_declaration(Parser* parser) {
 
             if (parser->current_token.type == TOKEN_COMMA) {
                 parser_advance(parser);
+                if (parser->current_token.type == TOKEN_GREATER) {
+                    parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                                        "trailing comma in a generic parameter list");
+                    return NULL;
+                }
             } else {
                 break;
             }
@@ -62,11 +67,61 @@ ASTNode* parser_parse_class_declaration(Parser* parser) {
         parser_advance(parser);
     }
 
+    /* Generic constraints: 'where T:struct', several may follow. */
+    ASTNode** constraints = NULL;
+    int constraint_count = 0;
+    int constraint_capacity = 0;
+    while (template_param_count > 0 && parser->current_token.type == TOKEN_WHERE) {
+        parser_advance(parser);
+        if (parser->current_token.type != TOKEN_IDENTIFIER) {
+            parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                                "expected a type parameter name after 'where'");
+            break;
+        }
+        char* cparam = KrtParserStrdup(parser, parser->current_token.value);
+        parser_advance(parser);
+        if (parser->current_token.type != TOKEN_COLON) {
+            parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                                "expected ':' in a generic constraint");
+            break;
+        }
+        parser_advance(parser);
+        if (parser->current_token.type != TOKEN_IDENTIFIER && parser->current_token.type != TOKEN_STRUCT &&
+            parser->current_token.type != TOKEN_CLASS) {
+            parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                                "expected a constraint type ('class' or 'struct')");
+            break;
+        }
+        char* ctype = KrtParserStrdup(parser, parser->current_token.value);
+        parser_advance(parser);
+        if (!ctype) {
+            break;
+        }
+        if (constraint_count >= constraint_capacity) {
+            constraint_capacity = constraint_capacity ? constraint_capacity * 2 : 4;
+            constraints = (ASTNode**)KrtParserAlloc(parser, (size_t)constraint_capacity * sizeof(ASTNode*));
+        }
+        ASTNode* constraint = KrtParserCreateNode(parser, AST_GENERIC_CONSTRAINT, line, col);
+        if (!constraint) {
+            break;
+        }
+        constraint->data.generic_constraint.param_name = cparam;
+        constraint->data.generic_constraint.constraint_type = ctype;
+        constraints[constraint_count++] = constraint;
+        if (parser->current_token.type == TOKEN_COMMA) {
+            parser_advance(parser);
+            continue;
+        }
+        break;
+    }
+
     ASTNode* base_class = NULL;
     if (parser->current_token.type == TOKEN_COLON) {
         parser_advance(parser);
         base_class = parser_parse_expression(parser);
         if (!base_class) {
+            parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                                "expected a base type after ':' in a class declaration");
             return NULL;
         }
     }
@@ -83,6 +138,7 @@ ASTNode* parser_parse_class_declaration(Parser* parser) {
     ASTNode* body = parser_parse_block(parser);
     parser->current_class = saved_class;
     if (!body) {
+        parser_report_error(parser, line, col, "invalid class body");
         return NULL;
     }
 
@@ -92,7 +148,10 @@ ASTNode* parser_parse_class_declaration(Parser* parser) {
     node->data.class_decl.base_class = base_class;
     node->data.class_decl.template_params = template_params;
     node->data.class_decl.template_param_count = template_param_count;
-    node->data.class_decl.declaration_kind = class_type == TOKEN_STRUCT ? 1 : (class_type == TOKEN_INTERFACE ? 2 : 0);
+    node->data.class_decl.constraints = constraints;
+    node->data.class_decl.constraint_count = constraint_count;
+    node->data.class_decl.declaration_kind =
+        class_type == TOKEN_STRUCT ? 1 : (class_type == TOKEN_INTERFACE ? 2 : 0);
     return node;
 }
 
@@ -143,6 +202,7 @@ ASTNode* parser_parse_namespace_declaration(Parser* parser) {
     } else if (parser->current_token.type == TOKEN_LEFT_BRACE) {
         body = parser_parse_block(parser);
         if (!body) {
+            parser_report_error(parser, line, col, "invalid namespace body");
             return NULL;
         }
     } else {
