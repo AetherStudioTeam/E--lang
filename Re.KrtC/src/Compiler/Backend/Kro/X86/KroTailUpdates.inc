@@ -51,7 +51,13 @@ static KrtIRInst* tail_update_definition(KROCodegenContext* ctx, KROTailUpdatePl
 }
 
 static bool tail_update_leaf(KROCodegenContext* ctx, KROTailUpdatePlan* plan, KrtIRValue value, KrtIRValue* leaf) {
+    int depth = 0;
     while (value.type == KRT_IR_VALUE_TEMP) {
+        /* A COPY/CAST cycle would otherwise spin forever. */
+        if (depth++ >= KRT_KRO_TAIL_PREFIX_LIMIT) {
+            KrtError("KRO: tail update value chain is cyclic or too long");
+            return false;
+        }
         KrtIRInst* definition = tail_update_definition(ctx, plan, &value);
         if (!definition || !tail_identity_instruction(definition) || definition->operand_count < 1) {
             return false;
@@ -234,17 +240,24 @@ static void emit_tail_update(KROCodegenContext* ctx, KROTailUpdate* update, int 
     /* For c - old_parameter, loading c into the destination would erase the
      * second operand. RAX is outside the permanent parameter register set. */
     int result_reg = right_reg == target && left_reg != target ? KRT_REG_RAX : target;
-    emit_load_value_to_reg(ctx, left, result_reg);
     int operation;
     uint8_t opcode;
     if (!scalar_binary_encoding(update->opcode, &operation, &opcode)) {
+        KrtError("KRO: unsupported tail update opcode %d", (int)update->opcode);
         return;
     }
+    emit_load_value_to_reg(ctx, left, result_reg);
     if (right->type == KRT_IR_VALUE_INTEGER && operation >= 0 && fits_signed_imm32(scalar_integer_constant(right))) {
         emit_imm_op64(ctx, operation, result_reg, scalar_integer_constant(right));
     } else {
         if (right_reg < 0) {
-            right_reg = result_reg == KRT_REG_RAX ? KRT_REG_RCX : KRT_REG_RAX;
+            /* result_reg is only RAX when right_reg already equals target, so
+             * in this branch RAX is a safe scratch. */
+            if (result_reg == KRT_REG_RAX) {
+                KrtError("KRO: no scratch register available for a tail update operand");
+                return;
+            }
+            right_reg = KRT_REG_RAX;
             emit_load_value_to_reg(ctx, right, right_reg);
         }
         if (operation < 0) {
