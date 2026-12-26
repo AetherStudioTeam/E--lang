@@ -1002,6 +1002,18 @@ bool semantic_analyzer_analyze_expression(SemanticAnalyzer* analyzer, ASTNode* e
         }
         break;
     }
+    case AST_BASE: {
+        /* 'base' is the same object viewed as the direct base class: member
+         * lookup starts at the base, which is what makes base.M() non-virtual
+         * even when the derived class overrides M. */
+        const char* owner = semantic_analyzer_get_current_class_context(analyzer);
+        if (owner) {
+            SymbolEntry* cls = semantic_analyzer_lookup_class(analyzer, owner);
+            const char* base = (cls && cls->base_class_name) ? cls->base_class_name : owner;
+            expr->resolved_type = (KrtSourceType){.token = TOKEN_IDENTIFIER, .type_name = (char*)base};
+        }
+        break;
+    }
     case AST_BOOLEAN:
         expr->resolved_type = (KrtSourceType){.token = TOKEN_BOOL};
         break;

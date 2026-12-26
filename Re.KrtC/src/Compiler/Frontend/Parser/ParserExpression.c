@@ -37,6 +37,7 @@ static bool parser_token_starts_expression(KrtTokenType type) {
     case TOKEN_FALSE:
     case TOKEN_NULL:
     case TOKEN_THIS:
+    case TOKEN_BASE:
     case TOKEN_LEFT_PAREN:
     case TOKEN_LEFT_BRACKET:
     case TOKEN_LEFT_BRACE:
@@ -1033,6 +1034,13 @@ ASTNode* parser_parse_primary(Parser* parser) {
     case TOKEN_THIS: {
         parser_advance(parser);
         return KrtParserCreateNode(parser, AST_THIS, token.line, token.column);
+    }
+    case TOKEN_BASE: {
+        /* 'base' is the non-virtual receiver: it evaluates to the same object
+         * as 'this', but member lookup and calls resolve against the base
+         * class and never enter virtual dispatch. */
+        parser_advance(parser);
+        return KrtParserCreateNode(parser, AST_BASE, token.line, token.column);
     }
     case TOKEN_LEFT_PAREN:
         return parse_parenthesized_or_cast(parser, token);

@@ -495,6 +495,7 @@ static bool destroy_statement_node(ASTNode* node) {
         ast_destroy_node(node->data.access_modifier.member);
         return true;
     case AST_THIS:
+    case AST_BASE:
     case AST_NULL:
     case AST_NUMBER:
     case AST_CHAR_LITERAL:

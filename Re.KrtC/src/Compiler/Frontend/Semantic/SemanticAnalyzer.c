@@ -1531,7 +1531,7 @@ static bool semantic_analyze_member_access(SemanticAnalyzer* analyzer, ASTNode* 
         }
     }
 
-    if (object && (object->type == AST_THIS ||
+    if (object && (object->type == AST_THIS || object->type == AST_BASE ||
                    (object->type == AST_IDENTIFIER && strcmp(object->data.identifier_name, "this") == 0))) {
         const char* current_class = semantic_analyzer_get_current_class_context(analyzer);
         if (current_class) {
@@ -2365,6 +2365,7 @@ static bool semantic_expression_impl(SemanticAnalyzer* analyzer, ASTNode* expr) 
     }
 
     case AST_THIS:
+    case AST_BASE:
         if (analyzer->lambda_depth > 0) {
             semantic_rewrite_this_in_lambda(analyzer, expr);
             return semantic_analyze_identifier_expression(analyzer, expr);

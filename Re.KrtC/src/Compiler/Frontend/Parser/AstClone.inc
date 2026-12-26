@@ -135,6 +135,7 @@ ASTNode* KrtAstClone(KrtArena* arena, const ASTNode* node) {
     case AST_CHAR_LITERAL:
     case AST_BOOLEAN:
     case AST_THIS:
+    case AST_BASE:
     case AST_NULL:
     case AST_YIELD_BREAK:
         break;

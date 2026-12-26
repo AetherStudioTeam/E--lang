@@ -1215,6 +1215,7 @@ static KrtTokenType krt_ir_infer_mangle_type(KrtIRBuilder* builder, ASTNode* arg
     case AST_MEMBER_ACCESS:
     case AST_NEW_EXPRESSION:
     case AST_THIS:
+    case AST_BASE:
     case AST_NULL:
         /* Semantic member binding preserves its declared carrier. In
          * particular, named references must not fall back to int32; named
@@ -2144,7 +2145,7 @@ static KrtIRValue irgen_expr_binary_operation(KrtIRBuilder* builder, ASTNode* ex
         if (expr->data.binary_op.left->type == AST_MEMBER_ACCESS) {
             ASTNode* objexpr = expr->data.binary_op.left->data.member_access.object;
             const char* member_name = expr->data.binary_op.left->data.member_access.member_name;
-            if (objexpr->type == AST_THIS) {
+            if (objexpr->type == AST_THIS || objexpr->type == AST_BASE) {
                 const char* current_class = krt_ir_current_class_context(builder);
                 KrtIRValue this_val = g_field_init_active ? g_field_init_this : KrtIrArg(builder, 0);
                 irgen_store_field(builder, this_val, current_class, member_name, rhs);
@@ -2513,7 +2514,11 @@ static KrtIRValue irgen_expr_call(KrtIRBuilder* builder, ASTNode* expr) {
                 KrtIRValue dispatched = {0};
                 const char* owner_class =
                     expr->data.call.resolved_class_name ? expr->data.call.resolved_class_name : class_name;
-                if (irgen_emit_virtual_dispatch(builder, owner_class, func_name, call_func_name, iargs, ac,
+                /* 'base.M()' must call the base implementation directly; entering
+                 * virtual dispatch here would re-enter the override we came from. */
+                bool base_receiver = expr->data.call.object && expr->data.call.object->type == AST_BASE;
+                if (!base_receiver &&
+                    irgen_emit_virtual_dispatch(builder, owner_class, func_name, call_func_name, iargs, ac,
                                                 &dispatched)) {
                     if (expr->function_type) {
                         dispatched = KrtIrTyped(builder, dispatched, KrtIrResultStorageType(expr->function_type));
@@ -2917,7 +2922,7 @@ static KrtIRValue irgen_address(KrtIRBuilder* builder, ASTNode* operand) {
         if (operand->resolved_type.function && class_name) {
             return irgen_static_method_value(builder, class_name, member_name, operand->resolved_type.function);
         }
-        if (object && object->type == AST_THIS) {
+        if (object && (object->type == AST_THIS || object->type == AST_BASE)) {
             class_name = class_name ? class_name : krt_ir_current_class_context(builder);
             KrtIRValue base = g_field_init_active ? g_field_init_this : KrtIrArg(builder, 0);
             return irgen_field_address(builder, base, class_name, member_name);
@@ -3030,6 +3035,8 @@ static KrtIRValue krt_ir_generate_expression(KrtIRBuilder* builder, ASTNode* exp
         return irgen_expr_identifier(builder, expr);
         break;
     case AST_THIS:
+    case AST_BASE:
+        /* 'base' is the same object as 'this'; only lookup and dispatch differ. */
         return g_field_init_active ? g_field_init_this : KrtIrArg(builder, 0);
     case AST_NULL:
         return KrtIrInteger(0, TOKEN_UINT64);

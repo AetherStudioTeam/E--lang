@@ -8,6 +8,7 @@ void KrtAstVisit(ASTNode* node, bool (*visitor)(ASTNode*, void*), void* context)
     case AST_CHAR_LITERAL:
     case AST_BOOLEAN:
     case AST_THIS:
+    case AST_BASE:
     case AST_NULL:
     case AST_YIELD_BREAK:
         break;
