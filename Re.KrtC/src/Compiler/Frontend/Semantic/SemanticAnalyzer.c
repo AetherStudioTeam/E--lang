@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <dirent.h>
 static bool import_krt_file(SemanticAnalyzer* analyzer, const char* file_path);
+static void lib_index_free(SemanticAnalyzer* analyzer);
 static bool semantic_try_lazy_import_class(SemanticAnalyzer* analyzer, const char* class_name);
 
 #define KRT_SEMANTIC_STACKALLOC_PROVENANCE 1
@@ -205,6 +206,8 @@ void semantic_analyzer_destroy(SemanticAnalyzer* analyzer) {
         KRT_FREE(analyzer->libs_path);
         analyzer->libs_path = NULL;
     }
+
+    lib_index_free(analyzer);
 
     KRT_FREE(analyzer->entry_point_name);
     analyzer->entry_point_name = NULL;
@@ -4755,6 +4758,190 @@ static char* try_file_path(const char* path, bool* out_oom) {
     return NULL;
 }
 
+struct KrtLibIndexEntry {
+    char* class_name;
+    char* path;
+};
+
+static uint32_t lib_index_hash_name(const char* name) {
+    uint32_t hash = 2166136261u;
+    for (const unsigned char* p = (const unsigned char*)name; *p; p++) {
+        hash ^= *p;
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+static void lib_index_free(SemanticAnalyzer* analyzer) {
+    for (int i = 0; i < analyzer->lib_entry_count; i++) {
+        KRT_FREE(analyzer->lib_entries[i].class_name);
+        KRT_FREE(analyzer->lib_entries[i].path);
+    }
+    KRT_FREE(analyzer->lib_entries);
+    KRT_FREE(analyzer->lib_hash);
+    analyzer->lib_entries = NULL;
+    analyzer->lib_entry_count = 0;
+    analyzer->lib_entry_capacity = 0;
+    analyzer->lib_hash = NULL;
+    analyzer->lib_hash_capacity = 0;
+    analyzer->lib_index_built = false;
+}
+
+/* Rebuild the open-addressed table after a grow. Slots hold entry index + 1. */
+static bool lib_index_rehash(SemanticAnalyzer* analyzer, uint32_t capacity) {
+    uint32_t* slots = (uint32_t*)KRT_CALLOC(capacity, sizeof(uint32_t));
+    if (!slots) {
+        return false;
+    }
+    const uint32_t mask = capacity - 1;
+    for (int i = 0; i < analyzer->lib_entry_count; i++) {
+        uint32_t pos = lib_index_hash_name(analyzer->lib_entries[i].class_name) & mask;
+        while (slots[pos] != 0) {
+            pos = (pos + 1) & mask;
+        }
+        slots[pos] = (uint32_t)(i + 1);
+    }
+    KRT_FREE(analyzer->lib_hash);
+    analyzer->lib_hash = slots;
+    analyzer->lib_hash_capacity = capacity;
+    return true;
+}
+
+static void lib_index_insert(SemanticAnalyzer* analyzer, const char* class_name, const char* path) {
+    if (analyzer->lib_hash) {
+        const uint32_t mask = analyzer->lib_hash_capacity - 1;
+        uint32_t pos = lib_index_hash_name(class_name) & mask;
+        while (analyzer->lib_hash[pos] != 0) {
+            const char* existing = analyzer->lib_entries[analyzer->lib_hash[pos] - 1].class_name;
+            if (existing && strcmp(existing, class_name) == 0) {
+                return; /* first file wins, same as the old readdir order */
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+
+    if (analyzer->lib_entry_count >= analyzer->lib_entry_capacity) {
+        int capacity = analyzer->lib_entry_capacity == 0 ? 32 : analyzer->lib_entry_capacity * 2;
+        struct KrtLibIndexEntry* grown =
+            (struct KrtLibIndexEntry*)KRT_REALLOC(analyzer->lib_entries,
+                                                  (size_t)capacity * sizeof(struct KrtLibIndexEntry));
+        if (!grown) {
+            return;
+        }
+        analyzer->lib_entries = grown;
+        analyzer->lib_entry_capacity = capacity;
+    }
+
+    char* name_copy = KRT_STRDUP(class_name);
+    char* path_copy = KRT_STRDUP(path);
+    if (!name_copy || !path_copy) {
+        KRT_FREE(name_copy);
+        KRT_FREE(path_copy);
+        return;
+    }
+
+    int index = analyzer->lib_entry_count;
+    analyzer->lib_entries[index].class_name = name_copy;
+    analyzer->lib_entries[index].path = path_copy;
+    analyzer->lib_entry_count++;
+
+    if (!analyzer->lib_hash || (uint32_t)analyzer->lib_entry_count * 10 >= analyzer->lib_hash_capacity * 7) {
+        uint32_t next = analyzer->lib_hash_capacity == 0 ? 64 : analyzer->lib_hash_capacity * 2;
+        if (!lib_index_rehash(analyzer, next)) {
+            return;
+        }
+    }
+
+    const uint32_t mask = analyzer->lib_hash_capacity - 1;
+    uint32_t pos = lib_index_hash_name(name_copy) & mask;
+    while (analyzer->lib_hash[pos] != 0) {
+        pos = (pos + 1) & mask;
+    }
+    analyzer->lib_hash[pos] = (uint32_t)(index + 1);
+}
+
+static void lib_index_scan(SemanticAnalyzer* analyzer, const char* directory, int depth) {
+    if (depth > 2) {
+        return;
+    }
+    DIR* dir = opendir(directory);
+    if (!dir) {
+        return;
+    }
+
+    /* Files first, then subdirectories: matches the old lookup order. */
+    struct dirent* entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] == '.') {
+            continue;
+        }
+        size_t name_length = strlen(entry->d_name);
+        if (name_length <= 4 || strcmp(entry->d_name + name_length - 4, ".krt") != 0) {
+            continue;
+        }
+        char full[1280];
+        int length = snprintf(full, sizeof(full), "%s/%s", directory, entry->d_name);
+        if (length < 0 || (size_t)length >= sizeof(full)) {
+            continue;
+        }
+        struct stat info;
+        if (stat(full, &info) != 0 || !S_ISREG(info.st_mode)) {
+            continue;
+        }
+        char stem[512];
+        size_t stem_length = name_length - 4;
+        if (stem_length >= sizeof(stem)) {
+            continue;
+        }
+        memcpy(stem, entry->d_name, stem_length);
+        stem[stem_length] = '\0';
+        lib_index_insert(analyzer, stem, full);
+    }
+
+    rewinddir(dir);
+    while ((entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] == '.') {
+            continue;
+        }
+        char sub[1280];
+        int length = snprintf(sub, sizeof(sub), "%s/%s", directory, entry->d_name);
+        if (length < 0 || (size_t)length >= sizeof(sub)) {
+            continue;
+        }
+        struct stat info;
+        if (stat(sub, &info) != 0 || !S_ISDIR(info.st_mode)) {
+            continue;
+        }
+        lib_index_scan(analyzer, sub, depth + 1);
+    }
+    closedir(dir);
+}
+
+static void lib_index_build(SemanticAnalyzer* analyzer) {
+    if (!analyzer || analyzer->lib_index_built || !analyzer->libs_path) {
+        return;
+    }
+    analyzer->lib_index_built = true;
+    lib_index_scan(analyzer, analyzer->libs_path, 0);
+}
+
+static const char* lib_index_find(SemanticAnalyzer* analyzer, const char* class_name) {
+    lib_index_build(analyzer);
+    if (!analyzer->lib_hash) {
+        return NULL;
+    }
+    const uint32_t mask = analyzer->lib_hash_capacity - 1;
+    uint32_t pos = lib_index_hash_name(class_name) & mask;
+    while (analyzer->lib_hash[pos] != 0) {
+        const char* existing = analyzer->lib_entries[analyzer->lib_hash[pos] - 1].class_name;
+        if (existing && strcmp(existing, class_name) == 0) {
+            return analyzer->lib_entries[analyzer->lib_hash[pos] - 1].path;
+        }
+        pos = (pos + 1) & mask;
+    }
+    return NULL;
+}
+
 static bool semantic_try_lazy_import_class(SemanticAnalyzer* analyzer, const char* class_name) {
     if (!analyzer || !class_name || !analyzer->libs_path) {
         return false;
@@ -4772,65 +4959,13 @@ static bool semantic_try_lazy_import_class(SemanticAnalyzer* analyzer, const cha
         return import_krt_file(analyzer, path);
     }
 
-    DIR* dir = opendir(analyzer->libs_path);
-    if (!dir) {
+    /* Unqualified class: consult the library index instead of rescanning the
+     * whole libs tree for every reference. */
+    const char* indexed = lib_index_find(analyzer, class_name);
+    if (!indexed) {
         return false;
     }
-    struct dirent* ent;
-    while ((ent = readdir(dir)) != NULL) {
-        if (ent->d_name[0] == '.') {
-            continue;
-        }
-        char sub[1024];
-        if (snprintf(sub, sizeof(sub), "%s/%s", analyzer->libs_path, ent->d_name) >= (int)sizeof(sub)) {
-            continue;
-        }
-        struct stat st;
-        if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) {
-            continue;
-        }
-        int sub_path_length = snprintf(path, sizeof(path), "%s/%s.krt", sub, class_name);
-        if (sub_path_length < 0 || (size_t)sub_path_length >= sizeof(path)) {
-            continue;
-        }
-        fp = fopen(path, "r");
-        if (fp) {
-            fclose(fp);
-            bool imported = import_krt_file(analyzer, path);
-            closedir(dir);
-            return imported;
-        }
-        DIR* sub_dir = opendir(sub);
-        if (!sub_dir) {
-            continue;
-        }
-        struct dirent* sub_ent;
-        while ((sub_ent = readdir(sub_dir)) != NULL) {
-            if (sub_ent->d_name[0] == '.') {
-                continue;
-            }
-            char deep[1280];
-            snprintf(deep, sizeof(deep), "%s/%s", sub, sub_ent->d_name);
-            if (stat(deep, &st) != 0 || !S_ISDIR(st.st_mode)) {
-                continue;
-            }
-            length = snprintf(path, sizeof(path), "%s/%s.krt", deep, class_name);
-            if (length < 0 || (size_t)length >= sizeof(path)) {
-                continue;
-            }
-            fp = fopen(path, "r");
-            if (fp) {
-                fclose(fp);
-                bool imported = import_krt_file(analyzer, path);
-                closedir(sub_dir);
-                closedir(dir);
-                return imported;
-            }
-        }
-        closedir(sub_dir);
-    }
-    closedir(dir);
-    return false;
+    return import_krt_file(analyzer, indexed);
 }
 
 static int semantic_analyzer_find_imported_file(SemanticAnalyzer* analyzer, const char* file_path) {

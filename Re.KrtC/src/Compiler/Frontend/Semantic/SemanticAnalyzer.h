@@ -1,6 +1,8 @@
 #ifndef KRT_SEMANTIC_ANALYZER_H
 #define KRT_SEMANTIC_ANALYZER_H
 
+#include <stdint.h>
+
 #include "SymbolTable.h"
 #include "../Parser/Ast.h"
 #include "../../Middle/Ir/Ir.h"
@@ -78,6 +80,18 @@ typedef struct SemanticAnalyzer {
     int imported_source_capacity;
     char* input_file_path;
     char* libs_path;
+    /*
+     * Index of every .krt file under libs/, keyed by file stem, built on the
+     * lookup. Resolving an unqualified class used to re-scan the whole library
+     * tree (opendir + two levels of readdir) for every lookup, which is linear
+     * in the number of library files per reference.
+     */
+    struct KrtLibIndexEntry* lib_entries;
+    int lib_entry_count;
+    int lib_entry_capacity;
+    uint32_t* lib_hash;
+    uint32_t lib_hash_capacity;
+    bool lib_index_built;
     void* pipeline;
     KrtErrorReport* error_report;
     int lambda_depth;
