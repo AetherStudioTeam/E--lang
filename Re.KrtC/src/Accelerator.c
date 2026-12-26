@@ -1,87 +1,12 @@
 #include "Accelerator.h"
-#include <string.h>
-#include <stdlib.h>
 #include <stddef.h>
 #include "Core/Utils/KrtCommon.h"
 
-size_t accelerator_strlen(const char* str) {
-    if (!str) {
-        return 0;
-    }
-
-    const char* s = str;
-    while (*s) {
-        s++;
-    }
-    return (size_t)(s - str);
-}
-
-int accelerator_strcmp(const char* str1, const char* str2) {
-    if (!str1 && !str2) {
-        return 0;
-    }
-    if (!str1) {
-        return -1;
-    }
-    if (!str2) {
-        return 1;
-    }
-
-    while (*str1 && *str2 && *str1 == *str2) {
-        str1++;
-        str2++;
-    }
-    return *(unsigned char*)str1 - *(unsigned char*)str2;
-}
-
-double accelerator_add_double(double a, double b) {
-    return a + b;
-}
-
-double accelerator_sub_double(double a, double b) {
-    return a - b;
-}
-
-double accelerator_mul_double(double a, double b) {
-    return a * b;
-}
-
-double accelerator_div_double(double a, double b) {
-    if (b == 0) {
-        KrtError("Division by zero in accelerator_div_double");
-        return 0;
-    }
-    return a / b;
-}
-
-void* accelerator_memcpy(void* dest, const void* src, size_t n) {
-    if (!dest || !src || n == 0) {
-        return dest;
-    }
-
-    char* d = (char*)dest;
-    const char* s = (const char*)src;
-
-    while (n--) {
-        *d++ = *s++;
-    }
-    return dest;
-}
-
-void* accelerator_memset(void* s, int c, size_t n) {
-    if (!s || n == 0) {
-        return s;
-    }
-
-    char* p = (char*)s;
-    while (n--) {
-        *p++ = (char)c;
-    }
-    return s;
-}
-
+/* ASCII only: bytes outside the range are never letters, and '_' is included
+ * so callers can use this as the identifier-start test. */
 bool accelerator_is_alpha(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    unsigned char u = (unsigned char)c;
+    return (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || c == '_';
 }
 
 bool accelerator_is_digit(char c) {
@@ -106,13 +31,17 @@ int accelerator_hex_to_int(char c) {
     if (c >= 'A' && c <= 'F') {
         return c - 'A' + 10;
     }
-    return 0;
+    /* -1 cannot be produced by any hex digit, so callers can use it as the
+     * "not a digit" signal. */
+    return -1;
 }
 
 int encode_utf8(char* buffer, int codepoint, int max_length) {
     if (!buffer || max_length <= 0) {
         return 0;
     }
+    /* Reject surrogates and anything past U+10FFFF: encoding them would emit
+     * invalid UTF-8 rather than a usable character. */
     if (codepoint < 0 || codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
         return 0;
     }
@@ -149,10 +78,6 @@ int encode_utf8(char* buffer, int codepoint, int max_length) {
     }
 }
 
-bool accelerator_is_whitespace(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-}
-
 uint32_t accelerator_hash_string(const char* str) {
     if (!str) {
         return 0;
@@ -160,7 +85,7 @@ uint32_t accelerator_hash_string(const char* str) {
 
     uint32_t hash = 5381;
     unsigned char c;
-    while ((c = (unsigned char)*str++)) {
+    while ((c = (unsigned char)*str++) != 0) {
         hash = ((hash << 5) + hash) + c;
     }
     return hash;

@@ -5,25 +5,20 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-size_t accelerator_strlen(const char* str);
-int accelerator_strcmp(const char* str1, const char* str2);
-
-double accelerator_add_double(double a, double b);
-double accelerator_sub_double(double a, double b);
-double accelerator_mul_double(double a, double b);
-double accelerator_div_double(double a, double b);
-
-void* accelerator_memcpy(void* dest, const void* src, size_t n);
-void* accelerator_memset(void* s, int c, size_t n);
-
+/* ASCII only; '_' counts as a letter so it can be used for identifier starts. */
 bool accelerator_is_alpha(char c);
 bool accelerator_is_digit(char c);
 bool accelerator_is_octal_digit(char c);
 bool accelerator_is_hex_digit(char c);
+/* Returns -1 when c is not a hex digit. */
 int accelerator_hex_to_int(char c);
+/* Writes the UTF-8 form of codepoint into buffer, which must hold at least
+ * max_length bytes.  Returns the number of bytes written, or 0 when the buffer
+ * is NULL, max_length is non-positive, or codepoint is negative, a surrogate,
+ * or above U+10FFFF. */
 int encode_utf8(char* buffer, int codepoint, int max_length);
-bool accelerator_is_whitespace(char c);
 
+/* djb2 over the bytes of str; NULL hashes as 0. */
 uint32_t accelerator_hash_string(const char* str);
 
 #endif
