@@ -155,6 +155,7 @@ ASTNode* KrtAstClone(KrtArena* arena, const ASTNode* node) {
         KRT_CLONE_DATA(function_decl.parameter_is_array, function_decl.parameter_count);
         KRT_CLONE_NODES(function_decl.parameter_default_values, function_decl.parameter_count);
         KRT_CLONE_NODE(function_decl.body);
+    KRT_CLONE_NODE(function_decl.base_initializer);
         break;
     case AST_STATIC_FUNCTION_DECLARATION:
         KRT_CLONE_STRING(static_function_decl.name);

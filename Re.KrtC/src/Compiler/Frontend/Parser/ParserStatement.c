@@ -298,6 +298,67 @@ static ASTNode* parser_parse_function_declaration(Parser* parser) {
     }
     parser_advance(parser);
 
+    /* ': base(args)' constructor initializer, C#-style. Only valid on a
+     * constructor; semantic analysis rejects it elsewhere. */
+    ASTNode* base_initializer = NULL;
+    if (parser->current_token.type == TOKEN_COLON) {
+        int colon_line = parser->current_token.line;
+        int colon_column = parser->current_token.column;
+        parser_advance(parser);
+        if (parser->current_token.type != TOKEN_BASE) {
+            return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                 "expected 'base' after ':' in constructor initializer");
+        }
+        parser_advance(parser);
+        if (parser->current_token.type != TOKEN_LEFT_PAREN) {
+            return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                 "expected '(' after 'base' in constructor initializer");
+        }
+        parser_advance(parser);
+
+        base_initializer = KrtParserCreateNode(parser, AST_ARRAY_LITERAL, colon_line, colon_column);
+        if (!base_initializer) {
+            return NULL;
+        }
+        base_initializer->data.array_literal.elements = NULL;
+        base_initializer->data.array_literal.element_count = 0;
+        int capacity = 0;
+        while (parser->current_token.type != TOKEN_RIGHT_PAREN && parser->current_token.type != TOKEN_EOF) {
+            ASTNode* argument = parser_parse_expression(parser);
+            if (!argument) {
+                ast_destroy_node(base_initializer);
+                return NULL;
+            }
+            if (base_initializer->data.array_literal.element_count >= capacity) {
+                int next_capacity = capacity == 0 ? 4 : capacity * 2;
+                ASTNode** grown = (ASTNode**)KRT_REALLOC(
+                    base_initializer->data.array_literal.elements, (size_t)next_capacity * sizeof(ASTNode*));
+                if (!grown) {
+                    ast_destroy_node(argument);
+                    ast_destroy_node(base_initializer);
+                    parser_report_error(parser, parser->current_token.line, parser->current_token.column,
+                                        "out of memory while parsing base initializer");
+                    return NULL;
+                }
+                base_initializer->data.array_literal.elements = grown;
+                capacity = next_capacity;
+            }
+            base_initializer->data.array_literal.elements[base_initializer->data.array_literal.element_count++] =
+                argument;
+            if (parser->current_token.type == TOKEN_COMMA) {
+                parser_advance(parser);
+                continue;
+            }
+            break;
+        }
+        if (parser->current_token.type != TOKEN_RIGHT_PAREN) {
+            ast_destroy_node(base_initializer);
+            return KrtParserFail(parser, parser->current_token.line, parser->current_token.column,
+                                 "expected ')' after base initializer arguments");
+        }
+        parser_advance(parser);
+    }
+
     ASTNode* body = NULL;
     if (parser->current_token.type == TOKEN_LEFT_BRACE) {
         body = parser_parse_block(parser);
@@ -324,6 +385,7 @@ static ASTNode* parser_parse_function_declaration(Parser* parser) {
     node->data.function_decl.parameter_is_array = param_is_array;
     node->data.function_decl.parameter_default_values = NULL;
     node->data.function_decl.body = body;
+    node->data.function_decl.base_initializer = base_initializer;
     node->data.function_decl.return_type = return_type;
     node->data.function_decl.is_async = 0;
     node->function_type = KrtParserAlloc(parser, sizeof(*node->function_type));

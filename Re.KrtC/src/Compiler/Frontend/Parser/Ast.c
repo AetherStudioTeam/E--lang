@@ -105,6 +105,10 @@ static bool destroy_declaration_node(ASTNode* node) {
                                 node->data.function_decl.parameter_is_nullable,
                                 node->data.function_decl.parameter_is_array,
                                 node->data.function_decl.parameter_default_values, node->data.function_decl.body);
+        if (node->data.function_decl.base_initializer) {
+            ast_destroy_node(node->data.function_decl.base_initializer);
+            node->data.function_decl.base_initializer = NULL;
+        }
         return true;
     case AST_STATIC_FUNCTION_DECLARATION:
         free_function_decl_data(

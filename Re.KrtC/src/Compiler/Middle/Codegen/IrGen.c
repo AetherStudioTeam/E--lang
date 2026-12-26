@@ -4494,6 +4494,37 @@ static void irgen_stmt_class_declaration(KrtIRBuilder* builder, ASTNode* stmt) {
                                                              member->data.function_decl.parameter_is_array[j]);
                         KrtIrVarTypePushParameter(builder, member->data.function_decl.parameters[j], (int)ptype, parr);
                     }
+                    /* ': base(args)' runs the base constructor first, like C#.
+                     * Only constructors carry it; read the base name from the
+                     * class declaration because layouts are resolved later. */
+                    if (is_ctor && member->data.function_decl.base_initializer) {
+                        int layout_index = KrtIrLayoutFindIndex(builder, stmt->data.class_decl.name);
+                        const ASTNode* class_node =
+                            layout_index >= 0 ? builder->layouts[layout_index].declaration : NULL;
+                        const ASTNode* base_node =
+                            class_node ? class_node->data.class_decl.base_class : NULL;
+                        if (base_node && base_node->type == AST_IDENTIFIER) {
+                            const char* base_name = base_node->data.identifier_name;
+                            ASTNode* initializer = member->data.function_decl.base_initializer;
+                            int base_arg_count = initializer->data.array_literal.element_count;
+                            char* base_constructor = name_mangle_constructor(base_name, base_arg_count);
+                            if (base_constructor) {
+                                KrtIRValue* base_args = KRT_IRGEN_ALLOC_ARGS(base_arg_count + 1);
+                                if (base_args) {
+                                    KRT_IRGEN_SET_ARG(base_args, 0, KrtIrArg(builder, 0));
+                                    for (int ai = 0; ai < base_arg_count; ai++) {
+                                        KRT_IRGEN_SET_ARG(
+                                            base_args, ai + 1,
+                                            krt_ir_generate_expression(
+                                                builder, initializer->data.array_literal.elements[ai]));
+                                    }
+                                    KrtIrCall(builder, base_constructor, base_args, base_arg_count + 1);
+                                    KRT_IRGEN_FREE(base_args);
+                                }
+                                KRT_IRGEN_FREE(base_constructor);
+                            }
+                        }
+                    }
                     krt_ir_generate_block(builder, member->data.function_decl.body);
                     KrtIrVarTypeTruncate(builder, member_saved_types);
                     int has_return = krt_ir_check_has_return(member->data.function_decl.body);

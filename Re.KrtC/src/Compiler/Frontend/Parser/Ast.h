@@ -200,6 +200,9 @@ typedef struct ASTNode {
             int is_async;
             KrtTokenType access;
             bool is_virtual;
+            /* ': base(args)' constructor initializer, stored as an array
+             * literal of the argument expressions; NULL when absent. */
+            struct ASTNode* base_initializer;
         } function_decl;
         struct {
             char* name;
