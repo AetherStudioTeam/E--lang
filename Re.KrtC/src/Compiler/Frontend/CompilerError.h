@@ -2,6 +2,7 @@
 #define KRT_COMPILER_ERROR_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 /** @brief Severity of a diagnostic recorded in a KrtErrorReport. */
 typedef enum { KRT_ERROR_NOTE, KRT_ERROR_WARNING, KRT_ERROR_ERROR, KRT_ERROR_FATAL } KrtErrorSeverity;
@@ -67,6 +68,15 @@ typedef struct {
     char* source_code;
     /** File path applied to entries added after KrtErrorReportSetFilePath. */
     char file_path[256];
+    /**
+     * Lazily built offset of every line start in source_code. Rendering a
+     * diagnostic snippet used to rescan the whole source from the beginning
+     * for every message, which is quadratic in the number of diagnostics;
+     * with the index each snippet costs O(line length).
+     */
+    size_t* line_offsets;
+    /** Number of valid entries in line_offsets. */
+    int line_offset_count;
 } KrtErrorReport;
 
 /**

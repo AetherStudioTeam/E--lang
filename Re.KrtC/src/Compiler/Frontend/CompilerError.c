@@ -64,6 +64,8 @@ KrtErrorReport* KrtErrorReportCreate(void) {
     report->warning_count = 0;
     report->source_code = NULL;
     report->file_path[0] = '\0';
+    report->line_offsets = NULL;
+    report->line_offset_count = 0;
 
     return report;
 }
@@ -78,6 +80,9 @@ void KrtErrorReportDestroy(KrtErrorReport* report) {
     if (report->source_code) {
         KRT_FREE(report->source_code);
     }
+    if (report->line_offsets) {
+        KRT_FREE(report->line_offsets);
+    }
     KRT_FREE(report);
 }
 
@@ -89,6 +94,11 @@ void KrtErrorReportSetSourceCode(KrtErrorReport* report, const char* source_code
     if (report->source_code) {
         KRT_FREE(report->source_code);
         report->source_code = NULL;
+    }
+    if (report->line_offsets) {
+        KRT_FREE(report->line_offsets);
+        report->line_offsets = NULL;
+        report->line_offset_count = 0;
     }
 
     if (source_code) {
@@ -176,34 +186,57 @@ void KrtErrorReportAddEx(KrtErrorReport* report, KrtErrorSeverity severity, KrtE
     }
 }
 
-static const char* get_source_line(KrtErrorReport* report, int line, char* buf, int buf_size) {
-    if (!report || !report->source_code || line <= 0) {
-        return NULL;
+/* Build the line-start index once per source; O(bytes) total instead of
+ * O(bytes) per diagnostic. */
+static bool ensure_line_index(KrtErrorReport* report) {
+    if (report->line_offsets) {
+        return true;
+    }
+    if (!report->source_code) {
+        return false;
     }
 
-    const char* pos = report->source_code;
-    int current_line = 1;
-
-    while (pos && current_line < line) {
-        const char* next = strchr(pos, '\n');
-        if (!next) {
-            return NULL;
+    int lines = 1;
+    for (const char* p = report->source_code; *p; p++) {
+        if (*p == '\n') {
+            lines++;
         }
-        pos = next + 1;
-        current_line++;
     }
 
-    if (!pos) {
+    size_t* offsets = (size_t*)KRT_MALLOC((size_t)lines * sizeof(size_t));
+    if (!offsets) {
+        return false;
+    }
+
+    int index = 0;
+    offsets[index++] = 0;
+    for (const char* p = report->source_code; *p; p++) {
+        if (*p == '\n' && index < lines) {
+            offsets[index++] = (size_t)(p + 1 - report->source_code);
+        }
+    }
+
+    report->line_offsets = offsets;
+    report->line_offset_count = index;
+    return true;
+}
+
+static const char* get_source_line(KrtErrorReport* report, int line, char* buf, int buf_size) {
+    if (!report || !report->source_code || line <= 0 || buf_size <= 0) {
+        return NULL;
+    }
+    if (!ensure_line_index(report) || line > report->line_offset_count) {
         return NULL;
     }
 
+    const char* pos = report->source_code + report->line_offsets[line - 1];
     const char* line_end = strchr(pos, '\n');
     int line_len = line_end ? (int)(line_end - pos) : (int)strlen(pos);
     if (line_len >= buf_size) {
         line_len = buf_size - 1;
     }
 
-    strncpy(buf, pos, line_len);
+    memcpy(buf, pos, (size_t)line_len);
     buf[line_len] = '\0';
 
     return buf;
